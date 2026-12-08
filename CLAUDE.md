@@ -183,6 +183,29 @@ Unread markers are UI-side: last-read timestamps per channel live in `localStora
   all colours through CSS variables in `styles.css`. Keep it distinct rather than copying
   Discord's visuals.
 
+## Packaging and releases
+
+- **The version lives only in `package.json`**; `tauri.conf.json` points at it
+  (`"version": "../package.json"`). The Cargo crate versions are not used for releases.
+- `.github/workflows/release.yml` runs on pushes to `main` that touch `package.json` (or by
+  hand). If no published release `vX.Y.Z` exists for the current version it builds all
+  platforms into a draft release with `tauri-apps/tauri-action`, then a final job publishes it
+  only after every platform succeeded. Release with `npm version patch && git push --follow-tags`.
+- Targets: Windows NSIS installer (per-user, no admin), macOS universal `.dmg`, Linux
+  AppImage + `.deb` + `.rpm` built on Ubuntu 22.04 for older-glibc compatibility. The AppImage
+  is the Steam Machine / Steam Deck download.
+- macOS: `src-tauri/Info.plist` carries the microphone usage string (without it the app is
+  killed on first mic access) and `Entitlements.plist` the audio-input entitlement. Builds are
+  ad-hoc signed (`signingIdentity: "-"`) unless the `APPLE_*` secrets are set, in which case the
+  workflow signs with a Developer ID and notarizes.
+- Windows builds are unsigned (SmartScreen warning). No auto-updater yet.
+- When running as an AppImage the app sets `WEBKIT_DISABLE_DMABUF_RENDERER=1`, the usual fix
+  for a blank WebKitGTK window on Arch-based systems such as SteamOS.
+- The workflow sets `CMAKE_POLICY_VERSION_MINIMUM=3.5` because the Opus sources bundled by
+  `audiopus_sys` declare a CMake minimum that CMake 4 rejects.
+- Only the Linux bundles have been built and run locally. The Windows and macOS jobs, and the
+  macOS universal cross-build of Opus in particular, are unproven until the workflow first runs.
+
 ## Testing
 
 - `crates/core/tests/e2e.rs` is the main safety net: join approval and denial, sync both ways,

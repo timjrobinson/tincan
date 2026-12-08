@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "OpenGC",
-  "version": "0.1.0",
+  "version": "../package.json",
   "identifier": "chat.opengc.app",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -26,12 +26,30 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "category": "SocialNetworking",
+    "shortDescription": "Private, peer to peer chatrooms for your group chat",
+    "longDescription": "Private chatrooms for you and your friends, with text and voice. No server and no account: everything goes straight between the people in the room.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "macOS": {
+      "minimumSystemVersion": "11.0",
+      "signingIdentity": "-",
+      "entitlements": "Entitlements.plist"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    },
+    "linux": {
+      "appimage": {
+        "bundleMediaFramework": false
+      }
+    }
   }
 }

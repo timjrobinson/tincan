@@ -3,7 +3,29 @@
 Private, peer to peer chatrooms for your group chat. No server, no account: text and voice go
 straight between the people in the room, over [iroh](https://iroh.computer).
 
-## Running it
+## Installing
+
+Download the latest release from the Releases page.
+
+**Windows**: run `OpenGC_x.y.z_x64-setup.exe`. It installs for your user only, with no
+administrator prompt. The installer is not code signed yet, so Windows shows "Windows protected
+your PC": choose *More info*, then *Run anyway*. If Windows Firewall asks, allow access so
+friends can connect to you directly.
+
+**Mac**: open `OpenGC_x.y.z_universal.dmg` and drag OpenGC to Applications. One download covers
+Apple Silicon and Intel. Until releases are signed with an Apple Developer ID, the first launch
+is blocked: open *System Settings → Privacy & Security* and click *Open Anyway*. macOS asks for
+microphone access the first time you join a voice channel.
+
+**Steam Machine and Steam Deck**: switch to Desktop Mode, download
+`OpenGC_x.y.z_amd64.AppImage`, then right-click it → *Properties* → *Permissions* → tick *Is
+executable*, and double-click to run. To launch it from Gaming Mode, right-click the file and
+choose *Add to Steam*.
+
+**Other Linux**: the same AppImage works anywhere; there is also a `.deb` for Debian and
+Ubuntu and an `.rpm` for Fedora.
+
+## Building from source
 
 Linux needs a few system packages first:
 
@@ -14,11 +36,27 @@ Then:
 
     npm install
     npm run tauri dev      # run the desktop app
-    npm run tauri build    # build installers
+    npm run tauri build    # build installers for the platform you are on
 
 To try two people on one computer, give the second one its own identity:
 
     OPENGC_DATA_DIR=/tmp/opengc-bob npm run tauri dev
+
+## Releasing
+
+The version lives in `package.json` only. Bump it and push to `main`:
+
+    npm version patch      # or minor / major
+    git push --follow-tags
+
+`.github/workflows/release.yml` sees the new version, builds on Windows, macOS and Linux, and
+publishes a GitHub release named `vX.Y.Z` with all the installers once every platform has
+succeeded. Pushes that do not change the version do nothing.
+
+To get a Mac app that opens without the warning, add these repository secrets and the workflow
+signs and notarizes it: `APPLE_CERTIFICATE` (base64 of a Developer ID Application `.p12`),
+`APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD` (an
+app-specific password) and `APPLE_TEAM_ID`.
 
 ## How it works
 
