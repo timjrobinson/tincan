@@ -1,0 +1,70 @@
+//! The desktop shell: starts the core, hands its commands and events to the window, and runs
+//! the sound devices while in a voice channel.
+
+use std::path::PathBuf;
+
+use opengc_core::{Config, NetMode, Node};
+use serde_json::{json, Value};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
+use tokio::sync::broadcast::error::RecvError;
+
+mod voice;
+
+const EVENT: &str = "opengc-event";
+
+#[tauri::command]
+async fn api(node: State<'_, Node>, cmd: String, args: Value) -> Result<Value, String> {
+    opengc_core::dispatch(&node, &cmd, args)
+        .await
+        .map_err(|err| format!("{err:#}"))
+}
+
+fn forward_events(node: &Node, app: AppHandle) {
+    let mut events = node.subscribe();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            match events.recv().await {
+                Ok(event) => {
+                    let _ = app.emit(EVENT, &event);
+                }
+                // Fell behind: have the window fetch everything again.
+                Err(RecvError::Lagged(_)) => {
+                    let _ = app.emit(EVENT, json!({ "type": "resync" }));
+                }
+                Err(RecvError::Closed) => break,
+            }
+        }
+    });
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tracing_subscriber::fmt::init();
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            // Set OPENGC_DATA_DIR to run a second, separate identity on the same computer.
+            let data_dir = match std::env::var_os("OPENGC_DATA_DIR") {
+                Some(dir) => PathBuf::from(dir),
+                None => app.path().app_data_dir()?,
+            };
+            let node = tauri::async_runtime::block_on(Node::spawn(Config {
+                data_dir,
+                net: NetMode::Default,
+            }))?;
+            forward_events(&node, app.handle().clone());
+            voice::spawn(node.clone(), app.handle().clone());
+            app.manage(node);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![api])
+        .build(tauri::generate_context!())
+        .expect("failed to start OpenGC");
+    app.run(|app, event| {
+        if let RunEvent::Exit = event {
+            if let Some(node) = app.try_state::<Node>() {
+                tauri::async_runtime::block_on(node.shutdown());
+            }
+        }
+    });
+}

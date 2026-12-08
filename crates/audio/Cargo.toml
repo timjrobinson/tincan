@@ -1,0 +1,18 @@
+[package]
+name = "opengc-audio"
+version = "0.1.0"
+edition = "2021"
+description = "Voice for OpenGC: Opus, a small jitter buffer and mixer, and the sound devices"
+
+[features]
+# Microphone and speaker access. Needs the ALSA headers on Linux.
+device = ["dep:cpal"]
+
+[dependencies]
+opus = "0.3"
+cpal = { version = "0.18", optional = true }
+anyhow = "1"
+
+[[example]]
+name = "mic-check"
+required-features = ["device"]

@@ -1,0 +1,223 @@
+import { useEffect, useRef, useState } from "react";
+import { copyText, inTauri, type Room } from "./api";
+import { useDialog } from "./App";
+import { currentChannel, isUnread, run, selectChannel, toast, useStore } from "./store";
+import { Avatar, Icon, shortId } from "./ui";
+
+export function Sidebar({ room }: { room: Room | undefined }) {
+  return (
+    <aside className="sidebar">
+      {room ? <RoomHeader room={room} /> : <header className="room-header static">OpenGC</header>}
+      <div className="channels">{room?.status === "joined" && <Channels room={room} />}</div>
+      <VoiceBar />
+      <UserPanel />
+    </aside>
+  );
+}
+
+function RoomHeader({ room }: { room: Room }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  const openDialog = useDialog();
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setOpen(false);
+    const key = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    window.addEventListener("mousedown", close);
+    window.addEventListener("keydown", key);
+    return () => {
+      window.removeEventListener("mousedown", close);
+      window.removeEventListener("keydown", key);
+    };
+  }, [open]);
+  const pick = (fn: () => void) => () => {
+    setOpen(false);
+    fn();
+  };
+  return (
+    <div className="room-menu" ref={ref}>
+      <button className="room-header" onClick={() => setOpen(!open)} aria-expanded={open}>
+        <span>{room.name}</span>
+        <Icon name="chevron" size={16} />
+      </button>
+      {open && (
+        <div className="menu" role="menu">
+          {room.status === "joined" && (
+            <button role="menuitem" onClick={pick(() => openDialog({ kind: "invite", room: room.id }))}>
+              Invite people
+            </button>
+          )}
+          {room.is_owner && (
+            <>
+              <button
+                role="menuitem"
+                onClick={pick(() => openDialog({ kind: "channel", room: room.id, channelKind: "text" }))}
+              >
+                Add text channel
+              </button>
+              <button
+                role="menuitem"
+                onClick={pick(() => openDialog({ kind: "channel", room: room.id, channelKind: "voice" }))}
+              >
+                Add voice channel
+              </button>
+            </>
+          )}
+          <button
+            role="menuitem"
+            className="danger"
+            onClick={pick(() => openDialog({ kind: "leave", room: room.id }))}
+          >
+            {room.is_owner ? "Delete chatroom" : "Leave chatroom"}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Channels({ room }: { room: Room }) {
+  const current = useStore(currentChannel);
+  const voice = useStore((s) => s.voice);
+  const speaking = useStore((s) => s.speaking);
+  const unread = useStore((s) =>
+    room.channels
+      .filter((c) => c.kind === "text" && isUnread(s, room.id, c.id))
+      .map((c) => c.id)
+      .join(","),
+  );
+  const openDialog = useDialog();
+  const names = new Map(room.members.map((m) => [m.id, m.name]));
+  const section = (kind: "text" | "voice", label: string) => (
+    <div className="section-title">
+      <span>{label}</span>
+      {room.is_owner && (
+        <button
+          className="ghost icon-btn small"
+          onClick={() => openDialog({ kind: "channel", room: room.id, channelKind: kind })}
+          aria-label={`Add ${kind} channel`}
+          title={`Add ${kind} channel`}
+        >
+          <Icon name="plus" size={14} />
+        </button>
+      )}
+    </div>
+  );
+  return (
+    <>
+      {section("text", "Text channels")}
+      {room.channels
+        .filter((c) => c.kind === "text")
+        .map((c) => (
+          <button
+            key={c.id}
+            className={`channel${c.id === current ? " active" : ""}${
+              unread.split(",").includes(String(c.id)) && c.id !== current ? " unread" : ""
+            }`}
+            onClick={() => selectChannel(room.id, c.id)}
+          >
+            <Icon name="hash" size={17} />
+            <span>{c.name}</span>
+          </button>
+        ))}
+      {section("voice", "Voice channels")}
+      {room.channels
+        .filter((c) => c.kind === "voice")
+        .map((c) => {
+          const here = voice?.room === room.id && voice.channel === c.id;
+          const people = room.voice.filter((v) => v.channel === c.id);
+          return (
+            <div key={c.id}>
+              <button
+                className={`channel${here ? " active" : ""}`}
+                onClick={() => !here && run("voice_join", { room: room.id, channel: c.id })}
+                title={here ? "You are in this channel" : "Join voice channel"}
+              >
+                <Icon name="speaker" size={17} />
+                <span>{c.name}</span>
+              </button>
+              {people.length > 0 && (
+                <ul className="voice-people">
+                  {people.map((p) => {
+                    const name = names.get(p.id) ?? shortId(p.id);
+                    return (
+                      <li key={p.id}>
+                        <Avatar id={p.id} name={name} size={22} speaking={!!speaking[p.id] && !p.muted} />
+                        <span>{name}</span>
+                        {p.muted && <Icon name="mic-off" size={14} />}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          );
+        })}
+    </>
+  );
+}
+
+function VoiceBar() {
+  const voice = useStore((s) => s.voice);
+  const room = useStore((s) => (s.voice ? s.rooms[s.voice.room] : undefined));
+  if (!voice || !room) return null;
+  const channel = room.channels.find((c) => c.id === voice.channel);
+  return (
+    <div className="voice-bar">
+      <div className="voice-info">
+        <strong>Voice connected</strong>
+        <span>
+          {channel?.name} · {room.name}
+        </span>
+        {!inTauri && <span className="hint">Presence only: no audio in the browser dev client</span>}
+      </div>
+      <button
+        className={`ghost icon-btn${voice.muted ? " on" : ""}`}
+        onClick={() => run("voice_set_muted", { muted: !voice.muted })}
+        aria-label={voice.muted ? "Unmute" : "Mute"}
+        aria-pressed={voice.muted}
+        title={voice.muted ? "Unmute" : "Mute"}
+      >
+        <Icon name={voice.muted ? "mic-off" : "mic"} />
+      </button>
+      <button
+        className="ghost icon-btn danger"
+        onClick={() => run("voice_leave")}
+        aria-label="Leave voice"
+        title="Leave voice"
+      >
+        <Icon name="hangup" />
+      </button>
+    </div>
+  );
+}
+
+function UserPanel() {
+  const me = useStore((s) => s.me);
+  const openDialog = useDialog();
+  const name = me.name ?? "";
+  return (
+    <div className="user-panel">
+      <Avatar id={me.id} name={name} size={32} />
+      <button
+        className="who"
+        onClick={async () => {
+          await copyText(me.id);
+          toast("Your ID was copied", "info");
+        }}
+        title="Copy your ID"
+      >
+        <strong>{name}</strong>
+        <span>{shortId(me.id)}</span>
+      </button>
+      <button
+        className="ghost icon-btn"
+        onClick={() => openDialog({ kind: "profile" })}
+        aria-label="Edit profile"
+        title="Edit profile"
+      >
+        <Icon name="pencil" size={16} />
+      </button>
+    </div>
+  );
+}

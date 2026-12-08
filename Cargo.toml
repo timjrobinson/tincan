@@ -1,0 +1,8 @@
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/audio", "crates/devserver", "src-tauri"]
+# The desktop app needs system libraries (see README); everything else builds without them.
+default-members = ["crates/core", "crates/audio", "crates/devserver"]
+
+[profile.dev.package."*"]
+opt-level = 2
