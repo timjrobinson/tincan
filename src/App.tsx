@@ -10,7 +10,7 @@ import { hueOf, Icon, initials } from "./ui";
 export type Dialog =
   | { kind: "add" }
   | { kind: "invite"; room: string; fresh?: boolean }
-  | { kind: "profile" }
+  | { kind: "settings" }
   | { kind: "channel"; room: string; channelKind: ChannelKind }
   | { kind: "leave"; room: string }
   | { kind: "remove"; room: string; member: string; name: string };

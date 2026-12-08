@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 use tokio::sync::broadcast::error::RecvError;
 
+mod update;
 mod voice;
 
 const EVENT: &str = "opengc-event";
@@ -50,6 +51,8 @@ pub fn run() {
     }
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(update::Pending::default())
         .setup(|app| {
             // Set OPENGC_DATA_DIR to run a second, separate identity on the same computer.
             let data_dir = match std::env::var_os("OPENGC_DATA_DIR") {
@@ -62,10 +65,16 @@ pub fn run() {
             }))?;
             forward_events(&node, app.handle().clone());
             voice::spawn(node.clone(), app.handle().clone());
+            update::spawn(app.handle().clone());
             app.manage(node);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![api])
+        .invoke_handler(tauri::generate_handler![
+            api,
+            update::app_info,
+            update::check_update,
+            update::install_update
+        ])
         .build(tauri::generate_context!())
         .expect("failed to start OpenGC");
     app.run(|app, event| {

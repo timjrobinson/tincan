@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
-import { copyText, type Room } from "./api";
-import { NameForm, useDialog, type Dialog } from "./App";
-import { run, selectRoom, useStore } from "./store";
+import { checkUpdate, copyText, installUpdate, type Room } from "./api";
+import { useDialog, type Dialog } from "./App";
+import { run, selectRoom, setTheme, toast, useStore, type Theme } from "./store";
 import { Icon, Modal } from "./ui";
 
 export function Dialogs({ dialog }: { dialog: Dialog | null }) {
@@ -16,13 +16,8 @@ export function Dialogs({ dialog }: { dialog: Dialog | null }) {
       const room = rooms[dialog.room];
       return room ? <Invite room={room} fresh={dialog.fresh} onClose={close} /> : null;
     }
-    case "profile":
-      return (
-        <Modal title="Your profile" onClose={close}>
-          <p>This is the name people see in every chatroom you are in.</p>
-          <NameForm submitLabel="Save" onDone={close} />
-        </Modal>
-      );
+    case "settings":
+      return <Settings onClose={close} />;
     case "channel":
       return <NewChannel room={dialog.room} kind={dialog.channelKind} onClose={close} />;
     case "leave": {
@@ -259,6 +254,96 @@ function NewChannel({
           </button>
         </div>
       </form>
+    </Modal>
+  );
+}
+
+function Settings({ onClose }: { onClose: () => void }) {
+  const current = useStore((s) => s.me.name) ?? "";
+  const theme = useStore((s) => s.theme);
+  const app = useStore((s) => s.app);
+  const [name, setName] = useState(current);
+  const [checking, setChecking] = useState(false);
+  const [upToDate, setUpToDate] = useState(false);
+  const changed = name.trim() !== current && name.trim() !== "";
+
+  const check = async () => {
+    setChecking(true);
+    setUpToDate(false);
+    try {
+      // A new version, once downloaded, shows up through the store.
+      setUpToDate((await checkUpdate()) === null);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err));
+    }
+    setChecking(false);
+  };
+
+  return (
+    <Modal title="Settings" onClose={onClose}>
+      <div className="modal-body settings">
+        <section>
+          <h3>Your name</h3>
+          <form
+            className="row"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (changed) void run("set_name", { name });
+            }}
+          >
+            <input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              maxLength={32}
+              aria-label="Your name"
+            />
+            <button className="primary" disabled={!changed}>
+              Save
+            </button>
+          </form>
+        </section>
+        <section>
+          <h3>Theme</h3>
+          <div className="segmented" role="radiogroup" aria-label="Theme">
+            {(["dark", "light"] as Theme[]).map((t) => (
+              <button key={t} role="radio" aria-checked={theme === t} onClick={() => setTheme(t)}>
+                {t === "dark" ? "Dark" : "Light"}
+              </button>
+            ))}
+          </div>
+        </section>
+        {app && (
+          <section>
+            <h3>About</h3>
+            <div className="row">
+              <span>
+                OpenGC {app.version}
+                {app.update_ready
+                  ? ` · version ${app.update_ready} is ready`
+                  : upToDate
+                    ? " · up to date"
+                    : !app.updates
+                      ? " · development build, no updates"
+                      : ""}
+              </span>
+              {app.update_ready ? (
+                <button
+                  className="primary small"
+                  onClick={() => installUpdate().catch((err) => toast(String(err)))}
+                >
+                  Restart to update
+                </button>
+              ) : (
+                app.updates && (
+                  <button className="small" onClick={check} disabled={checking}>
+                    {checking ? "Checking…" : "Check for updates"}
+                  </button>
+                )
+              )}
+            </div>
+          </section>
+        )}
+      </div>
     </Modal>
   );
 }

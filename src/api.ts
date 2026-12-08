@@ -44,6 +44,7 @@ export type CoreEvent =
   | { type: "my_voice"; voice: MyVoice | null }
   | { type: "speaking"; ids: string[] }
   | { type: "audio_error"; message: string }
+  | { type: "update_ready"; version: string }
   | { type: "resync" };
 
 export const inTauri = "__TAURI_INTERNALS__" in window;
@@ -108,3 +109,22 @@ export async function copyText(text: string) {
     el.remove();
   }
 }
+
+export type AppInfo = { version: string; updates: boolean; update_ready: string | null };
+
+// The desktop app's own commands. The browser dev client has no installer to update.
+async function shell<T>(cmd: string): Promise<T> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  try {
+    return await invoke<T>(cmd);
+  } catch (err) {
+    throw new Error(String(err));
+  }
+}
+
+export const appInfo = () =>
+  inTauri ? shell<AppInfo>("app_info") : Promise.resolve<AppInfo | null>(null);
+/// Resolves to the version that is ready to install, or null when up to date.
+export const checkUpdate = () => shell<string | null>("check_update");
+/// Installs the downloaded update and restarts the app.
+export const installUpdate = () => shell<void>("install_update");

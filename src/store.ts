@@ -1,7 +1,9 @@
 import { useSyncExternalStore } from "react";
 import {
+  appInfo,
   invoke,
   subscribe,
+  type AppInfo,
   type AppState,
   type CoreEvent,
   type Message,
@@ -21,6 +23,8 @@ export type Thread = {
   loading: boolean;
 };
 
+export type Theme = "dark" | "light";
+
 export type Toast = { id: number; text: string; kind: "error" | "info" };
 
 export type State = {
@@ -38,6 +42,9 @@ export type State = {
   latest: Record<string, number>;
   lastRead: Record<string, number>;
   toasts: Toast[];
+  theme: Theme;
+  /// Version and update status. Null in the browser dev client.
+  app: AppInfo | null;
 };
 
 let state: State = {
@@ -53,7 +60,21 @@ let state: State = {
   latest: {},
   lastRead: readJson("opengc.lastRead"),
   toasts: [],
+  theme: localStorage.getItem("opengc.theme") === "light" ? "light" : "dark",
+  app: null,
 };
+
+function applyTheme(theme: Theme) {
+  document.documentElement.dataset.theme = theme;
+  document.querySelector('meta[name="color-scheme"]')?.setAttribute("content", theme);
+}
+applyTheme(state.theme);
+
+export function setTheme(theme: Theme) {
+  localStorage.setItem("opengc.theme", theme);
+  applyTheme(theme);
+  set({ theme });
+}
 
 function readJson(key: string) {
   try {
@@ -268,6 +289,9 @@ function onEvent(event: CoreEvent) {
     case "audio_error":
       toast(event.message);
       break;
+    case "update_ready":
+      if (state.app) set({ app: { ...state.app, update_ready: event.version } });
+      break;
     case "resync":
       void refresh();
       break;
@@ -288,6 +312,7 @@ export async function start() {
   try {
     await subscribe(onEvent);
     await refresh();
+    set({ app: await appInfo().catch(() => null) });
   } catch (err) {
     set({ failed: err instanceof Error ? err.message : String(err) });
   }

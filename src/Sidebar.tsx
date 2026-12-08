@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { copyText, inTauri, type Room } from "./api";
+import { copyText, installUpdate, inTauri, type Room } from "./api";
 import { useDialog } from "./App";
 import { currentChannel, isUnread, run, selectChannel, toast, useStore } from "./store";
 import { Avatar, Icon, shortId } from "./ui";
@@ -10,6 +10,7 @@ export function Sidebar({ room }: { room: Room | undefined }) {
       {room ? <RoomHeader room={room} /> : <header className="room-header static">OpenGC</header>}
       <div className="channels">{room?.status === "joined" && <Channels room={room} />}</div>
       <VoiceBar />
+      <UpdateBar />
       <UserPanel />
     </aside>
   );
@@ -192,6 +193,22 @@ function VoiceBar() {
   );
 }
 
+export function UpdateBar() {
+  const ready = useStore((s) => s.app?.update_ready);
+  if (!ready) return null;
+  return (
+    <div className="update-bar">
+      <span>Version {ready} is ready</span>
+      <button
+        className="primary small"
+        onClick={() => installUpdate().catch((err) => toast(err instanceof Error ? err.message : String(err)))}
+      >
+        Restart to update
+      </button>
+    </div>
+  );
+}
+
 function UserPanel() {
   const me = useStore((s) => s.me);
   const openDialog = useDialog();
@@ -212,11 +229,11 @@ function UserPanel() {
       </button>
       <button
         className="ghost icon-btn"
-        onClick={() => openDialog({ kind: "profile" })}
-        aria-label="Edit profile"
-        title="Edit profile"
+        onClick={() => openDialog({ kind: "settings" })}
+        aria-label="Settings"
+        title="Settings"
       >
-        <Icon name="pencil" size={16} />
+        <Icon name="gear" size={17} />
       </button>
     </div>
   );

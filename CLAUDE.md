@@ -148,7 +148,7 @@ Commands: `get_state`, `set_name`, `create_room`, `join_room`, `leave_room`, `ap
 
 Events (`UiEvent`, tagged by `type`): `profile`, `room` (a full `RoomView` snapshot, sent on any
 non-message change), `room_removed`, `message`, `my_voice`. The shells add `speaking`,
-`audio_error` and `resync` (events were dropped: refetch everything).
+`audio_error`, `update_ready` and `resync` (events were dropped: refetch everything).
 
 IDs are hex strings in JSON. Channel IDs are `u32` so they survive as JS numbers. Message IDs
 are `author:seq`; messages are ordered by `(ts, id)`, with `ts` clamped to the time of receipt
@@ -179,7 +179,8 @@ Unread markers are UI-side: last-read timestamps per channel live in `localStora
   (`npm run tauri dev` does this). The CSP in `tauri.conf.json` allows inline styles because
   React sets `style` attributes.
 - Don't use `pkill -f` with a pattern that also appears in the command line running it.
-- UI look: own palette (warm amber accent on dark ink, light theme via `prefers-color-scheme`),
+- UI look: own palette (warm amber accent on dark ink). Dark is the default regardless of the
+  system setting; Settings can switch to light (`data-theme` on `<html>`, stored in `localStorage`),
   all colours through CSS variables in `styles.css`. Keep it distinct rather than copying
   Discord's visuals.
 
@@ -198,7 +199,26 @@ Unread markers are UI-side: last-read timestamps per channel live in `localStora
   killed on first mic access) and `Entitlements.plist` the audio-input entitlement. Builds are
   ad-hoc signed (`signingIdentity: "-"`) unless the `APPLE_*` secrets are set, in which case the
   workflow signs with a Developer ID and notarizes.
-- Windows builds are unsigned (SmartScreen warning). No auto-updater yet.
+- Windows builds are not code signed (SmartScreen warning).
+- **Auto-update** (`src-tauri/src/update.rs`, `tauri-plugin-updater`): release builds get the
+  feed URL at compile time from `OPENGC_UPDATE_URL` (the workflow sets it to the repo's
+  `releases/latest/download/latest.json`); builds without it never check. The app checks 15 s
+  after start and every 6 hours, downloads and verifies in the background, emits
+  `update_ready`, and installs only when the user clicks *Restart to update* (on Windows
+  installing ends the app, so it must not happen unprompted). Commands: `app_info`,
+  `check_update`, `install_update`. These are Tauri-only, not part of `api.rs`.
+- Updates are signed with a minisign key. The public key is in `tauri.conf.json`
+  (`plugins.updater.pubkey`); the private key is kept outside the repository and must be the
+  `TAURI_SIGNING_PRIVATE_KEY` repository secret. Never commit it, and never regenerate it:
+  installed copies would reject every later update.
+- Updater artifacts and signatures are only produced with
+  `--config src-tauri/tauri.release.conf.json` (the workflow passes it), so plain local
+  `tauri build` works without the key.
+- To test updating locally: build two versions with `--config` overrides for `version` and
+  `plugins.updater.dangerousInsecureTransportProtocol`, set `OPENGC_UPDATE_URL` to a local
+  `http.server` serving a hand-written `latest.json`, and run the older AppImage. This was done
+  once on Linux and the AppImage replaced itself and restarted correctly. Windows and macOS
+  updating are untested.
 - When running as an AppImage the app sets `WEBKIT_DISABLE_DMABUF_RENDERER=1`, the usual fix
   for a blank WebKitGTK window on Arch-based systems such as SteamOS.
 - The workflow sets `CMAKE_POLICY_VERSION_MINIMUM=3.5` because the Opus sources bundled by

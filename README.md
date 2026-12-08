@@ -53,6 +53,18 @@ The version lives in `package.json` only. Bump it and push to `main`:
 publishes a GitHub release named `vX.Y.Z` with all the installers once every platform has
 succeeded. Pushes that do not change the version do nothing.
 
+Installed copies update themselves: they check that release feed shortly after starting and
+every few hours, download a new version in the background, and offer *Restart to update*.
+Updates are signed, and the app only accepts ones signed with the project's update key. Its
+public half is in `src-tauri/tauri.conf.json`; the private half must be a repository secret, or
+the release workflow refuses to run:
+
+    gh secret set TAURI_SIGNING_PRIVATE_KEY < path/to/updater.key
+
+Keep that key file backed up somewhere safe. If it is lost, existing installs can never be
+updated again and everyone has to reinstall by hand. The repository must be public for
+installed copies to be able to download updates.
+
 To get a Mac app that opens without the warning, add these repository secrets and the workflow
 signs and notarizes it: `APPLE_CERTIFICATE` (base64 of a Developer ID Application `.p12`),
 `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD` (an
