@@ -27,6 +27,8 @@
     "active": true,
     "targets": "all",
     "category": "SocialNetworking",
+    "license": "MIT",
+    "homepage": "https://github.com/timjrobinson/tincan",
     "shortDescription": "Private, peer to peer chatrooms for your group chat",
     "longDescription": "Private chatrooms for you and your friends, with text and voice. No server and no account: everything goes straight between the people in the room.",
     "icon": [

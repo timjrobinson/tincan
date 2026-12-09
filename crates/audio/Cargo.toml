@@ -2,6 +2,9 @@
 name = "tincan-audio"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
+repository = "https://github.com/timjrobinson/tincan"
+publish = false
 description = "Voice for Tincan: Opus, a small jitter buffer and mixer, and the sound devices"
 
 [features]

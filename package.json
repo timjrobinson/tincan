@@ -1,6 +1,8 @@
 {
   "name": "tincan",
   "private": true,
+  "license": "MIT",
+  "repository": "github:timjrobinson/tincan",
   "version": "0.1.0",
   "type": "module",
   "scripts": {

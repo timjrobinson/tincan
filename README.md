@@ -5,7 +5,7 @@ straight between the people in the room, over [iroh](https://iroh.computer).
 
 ## Installing
 
-Download the latest release from the Releases page.
+Download the latest release from the [Releases page](https://github.com/timjrobinson/tincan/releases/latest).
 
 **Windows**: run `Tincan_x.y.z_x64-setup.exe`. It installs for your user only, with no
 administrator prompt. The installer is not code signed yet, so Windows shows "Windows protected
@@ -111,3 +111,20 @@ direct connection cannot be made.
 - Choosing audio devices, push to talk, echo cancellation (use headphones).
 - Moving a chatroom's ownership, or your identity, to another computer.
 - A removed member keeps what they already received.
+
+## Status and security
+
+Tincan is early software. The design keeps your chats off any server, but the code has not had
+an independent security review, so do not rely on it yet where a mistake would be costly. If
+you find a security problem, please report it privately through the repository's *Security* tab
+(*Report a vulnerability*) rather than a public issue.
+
+## Contributing
+
+Issues and pull requests are welcome. Before sending a change, run `cargo test`,
+`cargo clippy --all-targets` and `npm run build`. `CLAUDE.md` describes the protocol, the code
+layout and the conventions in more detail.
+
+## License
+
+[MIT](LICENSE)

@@ -2,7 +2,10 @@
 name = "tincan-dev"
 version = "0.1.0"
 edition = "2021"
-description = "Runs an Tincan client with its UI in a browser tab. For development and testing."
+license = "MIT"
+repository = "https://github.com/timjrobinson/tincan"
+publish = false
+description = "Runs a Tincan client with its UI in a browser tab. For development and testing."
 
 [dependencies]
 tincan-core = { path = "../core" }
