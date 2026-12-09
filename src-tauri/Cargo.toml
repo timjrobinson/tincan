@@ -25,5 +25,8 @@ anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = "0.3"
 tincan-audio = { path = "../crates/audio", features = ["device"] }
-tauri-plugin-updater = "2"
 url = "2.5.9"
+
+# Phones get their updates from wherever the app was installed from.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-updater = "2"

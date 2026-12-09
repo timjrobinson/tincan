@@ -118,8 +118,9 @@ direct connection cannot be made.
 
 ## Not there yet
 
-- Phone apps: the pieces they need are in (linked devices, a layout for small screens), but
-  no Android or iPhone build exists yet.
+- Phone apps: the pieces they need are in (linked devices, a layout for small screens) and
+  an Android build compiles (`npx tauri android build`, see `CLAUDE.md`), but it is untested
+  on a real phone and there is no download yet. Nothing for iPhone.
 - Removing one device from your profile (for example a lost phone).
 - Sending files other than images.
 - Notifications, message editing and deletion.

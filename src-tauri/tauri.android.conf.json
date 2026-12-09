@@ -1,0 +1,8 @@
+{
+  "identifier": "chat.tincan.app",
+  "bundle": {
+    "android": {
+      "minSdkVersion": 26
+    }
+  }
+}

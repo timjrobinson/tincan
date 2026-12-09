@@ -8,6 +8,10 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 use tokio::sync::broadcast::error::RecvError;
 
+#[cfg(desktop)]
+mod update;
+#[cfg(mobile)]
+#[path = "update_mobile.rs"]
 mod update;
 mod voice;
 
@@ -49,9 +53,10 @@ pub fn run() {
     {
         std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
     }
-    let app = tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
+    let builder = tauri::Builder::default().plugin(tauri_plugin_opener::init());
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    let app = builder
         .manage(update::Pending::default())
         .setup(|app| {
             // Set TINCAN_DATA_DIR to run a second, separate identity on the same computer.
