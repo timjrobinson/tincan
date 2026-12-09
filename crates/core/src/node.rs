@@ -355,7 +355,7 @@ impl Node {
     pub fn state(&self) -> StateView {
         let rooms: Vec<_> = lock(&self.0.rooms).values().cloned().collect();
         let mut views: Vec<_> = rooms.iter().map(|r| self.0.room_view(r)).collect();
-        views.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        views.sort_by_key(|a| a.name.to_lowercase());
         StateView {
             me: self.0.profile(),
             rooms: views,
