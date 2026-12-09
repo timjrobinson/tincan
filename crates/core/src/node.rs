@@ -5,7 +5,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex, OnceLock, Weak,
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -21,8 +21,8 @@ use iroh::{
 };
 use serde::{de::DeserializeOwned, Serialize};
 use tokio::{
-    sync::{broadcast, mpsc, Notify},
-    task::AbortHandle,
+    sync::{broadcast, mpsc, Notify, Semaphore},
+    task::{AbortHandle, JoinHandle},
     time::timeout,
 };
 use tracing::{debug, warn};
@@ -43,10 +43,111 @@ const BLOB_RETRY: Duration = Duration::from_secs(60);
 const BLOB_TIMEOUT: Duration = Duration::from_secs(300);
 const LINK_CODE_TTL: Duration = Duration::from_secs(600);
 const MAX_SIBLINGS: usize = 16;
+/// A join request nobody answered is dropped after a week.
+const JOIN_REQUEST_TTL: u64 = 7 * 24 * 60 * 60 * 1000;
+/// Join requests kept open, waiting for the owner, per room and per requester.
+const MAX_JOIN_WAITERS: usize = 64;
+const MAX_JOIN_WAITERS_EACH: usize = 2;
+/// Connections that have not yet shown who they are: in all, and from one endpoint.
+const MAX_HANDSHAKES: usize = 64;
+const MAX_HANDSHAKES_EACH: usize = 4;
+/// The most event bytes put in one frame. Well under `MAX_FRAME`, whatever the events are.
+const BATCH_BYTES: usize = 256 * 1024;
+/// New events waiting to be written to one peer. One that falls this far behind is
+/// disconnected, and catches up from the log when it is back.
+const PEER_QUEUE: usize = 512;
+/// How long a passed-on voice note counts for. They are repeated every `DIAL_TICK`.
+const PRESENCE_TTL: Duration = Duration::from_secs(20);
+const PRESENCE_MIN_GAP: Duration = Duration::from_millis(900);
+/// With data saver on, a chatroom that is not being looked at stays connected this long
+/// after it was, and otherwise checks in briefly every so often.
+const DOZE_LINGER: Duration = Duration::from_secs(300);
+const DOZE_WAKE_EVERY: Duration = Duration::from_secs(900);
+const DOZE_WAKE_FOR: Duration = Duration::from_secs(45);
+/// The largest Opus frame there is.
+const MAX_VOICE_FRAME: usize = 1275;
+/// A connection this new is not dropped to make room for another.
+const PEER_MIN_AGE: Duration = Duration::from_secs(10);
 
 pub struct Config {
     pub data_dir: PathBuf,
     pub net: NetMode,
+    /// Whether data saver starts switched on, for a device that has not chosen. True on
+    /// phones.
+    pub data_saver: bool,
+}
+
+/// A budget that refills at a steady rate, up to a ceiling.
+struct Bucket {
+    tokens: f64,
+    cap: f64,
+    rate: f64,
+    last: Instant,
+}
+
+impl Bucket {
+    fn new(cap: f64, per_second: f64) -> Self {
+        Self {
+            tokens: cap,
+            cap,
+            rate: per_second,
+            last: Instant::now(),
+        }
+    }
+
+    fn refill(&mut self) {
+        let now = Instant::now();
+        let gained = now.duration_since(self.last).as_secs_f64() * self.rate;
+        self.tokens = (self.tokens + gained).min(self.cap);
+        self.last = now;
+    }
+
+    /// Takes `n` if there is that much.
+    fn try_take(&mut self, n: f64) -> bool {
+        self.refill();
+        if self.tokens < n {
+            return false;
+        }
+        self.tokens -= n;
+        true
+    }
+
+    /// Takes `n` whether it is there or not, and says how long to hold off for the budget
+    /// to be back in credit.
+    fn take(&mut self, n: f64) -> Duration {
+        self.refill();
+        self.tokens -= n;
+        if self.tokens >= 0.0 {
+            Duration::ZERO
+        } else {
+            Duration::from_secs_f64((-self.tokens / self.rate).min(3600.0))
+        }
+    }
+}
+
+/// Connections being accepted that have not got as far as saying who they are.
+#[derive(Default)]
+struct Handshakes {
+    total: usize,
+    each: HashMap<PublicKey, usize>,
+}
+
+struct HandshakeGuard {
+    all: Arc<Mutex<Handshakes>>,
+    peer: PublicKey,
+}
+
+impl Drop for HandshakeGuard {
+    fn drop(&mut self) {
+        let mut all = lock(&self.all);
+        all.total = all.total.saturating_sub(1);
+        if let Some(n) = all.each.get_mut(&self.peer) {
+            *n -= 1;
+            if *n == 0 {
+                all.each.remove(&self.peer);
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -64,6 +165,8 @@ pub struct VoicePacket {
     pub peer: PublicKey,
     pub seq: u32,
     pub data: Bytes,
+    /// How loud the person has set this speaker: 1.0 unless changed.
+    pub gain: f32,
 }
 
 #[derive(Clone)]
@@ -98,6 +201,19 @@ struct Inner {
     voice_tx: mpsc::Sender<VoicePacket>,
     voice_rx: Mutex<Option<mpsc::Receiver<VoicePacket>>>,
     conn_ids: AtomicU64,
+    settings: Mutex<Settings>,
+    /// From the settings, in the form the hot paths want: who is ignored, and how loud
+    /// everyone else is where that is not the usual.
+    ignored: Mutex<HashSet<PublicKey>>,
+    volumes: Mutex<HashMap<PublicKey, f32>>,
+    /// The chatroom the person is looking at, as far as the interface has said.
+    focus: Mutex<Option<RoomId>>,
+    /// What this device may post, and how often it may change its name.
+    send_limit: Mutex<Bucket>,
+    rename_limit: Mutex<Bucket>,
+    /// Image bytes fetched unasked for each person, against their daily allowance.
+    image_budget: Mutex<HashMap<PublicKey, Bucket>>,
+    handshakes: Arc<Mutex<Handshakes>>,
 }
 
 /// A person is a profile key. Their first device uses its own key for that; a device linked
@@ -152,15 +268,53 @@ struct Room {
     blob_poke: Notify,
     /// Serialises local writes so two of them cannot take the same sequence number.
     append: Mutex<()>,
+    /// Voice presence heard through other members rather than from the device itself.
+    voice_seen: Mutex<HashMap<PublicKey, Seen>>,
+    /// Data saver: connected until then even if not being looked at, and when it last was.
+    awake_until: Mutex<Instant>,
+    last_awake: Mutex<Option<Instant>>,
+    /// The replaceable part of the invite code: for the owner the one a joiner must show,
+    /// for anyone else the one they came in with.
+    invite: Mutex<Option<InviteToken>>,
+    /// Owner only: whether strangers may ask to join, and who has been told no.
+    accepting: AtomicBool,
+    declined: Mutex<HashSet<PublicKey>>,
+}
+
+struct Seen {
+    channel: Option<ChannelId>,
+    muted: bool,
+    stamp: u64,
+    at: Instant,
+}
+
+impl Seen {
+    /// The channel, unless the note has gone unrepeated for too long.
+    fn live(&self) -> Option<ChannelId> {
+        self.channel.filter(|_| self.at.elapsed() < PRESENCE_TTL)
+    }
 }
 
 struct Peer {
     conn_id: u64,
     conn: Connection,
-    tx: mpsc::UnboundedSender<PeerMsg>,
+    tx: mpsc::Sender<PeerMsg>,
     we_dialed: bool,
     voice: Option<ChannelId>,
     muted: bool,
+    /// Voice frames taken from this peer: a little over the 50 a second there should be.
+    voice_rate: Bucket,
+    since: Instant,
+}
+
+impl Peer {
+    /// Queues a message. A peer that is not keeping up is dropped rather than buffered for
+    /// without limit: it gets what it missed from the log when it reconnects.
+    fn send(&self, msg: PeerMsg) {
+        if self.tx.try_send(msg).is_err() {
+            self.conn.close(2u32.into(), b"too slow");
+        }
+    }
 }
 
 enum Applied {
@@ -200,6 +354,17 @@ async fn read_frame_bytes(recv: &mut RecvStream) -> Result<Vec<u8>> {
 
 async fn read_frame<T: DeserializeOwned>(recv: &mut RecvStream) -> Result<T> {
     Ok(postcard::from_bytes(&read_frame_bytes(recv).await?)?)
+}
+
+/// The ignored people and the changed volumes of the settings, as keys.
+fn settings_index(settings: &Settings) -> (HashSet<PublicKey>, HashMap<PublicKey, f32>) {
+    let ignored = settings.ignored.iter().filter_map(|id| id.parse().ok()).collect();
+    let volumes = settings
+        .volumes
+        .iter()
+        .filter_map(|(id, v)| Some((id.parse().ok()?, *v as f32 / 100.0)))
+        .collect();
+    (ignored, volumes)
 }
 
 async fn bind_endpoint(net: &NetMode, secret: SecretKey) -> Result<Endpoint> {
@@ -271,6 +436,15 @@ impl Node {
         let known_siblings: HashSet<PublicKey> = store.siblings()?.into_iter().collect();
         let blob_dir = config.data_dir.join("images");
         std::fs::create_dir_all(&blob_dir)?;
+        let mut settings: Settings = match store.kv_get("settings")? {
+            Some(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
+            None => Settings {
+                data_saver: config.data_saver,
+                ..Settings::default()
+            },
+        };
+        settings.tidy();
+        let (ignored, volumes) = settings_index(&settings);
 
         let endpoint = bind_endpoint(&config.net, secret.clone()).await?;
         let (ui, _) = broadcast::channel(1024);
@@ -299,6 +473,14 @@ impl Node {
             voice_tx,
             voice_rx: Mutex::new(Some(voice_rx)),
             conn_ids: AtomicU64::new(1),
+            settings: Mutex::new(settings),
+            ignored: Mutex::new(ignored),
+            volumes: Mutex::new(volumes),
+            focus: Mutex::new(None),
+            send_limit: Mutex::new(Bucket::new(10.0, 1.0)),
+            rename_limit: Mutex::new(Bucket::new(3.0, 1.0 / 20.0)),
+            image_budget: Mutex::new(HashMap::new()),
+            handshakes: Arc::default(),
         });
         let router = Router::builder(endpoint)
             .accept(ALPN_PEER, PeerProto(Arc::downgrade(&inner)))
@@ -360,12 +542,93 @@ impl Node {
             me: self.0.profile(),
             rooms: views,
             voice: self.0.my_voice_view(),
+            settings: self.settings(),
+        }
+    }
+
+    pub fn settings(&self) -> Settings {
+        lock(&self.0.settings).clone()
+    }
+
+    /// Changes the settings named in `patch`, a JSON object with some of the fields of
+    /// `Settings`, and returns them all.
+    pub fn set_settings(&self, patch: serde_json::Value) -> Result<Settings> {
+        let inner = &self.0;
+        let me = inner.person().to_string();
+        let (old, new) = {
+            let mut current = lock(&inner.settings);
+            let mut value = serde_json::to_value(&*current)?;
+            let (Some(into), Some(from)) = (value.as_object_mut(), patch.as_object()) else {
+                bail!("settings must be an object");
+            };
+            for (k, v) in from {
+                ensure!(into.contains_key(k), "unknown setting: {k}");
+                into.insert(k.clone(), v.clone());
+            }
+            let mut new: Settings = serde_json::from_value(value).context("bad settings")?;
+            new.tidy();
+            new.ignored.retain(|id| *id != me);
+            let old = std::mem::replace(&mut *current, new.clone());
+            (old, new)
+        };
+        lock(&inner.store).kv_set("settings", &serde_json::to_vec(&new)?)?;
+        let (ignored, volumes) = settings_index(&new);
+        *lock(&inner.ignored) = ignored;
+        *lock(&inner.volumes) = volumes;
+        let _ = inner.ui.send(UiEvent::Settings {
+            settings: new.clone(),
+        });
+        if old.data_saver != new.data_saver {
+            // Allowances were sized for the other mode.
+            lock(&inner.image_budget).clear();
+        }
+        if old.data_saver != new.data_saver || old.ignored != new.ignored {
+            let rooms: Vec<_> = lock(&inner.rooms).values().cloned().collect();
+            for room in rooms {
+                // Someone no longer ignored has things for us to catch up on.
+                let heads = inner.have_heads(&room);
+                for peer in lock(&room.peers).values() {
+                    peer.send(PeerMsg::Have {
+                        heads: heads.clone(),
+                    });
+                }
+                room.poke.notify_one();
+            }
+        }
+        if old.image_cache_mb != new.image_cache_mb || old.data_saver != new.data_saver {
+            inner.trim_cache();
+        }
+        Ok(new)
+    }
+
+    /// Says which chatroom the person is looking at, if any. With data saver on, that is
+    /// the one that stays connected.
+    pub fn set_focus(&self, room: Option<&str>) {
+        let inner = &self.0;
+        let id: Option<RoomId> = room.and_then(|r| r.parse().ok());
+        let old = std::mem::replace(&mut *lock(&inner.focus), id);
+        if old == id {
+            return;
+        }
+        let rooms = lock(&inner.rooms);
+        if let Some(room) = old.and_then(|id| rooms.get(&id)) {
+            *lock(&room.awake_until) = Instant::now() + DOZE_LINGER;
+        }
+        if let Some(room) = id.and_then(|id| rooms.get(&id)) {
+            room.poke.notify_one();
         }
     }
 
     pub fn set_name(&self, name: &str) -> Result<()> {
         let name = name.trim().to_string();
         check_name(&name)?;
+        if lock(&self.0.name).as_deref() == Some(name.as_str()) {
+            return Ok(());
+        }
+        ensure!(
+            lock(&self.0.rename_limit).try_take(1.0),
+            "you have changed your name several times just now. Try again in a minute"
+        );
         let ts = now_ms().max(self.0.name_ts.load(Ordering::Relaxed) + 1);
         self.0.adopt_name(name, ts)?;
         self.0.broadcast_profile();
@@ -423,22 +686,40 @@ impl Node {
     pub async fn join_room(&self, code: &str) -> Result<RoomView> {
         let inner = &self.0;
         inner.require_name()?;
-        let id: RoomId = code
-            .trim()
-            .parse()
-            .map_err(|_| anyhow!("that is not a valid invite code"))?;
+        // The room's ID, and after it the part of the code its owner can replace, if any.
+        let code = code.trim().to_ascii_lowercase();
+        let parsed = (code.is_ascii() && matches!(code.len(), 64 | 80))
+            .then(|| {
+                let id = code[..64].parse::<RoomId>().ok()?;
+                let token = match code.len() {
+                    64 => None,
+                    _ => Some(from_hex::<8>(&code[64..])?),
+                };
+                Some((id, token))
+            })
+            .flatten();
+        let (id, token) = parsed.context("that is not a valid invite code")?;
         ensure!(id != inner.me, "that is your own ID, not a chatroom invite");
         let existing = lock(&inner.rooms).get(&id).cloned();
         if let Some(room) = existing {
             let status = lock(&room.state).status;
             match status {
                 Status::Joined => bail!("you are already in this chatroom"),
-                Status::Pending => return Ok(inner.room_view(&room)),
+                Status::Pending => {
+                    // Perhaps with a newer code than the one that got no answer.
+                    if token.is_some() {
+                        inner.set_invite(&room, token)?;
+                    }
+                    return Ok(inner.room_view(&room));
+                }
                 // Start over with a clean slate and ask again.
                 Status::Denied | Status::Removed => inner.forget_room(&id).await?,
             }
         }
         lock(&inner.store).put_profile_room(&id, true, now_ms())?;
+        if let Some(token) = token {
+            lock(&inner.store).kv_set(&format!("invite:{id}"), &token)?;
+        }
         let room = inner.start_join(id).await?;
         inner.broadcast_profile();
         Ok(inner.room_view(&room))
@@ -488,6 +769,9 @@ impl Node {
             );
             (requests, st.name.clone())
         };
+        // They will want to connect to us next.
+        *lock(&room.awake_until) = Instant::now() + DOZE_LINGER;
+        room.poke.notify_one();
         for req in requests {
             let admit = inner.admit(&room, req.requester, req.person, req.name)?;
             inner.close_request(
@@ -507,11 +791,60 @@ impl Node {
         let room = self.0.room(room)?;
         ensure!(room.secret.is_some(), "only the owner can deny requests");
         let requester: PublicKey = requester.parse().map_err(|_| anyhow!("bad id"))?;
+        // Remembered, so that asking again and again does not reach the owner again and again.
+        let person = lock(&room.state)
+            .join_requests
+            .iter()
+            .find(|r| r.requester == requester)
+            .map(|r| r.person);
+        for who in [Some(requester), person].into_iter().flatten() {
+            lock(&self.0.store).add_declined(&room.id, &who, now_ms())?;
+            lock(&room.declined).insert(who);
+        }
         self.0.close_request(&room, &requester, JoinReply::Denied)
     }
 
-    /// Removes a person, which means every device of theirs.
-    pub fn remove_member(&self, room: &str, member: &str) -> Result<()> {
+    /// Lets everyone who was declined ask again.
+    pub fn forget_declined(&self, room: &str) -> Result<()> {
+        let room = self.0.room(room)?;
+        ensure!(room.secret.is_some(), "only the owner can do that");
+        lock(&self.0.store).clear_declined(&room.id)?;
+        lock(&room.declined).clear();
+        self.0.emit_room(&room);
+        Ok(())
+    }
+
+    /// Whether people who are not members yet may ask to join. Other devices of members
+    /// are let in either way.
+    pub fn set_accepting(&self, room: &str, accepting: bool) -> Result<()> {
+        let room = self.0.room(room)?;
+        ensure!(room.secret.is_some(), "only the owner can do that");
+        {
+            let store = lock(&self.0.store);
+            let key = format!("closed:{}", room.id);
+            match accepting {
+                true => store.kv_delete(&key)?,
+                false => store.kv_set(&key, &[1])?,
+            }
+        }
+        room.accepting.store(accepting, Ordering::Relaxed);
+        self.0.emit_room(&room);
+        Ok(())
+    }
+
+    /// Replaces the invite code. The old one, and the bare room ID, stop letting anyone ask
+    /// to join; requests already waiting stay.
+    pub fn reset_invite(&self, room: &str) -> Result<RoomView> {
+        let room = self.0.room(room)?;
+        ensure!(room.secret.is_some(), "only the owner can change the invite code");
+        self.0.set_invite(&room, Some(rand::random()))?;
+        self.0.emit_room(&room);
+        Ok(self.0.room_view(&room))
+    }
+
+    /// Removes a person, which means every device of theirs. With `purge`, everything they
+    /// wrote in the room is deleted too, for everyone.
+    pub fn remove_member(&self, room: &str, member: &str, purge: bool) -> Result<()> {
         let inner = &self.0;
         let room = inner.room(room)?;
         ensure!(room.secret.is_some(), "only the owner can remove members");
@@ -520,7 +853,11 @@ impl Node {
         let devices = lock(&room.state).devices_of(&person);
         ensure!(!devices.is_empty(), "not a member");
         for member in devices {
-            let upto = lock(&room.state).head(&member);
+            // `upto` is where their log is cut: at what we have seen of it, or at the start.
+            let upto = match purge {
+                true => 0,
+                false => lock(&room.state).head(&member),
+            };
             inner.append_room(&room, EventBody::Remove { member, upto })?;
         }
         Ok(())
@@ -556,12 +893,15 @@ impl Node {
                 .any(|c| c.id == channel && c.kind == ChannelKind::Text),
             "no such text channel"
         );
+        self.0.may_post()?;
         self.0
             .append_own(&room, EventBody::Message { channel, text })
     }
 
     /// Posts a picture, with an optional caption. `width` and `height` only reserve space for
-    /// it in the conversation before it has loaded.
+    /// it in the conversation before it has loaded. `thumb` is a small preview of it (an
+    /// image itself), or empty.
+    #[allow(clippy::too_many_arguments)]
     pub fn send_image(
         &self,
         room: &str,
@@ -570,6 +910,7 @@ impl Node {
         width: u32,
         height: u32,
         text: &str,
+        thumb: &[u8],
     ) -> Result<()> {
         let inner = &self.0;
         let room = inner.room(room)?;
@@ -594,19 +935,41 @@ impl Node {
                 .any(|c| c.id == channel && c.kind == ChannelKind::Text),
             "no such text channel"
         );
+        ensure!(
+            image_fits(data, u32::MAX, MAX_IMAGE_PIXELS),
+            "that image has too many pixels to send"
+        );
+        inner.may_post()?;
         let hash = *blake3::hash(data).as_bytes();
         inner.write_blob(&hash, data)?;
-        inner.append_own(
-            &room,
-            EventBody::Image {
+        let (size, width, height) = (
+            data.len() as u32,
+            width.clamp(1, 16384),
+            height.clamp(1, 16384),
+        );
+        // The form with a preview is newer: version 0.2 cannot read it.
+        let body = match thumb_url(thumb) {
+            Some(_) => EventBody::ImageV2 {
                 channel,
                 hash,
-                size: data.len() as u32,
-                width: width.clamp(1, 16384),
-                height: height.clamp(1, 16384),
+                size,
+                width,
+                height,
+                text,
+                thumb: thumb.to_vec(),
+            },
+            None => EventBody::Image {
+                channel,
+                hash,
+                size,
+                width,
+                height,
                 text,
             },
-        )
+        };
+        inner.append_own(&room, body)?;
+        inner.trim_cache();
+        Ok(())
     }
 
     /// An image's type and bytes, once it has arrived.
@@ -619,7 +982,24 @@ impl Node {
         ensure!(have, "this image has not arrived yet");
         let data = tokio::fs::read(self.0.blob_path(&hash)).await?;
         let mime = image_mime(&data).context("not an image")?;
+        // A small file can still unpack into more memory than there is.
+        ensure!(
+            image_fits(&data, u32::MAX, MAX_IMAGE_PIXELS),
+            "this image has too many pixels to show safely"
+        );
         Ok((mime, data))
+    }
+
+    /// Fetches an image that was held back for being too big, too old or one of too many.
+    pub fn fetch_image(&self, room: &str, hash: &str) -> Result<()> {
+        let room = self.0.room(room)?;
+        let hash: BlobHash = from_hex(hash).context("bad image id")?;
+        ensure!(
+            lock(&self.0.store).want_blob(&room.id, &hash)?,
+            "no such image"
+        );
+        room.blob_poke.notify_one();
+        Ok(())
     }
 
     /// Makes a one-time code that turns a new device into another device of this person.
@@ -822,6 +1202,97 @@ impl Inner {
             .context("no such chatroom")
     }
 
+    /// Keeps this device to a pace a person could type at, so that a stuck key or a script
+    /// cannot bury a room.
+    fn may_post(&self) -> Result<()> {
+        ensure!(
+            lock(&self.send_limit).try_take(1.0),
+            "you are sending messages too quickly. Wait a moment"
+        );
+        Ok(())
+    }
+
+    fn policy(&self) -> Policy {
+        lock(&self.settings).policy()
+    }
+
+    /// Whether a room should be on the network. Always, unless data saver is on: then only
+    /// while it is being looked at or talked in, or for a short while now and then.
+    fn awake(&self, room: &Room) -> bool {
+        if !lock(&self.settings).data_saver {
+            return true;
+        }
+        *lock(&self.focus) == Some(room.id)
+            || lock(&self.voice).at.is_some_and(|(r, _)| r == room.id)
+            || Instant::now() < *lock(&room.awake_until)
+    }
+
+    fn set_invite(&self, room: &Room, token: Option<InviteToken>) -> Result<()> {
+        let key = format!("invite:{}", room.id);
+        match token {
+            Some(token) => lock(&self.store).kv_set(&key, &token)?,
+            None => lock(&self.store).kv_delete(&key)?,
+        }
+        *lock(&room.invite) = token;
+        Ok(())
+    }
+
+    /// Devices we are not connected to that are known to be in our voice channel here.
+    fn voice_mates(&self, room: &Room) -> HashSet<PublicKey> {
+        let Some((_, channel)) = lock(&self.voice).at.filter(|(r, _)| *r == room.id) else {
+            return HashSet::new();
+        };
+        lock(&room.voice_seen)
+            .iter()
+            .filter(|(_, seen)| seen.live() == Some(channel))
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    /// Whether one more member connection can be taken on. When there are as many as the
+    /// settings allow, the one held longest is dropped for it: that peer has had time to
+    /// find others, while the newcomer may know nobody but us, as someone who has just
+    /// joined knows only the owner. None is dropped that is younger than `PEER_MIN_AGE`,
+    /// so connections cannot be made to churn.
+    fn make_room_for(&self, room: &Room, peer: &PublicKey) -> bool {
+        let max = self.policy().peers_max;
+        let mine = lock(&self.known_siblings).clone();
+        let mates = self.voice_mates(room);
+        // Never counted or dropped: our own other devices, and anyone in our voice channel.
+        let keep = |id: &PublicKey| mine.contains(id) || mates.contains(id);
+        let mut peers = lock(&room.peers);
+        if peers.len() < max || peers.contains_key(peer) || keep(peer) {
+            return true;
+        }
+        let oldest = peers
+            .iter()
+            .filter(|(id, p)| !keep(id) && p.since.elapsed() >= PEER_MIN_AGE)
+            .min_by_key(|(_, p)| p.since)
+            .map(|(id, _)| *id);
+        match oldest.and_then(|id| peers.remove(&id)) {
+            Some(old) => {
+                old.conn.close(0u32.into(), b"making room");
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Counts a connection that has yet to show who it is, or refuses it if there are too
+    /// many of those. Dropping the result stops the count.
+    fn begin_handshake(&self, peer: PublicKey) -> Result<HandshakeGuard> {
+        let mut all = lock(&self.handshakes);
+        ensure!(all.total < MAX_HANDSHAKES, "too many connections starting at once");
+        let each = all.each.entry(peer).or_insert(0);
+        ensure!(*each < MAX_HANDSHAKES_EACH, "too many connections from this endpoint");
+        *each += 1;
+        all.total += 1;
+        Ok(HandshakeGuard {
+            all: self.handshakes.clone(),
+            peer,
+        })
+    }
+
     fn my_voice_view(&self) -> Option<MyVoiceView> {
         let v = lock(&self.voice);
         v.at.map(|(room, channel)| MyVoiceView {
@@ -855,7 +1326,20 @@ impl Inner {
                 in_voice.push((self.me, channel, v.muted));
             }
         }
+        // And those we only hear about through others, in a room too big for a full mesh.
+        for (id, seen) in lock(&room.voice_seen).iter() {
+            if let Some(channel) = seen.live() {
+                if *id != self.me && !online.contains(id) {
+                    in_voice.push((*id, channel, seen.muted));
+                }
+            }
+        }
         in_voice.sort();
+        let invite = match *lock(&room.invite) {
+            Some(token) => format!("{}{}", room.id, to_hex(&token)),
+            None => room.id.to_string(),
+        };
+        let declined = lock(&room.declined).len();
         let st = lock(&room.state);
         let joined = st.status == Status::Joined;
         // One entry per person, however many devices they have.
@@ -870,21 +1354,29 @@ impl Inner {
                     view.is_owner |= is_owner;
                     view.devices += m.active as usize;
                 }
-                None => members.push((
-                    m.person,
-                    MemberView {
-                        id: m.person.to_string(),
-                        name: st.name_of(&m.person).unwrap_or("?").to_string(),
-                        active: m.active,
-                        online,
-                        is_owner,
-                        devices: m.active as usize,
-                    },
-                )),
+                None => {
+                    let name = st.names.get(&m.person);
+                    members.push((
+                        m.person,
+                        MemberView {
+                            id: m.person.to_string(),
+                            name: name.map_or("?", |n| n.name.as_str()).to_string(),
+                            active: m.active,
+                            online,
+                            is_owner,
+                            devices: m.active as usize,
+                            was: name.and_then(|n| n.previous.clone()),
+                            renamed_at: name.map_or(0, |n| n.stamp.0),
+                        },
+                    ))
+                }
             }
         }
         RoomView {
             id: room.id.to_string(),
+            invite,
+            accepting: room.accepting.load(Ordering::Relaxed),
+            declined,
             name: st.name.clone(),
             status: st.status.as_str().into(),
             is_owner: room.secret.is_some(),
@@ -904,7 +1396,7 @@ impl Inner {
                 .collect(),
             voice: in_voice
                 .into_iter()
-                .filter(|_| joined)
+                .filter(|(id, ..)| joined && (*id == self.me || st.is_active(id)))
                 .map(|(id, channel, muted)| VoiceParticipant {
                     id: id.to_string(),
                     member: st.person_of(&id).to_string(),
@@ -948,7 +1440,23 @@ impl Inner {
                 }
             }
             st.join_requests = store.join_requests(&row.id)?;
+            // Ones nobody answered in a week are let go.
+            let cutoff = now_ms().saturating_sub(JOIN_REQUEST_TTL);
+            for stale in st.join_requests.iter().filter(|r| r.ts < cutoff) {
+                store.delete_join_request(&row.id, &stale.requester)?;
+            }
+            st.join_requests.retain(|r| r.ts >= cutoff);
         }
+        let (invite, closed, declined) = {
+            let store = lock(&self.store);
+            (
+                store
+                    .kv_get(&format!("invite:{}", row.id))?
+                    .and_then(|b| InviteToken::try_from(b).ok()),
+                store.kv_get(&format!("closed:{}", row.id))?.is_some(),
+                store.declined(&row.id)?,
+            )
+        };
         // The log may not have caught up with these yet.
         st.name = row.name.clone();
         if st.owner.is_none() {
@@ -971,6 +1479,12 @@ impl Inner {
             poke: Notify::new(),
             blob_poke: Notify::new(),
             append: Mutex::new(()),
+            voice_seen: Mutex::new(HashMap::new()),
+            awake_until: Mutex::new(Instant::now()),
+            last_awake: Mutex::new(None),
+            invite: Mutex::new(invite),
+            accepting: AtomicBool::new(!closed),
+            declined: Mutex::new(declined.into_iter().collect()),
         });
         lock(&self.rooms).insert(room.id, room.clone());
         // A room is one of the places a device finds the person's other devices.
@@ -1192,6 +1706,14 @@ impl Inner {
         ev: SignedEvent,
         source: Option<PublicKey>,
     ) -> Result<Applied> {
+        if source.is_some() && ev.author != room.id {
+            // Nothing is taken in from someone the person has chosen to ignore. Their log
+            // is picked up where it was left if that changes.
+            let person = lock(&room.state).person_of(&ev.author);
+            if lock(&self.ignored).contains(&person) {
+                return Ok(Applied::Dup);
+            }
+        }
         let effects = {
             let mut st = lock(&room.state);
             let event = match st.check(&room.id, &ev)? {
@@ -1208,8 +1730,17 @@ impl Inner {
                         if let Some(image) = &mut msg.image {
                             if let Some(hash) = from_hex::<32>(&image.hash) {
                                 image.available = self.blob_path(&hash).exists();
-                                store.put_blob_ref(&room.id, &hash, image.size, image.available)?;
-                                if !image.available {
+                                image.held = !image.available
+                                    && self.hold_image(&st, &ev.author, image.size, msg.ts);
+                                store.put_blob_ref(
+                                    &room.id,
+                                    &hash,
+                                    image.size,
+                                    image.available,
+                                    image.held,
+                                    now_ms(),
+                                )?;
+                                if !image.available && !image.held {
                                     room.blob_poke.notify_one();
                                 }
                             }
@@ -1217,7 +1748,11 @@ impl Inner {
                         store.insert_message(&room.id, &ev.author, ev.seq, msg)?
                     }
                     Effect::Trim { member, from } => {
-                        store.trim_author(&room.id, member, *from)?
+                        store.trim_author(&room.id, member, *from)?;
+                        // And the pictures that only the deleted messages showed.
+                        for hash in store.sweep_blobs(&room.id)? {
+                            let _ = std::fs::remove_file(self.blob_path(&hash));
+                        }
                     }
                     _ => {}
                 }
@@ -1227,11 +1762,12 @@ impl Inner {
 
         for (id, peer) in lock(&room.peers).iter() {
             if Some(*id) != source {
-                let _ = peer.tx.send(PeerMsg::Events(vec![ev.clone()]));
+                peer.send(PeerMsg::Events(vec![ev.clone()]));
             }
         }
 
         let mut changed = false;
+        let mut trimmed = false;
         for effect in effects {
             match effect {
                 Effect::Message(message) => {
@@ -1240,7 +1776,7 @@ impl Inner {
                         message,
                     });
                 }
-                Effect::Trim { .. } => {}
+                Effect::Trim { .. } => trimmed = true,
                 Effect::Changed => changed = true,
                 Effect::Admitted(member) => {
                     changed = true;
@@ -1296,7 +1832,31 @@ impl Inner {
             }
             self.emit_room(room);
         }
+        if trimmed {
+            // Messages the interface may be showing are gone.
+            let _ = self.ui.send(UiEvent::Resync);
+        }
         Ok(Applied::New)
+    }
+
+    /// Whether an image that just appeared in the log should wait to be asked for rather
+    /// than be fetched now.
+    fn hold_image(&self, st: &RoomState, author: &PublicKey, size: u32, ts: u64) -> bool {
+        let person = st.person_of(author);
+        if person == self.person() {
+            return false;
+        }
+        let policy = self.policy();
+        if size > policy.auto_image_bytes || now_ms().saturating_sub(ts) > policy.auto_image_age {
+            return true;
+        }
+        // One person can only have so much fetched for them in a day.
+        let daily = policy.person_daily_bytes as f64;
+        let mut budgets = lock(&self.image_budget);
+        let budget = budgets
+            .entry(person)
+            .or_insert_with(|| Bucket::new(daily, daily / 86_400.0));
+        !budget.try_take(size as f64)
     }
 
     fn heads(&self, room: &Room) -> Vec<(PublicKey, u64)> {
@@ -1307,24 +1867,81 @@ impl Inner {
             .collect()
     }
 
-    /// Everything we have that a peer reporting `theirs` does not, in sendable batches. The
-    /// room's own events go first: they are what makes the rest acceptable.
-    fn missing_for(&self, room: &Room, theirs: &[(PublicKey, u64)]) -> Result<Vec<Vec<SignedEvent>>> {
-        let theirs: HashMap<_, _> = theirs.iter().copied().collect();
-        let mut mine = self.heads(room);
-        mine.sort_by_key(|(author, _)| (*author != room.id, *author));
-        let store = lock(&self.store);
-        let mut batches = Vec::new();
-        for (author, head) in mine {
-            let mut from = theirs.get(&author).copied().unwrap_or(0);
-            while from < head {
-                let batch = store.events_from(&room.id, &author, from, EVENT_BATCH)?;
-                let Some(last) = batch.last() else { break };
-                from = last.seq + 1;
-                batches.push(batch);
+    /// The heads to tell a peer about. For the devices of someone being ignored it claims
+    /// to have everything, so that nothing of theirs is sent.
+    fn have_heads(&self, room: &Room) -> Vec<(PublicKey, u64)> {
+        let ignored = lock(&self.ignored).clone();
+        let st = lock(&room.state);
+        let mut heads = st.heads.clone();
+        if !ignored.is_empty() {
+            for (device, member) in &st.members {
+                if ignored.contains(&member.person) {
+                    heads.insert(*device, u64::MAX);
+                }
             }
         }
-        Ok(batches)
+        heads.into_iter().collect()
+    }
+
+    /// Sends a peer everything we have that it reported not having, a frame at a time as
+    /// the connection takes them. The room's own events go first: they are what makes the
+    /// rest acceptable. Runs until there is nothing left, including what arrived meanwhile.
+    async fn send_missing(
+        self: Arc<Self>,
+        room: Arc<Room>,
+        theirs: Vec<(PublicKey, u64)>,
+        tx: mpsc::Sender<PeerMsg>,
+        budget: Arc<Mutex<Bucket>>,
+    ) {
+        let mut sent: HashMap<PublicKey, u64> = theirs.into_iter().collect();
+        loop {
+            let mut mine = self.heads(&room);
+            mine.sort_by_key(|(author, _)| (*author != room.id, *author));
+            let mut any = false;
+            for (author, head) in mine {
+                loop {
+                    let from = sent.get(&author).copied().unwrap_or(0);
+                    if from >= head {
+                        break;
+                    }
+                    let batch = {
+                        let store = lock(&self.store);
+                        store.events_from(&room.id, &author, from, EVENT_BATCH)
+                    };
+                    let mut batch = match batch {
+                        Ok(batch) => batch,
+                        Err(err) => {
+                            warn!("failed to read events: {err:#}");
+                            return;
+                        }
+                    };
+                    // Never more than fits in a frame, however long the messages are.
+                    let mut bytes = 0;
+                    let fits = batch
+                        .iter()
+                        .take_while(|ev| {
+                            bytes += ev.payload.len() + 128;
+                            bytes <= BATCH_BYTES
+                        })
+                        .count();
+                    batch.truncate(fits.max(1));
+                    let Some(last) = batch.last() else { break };
+                    sent.insert(author, last.seq + 1);
+                    any = true;
+                    let bytes: usize = batch.iter().map(|ev| ev.payload.len()).sum();
+                    let wait = lock(&budget).take(bytes as f64);
+                    if !wait.is_zero() {
+                        tokio::time::sleep(wait).await;
+                    }
+                    if tx.send(PeerMsg::Events(batch)).await.is_err() {
+                        return;
+                    }
+                }
+            }
+            if !any {
+                return;
+            }
+        }
     }
 
     // -----------------------------------------------------------------------------------
@@ -1333,26 +1950,84 @@ impl Inner {
     async fn dial_loop(self: Arc<Self>, room: Arc<Room>) {
         let mut tick = 0u32;
         loop {
-            let mut targets: HashSet<PublicKey> = {
+            let policy = self.policy();
+            if self.awake(&room) {
+                *lock(&room.last_awake) = Some(Instant::now());
+            } else if lock(&room.last_awake).is_none_or(|at| at.elapsed() >= DOZE_WAKE_EVERY) {
+                // Data saver: time for a room nobody is looking at to check in.
+                *lock(&room.last_awake) = Some(Instant::now());
+                *lock(&room.awake_until) = Instant::now() + DOZE_WAKE_FOR;
+            } else {
+                let peers: Vec<Peer> = lock(&room.peers).drain().map(|(_, p)| p).collect();
+                if !peers.is_empty() {
+                    for peer in peers {
+                        peer.conn.close(0u32.into(), b"asleep");
+                    }
+                    self.emit_room(&room);
+                }
+                tokio::select! {
+                    _ = tokio::time::sleep(DIAL_TICK) => {}
+                    _ = room.poke.notified() => {}
+                }
+                continue;
+            }
+
+            let (mut targets, owner): (HashSet<PublicKey>, Option<PublicKey>) = {
                 let st = lock(&room.state);
-                st.members
-                    .iter()
-                    .filter(|(_, m)| m.active)
-                    .map(|(id, _)| *id)
-                    .chain(st.owner)
-                    .collect()
+                (
+                    st.members
+                        .iter()
+                        .filter(|(_, m)| m.active)
+                        .map(|(id, _)| *id)
+                        .chain(st.owner)
+                        .collect(),
+                    st.owner,
+                )
             };
             targets.remove(&self.me);
-            for id in lock(&room.peers).keys() {
-                targets.remove(id);
+            // With more devices in the room than that, not everyone connects to everyone:
+            // each keeps a handful of connections and events travel on through them.
+            let large = targets.len() > policy.peers_want;
+            let connected: HashSet<PublicKey> = lock(&room.peers).keys().copied().collect();
+            let mut slots = match large {
+                true => policy
+                    .peers_want
+                    .saturating_sub(connected.len() + lock(&room.dialing).len()),
+                false => usize::MAX,
+            };
+            let voice_mates = self.voice_mates(&room);
+            let mut order: Vec<PublicKey> = targets
+                .into_iter()
+                .filter(|id| !connected.contains(id))
+                .collect();
+            if large {
+                // Our own devices, then a different pick of the others each time. With no
+                // connection at all the owner comes first: it is sure to know everyone.
+                let mine = lock(&self.known_siblings).clone();
+                let alone = connected.is_empty();
+                order.sort_by_cached_key(|id| {
+                    (
+                        !(alone && Some(*id) == owner),
+                        !mine.contains(id),
+                        rand::random::<u32>(),
+                    )
+                });
             }
             let now = Instant::now();
-            for target in targets {
+            for target in order {
+                // Voice goes directly, so those in our channel are dialled whatever else.
+                let must = voice_mates.contains(&target);
+                if slots == 0 && !must {
+                    continue;
+                }
                 let ready = lock(&room.dial_backoff)
                     .get(&target)
                     .is_none_or(|(_, at)| *at <= now);
                 if !ready || !lock(&room.dialing).insert(target) {
                     continue;
+                }
+                if !must {
+                    slots = slots.saturating_sub(1);
                 }
                 let (inner, r) = (self.clone(), room.clone());
                 tokio::spawn(async move {
@@ -1375,13 +2050,32 @@ impl Inner {
             }
             // Occasionally compare notes with everyone, in case a forwarded event got lost.
             tick += 1;
-            if tick.is_multiple_of(12) {
-                let heads = self.heads(&room);
+            if tick.is_multiple_of(policy.have_ticks) {
+                let heads = self.have_heads(&room);
                 for peer in lock(&room.peers).values() {
-                    let _ = peer.tx.send(PeerMsg::Have {
+                    peer.send(PeerMsg::Have {
                         heads: heads.clone(),
                     });
                 }
+            }
+            // Voice presence that reaches people through others has to be kept fresh, and
+            // forgotten when it is not.
+            if large && lock(&self.voice).at.is_some_and(|(r, _)| r == room.id) {
+                self.send_presence(&room);
+            }
+            let lapsed = {
+                let mut seen = lock(&room.voice_seen);
+                let mut lapsed = false;
+                for entry in seen.values_mut() {
+                    if entry.channel.is_some() && entry.live().is_none() {
+                        entry.channel = None;
+                        lapsed = true;
+                    }
+                }
+                lapsed
+            };
+            if lapsed {
+                self.emit_room(&room);
             }
             tokio::select! {
                 _ = tokio::time::sleep(DIAL_TICK) => {}
@@ -1404,6 +2098,7 @@ impl Inner {
             bail!("expected hello");
         };
         ensure!(*id == room.id, "hello for a different room");
+        ensure!(self.awake(room), "this room is resting to save data");
         admit.verify_admit(&room.id, peer)?;
         let st = lock(&room.state);
         ensure!(st.status == Status::Joined, "not in this room ourselves");
@@ -1453,7 +2148,8 @@ impl Inner {
 
     async fn accept_peer(self: &Arc<Self>, conn: Connection) -> Result<()> {
         let peer = conn.remote_id();
-        let (mut send, mut recv, hello) = timeout(HANDSHAKE_TIMEOUT, async {
+        let starting = self.begin_handshake(peer)?;
+        let (mut send, recv, hello) = timeout(HANDSHAKE_TIMEOUT, async {
             let (send, mut recv) = conn.accept_bi().await?;
             let hello: PeerMsg = read_frame(&mut recv).await?;
             anyhow::Ok((send, recv, hello))
@@ -1468,6 +2164,7 @@ impl Inner {
             .cloned()
             .context("unknown room")?;
         self.check_hello(&room, &peer, &hello)?;
+        ensure!(self.make_room_for(&room, &peer), "enough connections already");
         let admit = self.my_admit(&room)?;
         write_frame(
             &mut send,
@@ -1477,7 +2174,7 @@ impl Inner {
             },
         )
         .await?;
-        let _ = &mut recv;
+        drop(starting);
         self.run_peer(&room, conn, send, recv, peer, false).await;
         Ok(())
     }
@@ -1493,7 +2190,11 @@ impl Inner {
         we_dialed: bool,
     ) {
         let conn_id = self.conn_ids.fetch_add(1, Ordering::Relaxed);
-        let (tx, mut rx) = mpsc::unbounded_channel::<PeerMsg>();
+        let policy = self.policy();
+        let (tx, mut rx) = mpsc::channel::<PeerMsg>(PEER_QUEUE);
+        // Catching the peer up has a queue of its own: it fills only as fast as the
+        // connection empties it, and new events do not wait behind it.
+        let (sync_tx, mut sync_rx) = mpsc::channel::<PeerMsg>(2);
         {
             // Both sides may have dialled at once. Each keeps the connection opened by
             // whichever of the two has the smaller id, so they agree on the survivor.
@@ -1515,23 +2216,31 @@ impl Inner {
                     we_dialed,
                     voice: None,
                     muted: false,
+                    voice_rate: Bucket::new(100.0, 75.0),
+                    since: Instant::now(),
                 },
             );
         }
         lock(&room.dial_backoff).remove(&peer);
         debug!(me = %self.me.fmt_short(), peer = %peer.fmt_short(), we_dialed, "peer connected");
-        let _ = tx.send(PeerMsg::Have {
-            heads: self.heads(room),
+        let _ = tx.try_send(PeerMsg::Have {
+            heads: self.have_heads(room),
         });
         if let Some(msg) = self.voice_msg(room) {
-            let _ = tx.send(msg);
+            let _ = tx.try_send(msg);
         }
         self.emit_room(room);
         // Someone new to ask for images we are missing.
         room.blob_poke.notify_one();
 
         let writer = tokio::spawn(async move {
-            while let Some(msg) = rx.recv().await {
+            loop {
+                let msg = tokio::select! {
+                    biased;
+                    msg = rx.recv() => msg,
+                    msg = sync_rx.recv() => msg,
+                };
+                let Some(msg) = msg else { break };
                 if write_frame(&mut send, &msg).await.is_err() {
                     break;
                 }
@@ -1546,22 +2255,48 @@ impl Inner {
             })
         };
 
-        // Further streams on the connection are requests for images.
+        // Further streams on the connection are requests for images. Only so many are
+        // answered at once, and only so many bytes: the rest wait unopened, or are told to
+        // look elsewhere.
         let streams = {
             let (inner, r, conn) = (self.clone(), room.clone(), conn.clone());
+            let slots = Arc::new(Semaphore::new(policy.serve_parallel));
+            let upload = Arc::new(Mutex::new(Bucket::new(
+                policy.serve_burst as f64,
+                policy.serve_rate as f64,
+            )));
             tokio::spawn(async move {
-                while let Ok((send, recv)) = conn.accept_bi().await {
-                    let (inner, r) = (inner.clone(), r.clone());
+                loop {
+                    let Ok(slot) = slots.clone().acquire_owned().await else {
+                        break;
+                    };
+                    let Ok((send, recv)) = conn.accept_bi().await else {
+                        break;
+                    };
+                    let (inner, r, upload) = (inner.clone(), r.clone(), upload.clone());
                     tokio::spawn(async move {
-                        if let Err(err) = inner.serve_blob(&r, send, recv).await {
+                        if let Err(err) = inner.serve_blob(&r, send, recv, &upload).await {
                             debug!("image request failed: {err:#}");
                         }
+                        drop(slot);
                     });
                 }
             })
         };
 
-        let mut last_gap_request = Instant::now() - Duration::from_secs(60);
+        // What one peer may send us and ask of us. Each allows a burst big enough for any
+        // real catching up, then a steady rate. Past it we simply read more slowly, so the
+        // excess waits at their end instead of filling our disk and everyone's screen.
+        let mut events_in = Bucket::new(20_000.0, 20.0);
+        let mut bytes_in = Bucket::new(32.0 * 1024.0 * 1024.0, 128.0 * 1024.0);
+        let mut haves = Bucket::new(4.0, 0.2);
+        let mut voice_changes = Bucket::new(6.0, 1.0);
+        let sync_budget = Arc::new(Mutex::new(Bucket::new(
+            32.0 * 1024.0 * 1024.0,
+            256.0 * 1024.0,
+        )));
+        let mut sync: Option<JoinHandle<()>> = None;
+        let mut last_gap_request: Option<Instant> = None;
         loop {
             let msg: PeerMsg = match read_frame(&mut recv).await {
                 Ok(msg) => msg,
@@ -1573,32 +2308,51 @@ impl Inner {
                     if heads.len() > 4096 {
                         break;
                     }
-                    match self.missing_for(room, &heads) {
-                        Ok(batches) => {
-                            for batch in batches {
-                                let _ = tx.send(PeerMsg::Events(batch));
-                            }
+                    // One catch-up at a time: one that is running already sends everything
+                    // this would, and whatever arrives while it does.
+                    if sync.as_ref().is_none_or(|task| task.is_finished()) {
+                        let wait = haves.take(1.0);
+                        if !wait.is_zero() {
+                            tokio::time::sleep(wait).await;
                         }
-                        Err(err) => warn!("failed to read events: {err:#}"),
+                        sync = Some(tokio::spawn(self.clone().send_missing(
+                            room.clone(),
+                            heads,
+                            sync_tx.clone(),
+                            sync_budget.clone(),
+                        )));
                     }
                 }
                 PeerMsg::Events(events) => {
                     let mut gap = false;
+                    let count = events.len();
+                    let mut bytes = 0;
                     for ev in events {
+                        bytes += ev.payload.len();
                         match self.apply(room, ev, Some(peer)) {
                             Ok(Applied::Gap) => gap = true,
                             Ok(_) => {}
                             Err(err) => debug!("rejected event: {err:#}"),
                         }
                     }
-                    if gap && last_gap_request.elapsed() > Duration::from_secs(2) {
-                        last_gap_request = Instant::now();
-                        let _ = tx.send(PeerMsg::Have {
-                            heads: self.heads(room),
+                    if gap && last_gap_request.is_none_or(|at| at.elapsed() > Duration::from_secs(2)) {
+                        last_gap_request = Some(Instant::now());
+                        let _ = tx.try_send(PeerMsg::Have {
+                            heads: self.have_heads(room),
                         });
+                    }
+                    let wait = events_in
+                        .take(count as f64)
+                        .max(bytes_in.take(bytes as f64));
+                    if !wait.is_zero() {
+                        tokio::time::sleep(wait.min(Duration::from_secs(30))).await;
                     }
                 }
                 PeerMsg::Voice { channel, muted } => {
+                    let wait = voice_changes.take(1.0);
+                    if !wait.is_zero() {
+                        tokio::time::sleep(wait).await;
+                    }
                     if let Some(p) = lock(&room.peers).get_mut(&peer) {
                         if p.conn_id == conn_id {
                             p.voice = channel;
@@ -1610,6 +2364,9 @@ impl Inner {
             }
         }
 
+        if let Some(task) = sync {
+            task.abort();
+        }
         debug!(me = %self.me.fmt_short(), peer = %peer.fmt_short(), "peer disconnected");
         writer.abort();
         datagrams.abort();
@@ -1648,22 +2405,114 @@ impl Inner {
             muted: false,
         });
         for peer in lock(&room.peers).values() {
-            let _ = peer.tx.send(msg.clone());
+            peer.send(msg.clone());
+        }
+        if self.is_large(room) {
+            self.send_presence(room);
         }
         self.emit_room(room);
     }
 
+    /// Whether the room has more devices than connect to each other directly.
+    fn is_large(&self, room: &Room) -> bool {
+        let devices = lock(&room.state)
+            .members
+            .iter()
+            .filter(|(_, m)| m.active)
+            .count();
+        devices > self.policy().peers_want + 1
+    }
+
+    /// Hands every peer a signed note of where we are in voice, for them to pass on to the
+    /// members we are not connected to.
+    fn send_presence(&self, room: &Room) {
+        let (channel, muted) = {
+            let v = lock(&self.voice);
+            (
+                v.at.filter(|(r, _)| *r == room.id).map(|(_, channel)| channel),
+                v.muted,
+            )
+        };
+        let note = VoiceNote::create(&room.id, &self.secret, channel, muted, now_ms());
+        let Ok(body) = postcard::to_stdvec(&note) else {
+            return;
+        };
+        let mut buf = Vec::with_capacity(body.len() + 1);
+        buf.push(PRESENCE_TAG);
+        buf.extend_from_slice(&body);
+        let buf = Bytes::from(buf);
+        for peer in lock(&room.peers).values() {
+            let _ = peer.conn.send_datagram(buf.clone());
+        }
+    }
+
+    /// A voice note about some member arrived from `from`. If it is news it is recorded and
+    /// passed on.
+    fn on_presence(&self, room: &Room, from: PublicKey, data: Bytes) {
+        let Ok(note) = postcard::from_bytes::<VoiceNote>(&data[1..]) else {
+            return;
+        };
+        if note.device == self.me || !lock(&room.state).is_active(&note.device) {
+            return;
+        }
+        // Newer than the last one, and not so soon after it that passing these on could
+        // be made into a flood.
+        let news = lock(&room.voice_seen)
+            .get(&note.device)
+            .is_none_or(|old| note.stamp > old.stamp && old.at.elapsed() >= PRESENCE_MIN_GAP);
+        if !news || note.verify(&room.id).is_err() {
+            return;
+        }
+        let before = lock(&room.voice_seen).insert(
+            note.device,
+            Seen {
+                channel: note.channel,
+                muted: note.muted,
+                stamp: note.stamp,
+                at: Instant::now(),
+            },
+        );
+        for (id, peer) in lock(&room.peers).iter() {
+            if *id != from && *id != note.device {
+                let _ = peer.conn.send_datagram(data.clone());
+            }
+        }
+        let before = before.map_or((None, false), |old| (old.live(), old.muted));
+        if before != (note.channel, note.muted) && (before.0.is_some() || note.channel.is_some()) {
+            self.emit_room(room);
+            // They may be someone to connect to now.
+            room.poke.notify_one();
+        }
+    }
+
     fn on_datagram(&self, room: &Room, peer: PublicKey, data: Bytes) {
-        if data.len() < 6 || data[0] != VOICE_TAG {
+        match data.first() {
+            Some(&VOICE_TAG) => self.on_voice(room, peer, data),
+            Some(&PRESENCE_TAG) => self.on_presence(room, peer, data),
+            _ => {}
+        }
+    }
+
+    fn on_voice(&self, room: &Room, peer: PublicKey, data: Bytes) {
+        if data.len() < 6 || data.len() > 5 + MAX_VOICE_FRAME {
             return;
         }
         let Some((_, channel)) = lock(&self.voice).at.filter(|(r, _)| *r == room.id) else {
             return;
         };
-        let same_channel = lock(&room.peers)
-            .get(&peer)
-            .is_some_and(|p| p.voice == Some(channel));
-        if !same_channel {
+        // In our channel, and not sending more frames than speech makes.
+        let wanted = lock(&room.peers)
+            .get_mut(&peer)
+            .is_some_and(|p| p.voice == Some(channel) && p.voice_rate.try_take(1.0));
+        if !wanted {
+            return;
+        }
+        let person = lock(&room.state).person_of(&peer);
+        if lock(&self.ignored).contains(&person) {
+            return;
+        }
+        let gain = lock(&self.volumes).get(&person).copied().unwrap_or(1.0);
+        if gain <= 0.0 {
             return;
         }
         let seq = u32::from_le_bytes([data[1], data[2], data[3], data[4]]);
@@ -1671,6 +2520,7 @@ impl Inner {
             peer,
             seq,
             data: data.slice(5..),
+            gain,
         });
     }
 
@@ -1680,6 +2530,7 @@ impl Inner {
     /// Owner side of a join request arriving on the room's endpoint.
     async fn accept_join(self: &Arc<Self>, room: &Arc<Room>, conn: Connection) -> Result<()> {
         let requester = conn.remote_id();
+        let starting = self.begin_handshake(requester)?;
         let (mut send, req) = timeout(HANDSHAKE_TIMEOUT, async {
             let (send, mut recv) = conn.accept_bi().await?;
             let req = JoinRequest::decode(&read_frame_bytes(&mut recv).await?)?;
@@ -1687,6 +2538,7 @@ impl Inner {
         })
         .await
         .context("handshake timed out")??;
+        drop(starting);
         let name = req.name.trim().to_string();
         check_name(&name)?;
         let person = match &req.cert {
@@ -1696,6 +2548,7 @@ impl Inner {
             }
             None => requester,
         };
+        self.expire_requests(room);
 
         let (tx, mut rx) = mpsc::unbounded_channel();
         // Another device of someone who is already here needs no decision from the owner.
@@ -1708,7 +2561,11 @@ impl Inner {
         };
         if known {
             self.admit(room, requester, person, name.clone())?;
+            // It will want to connect to us next.
+            *lock(&room.awake_until) = Instant::now() + DOZE_LINGER;
+            room.poke.notify_one();
         }
+        let mut waiting = false;
         let first = {
             let mut st = lock(&room.state);
             let room_name = st.name.clone();
@@ -1723,8 +2580,29 @@ impl Inner {
                     None => JoinReply::Denied,
                 }
             } else {
-                let known = st.join_requests.iter().any(|r| r.requester == requester);
-                if !known && st.join_requests.len() >= MAX_JOIN_REQUESTS {
+                let asked = st.join_requests.iter().any(|r| r.requester == requester);
+                // Another device of someone already waiting goes with their request.
+                let vouched =
+                    req.cert.is_some() && st.join_requests.iter().any(|r| r.person == person);
+                let declined = {
+                    let declined = lock(&room.declined);
+                    declined.contains(&requester) || declined.contains(&person)
+                };
+                let has_code = lock(&room.invite).is_none_or(|token| req.token == Some(token));
+                let open = room.accepting.load(Ordering::Relaxed);
+                if declined {
+                    // The owner has answered this one. They are not asked again.
+                    JoinReply::Denied
+                } else if !asked && !vouched && !has_code && req.cert.is_some() {
+                    // A linked device hears of the room from the person's other devices,
+                    // without the code. It gets no answer and keeps trying; it is let in
+                    // once the person is.
+                    bail!("a linked device without the invite code");
+                } else if !asked
+                    && (!(vouched || has_code && open)
+                        || st.join_requests.len() >= MAX_JOIN_REQUESTS)
+                {
+                    // No current code, a room that is not taking requests, or a full list.
                     JoinReply::Denied
                 } else {
                     let row = JoinRequestRow {
@@ -1738,13 +2616,23 @@ impl Inner {
                         Some(r) => {
                             r.name = row.name;
                             r.person = row.person;
+                            // Still interested: this is what keeps it from lapsing.
+                            r.ts = row.ts;
                         }
                         None => st.join_requests.push(row),
                     }
                     let mut waiters = lock(&room.waiters);
+                    for list in waiters.values_mut() {
+                        list.retain(|w: &mpsc::UnboundedSender<JoinReply>| !w.is_closed());
+                    }
+                    let total: usize = waiters.values().map(|list| list.len()).sum();
                     let list = waiters.entry(requester).or_default();
-                    list.retain(|w: &mpsc::UnboundedSender<JoinReply>| !w.is_closed());
-                    list.push(tx);
+                    // Only so many are kept open for an answer. The rest hear it the next
+                    // time they ask, which is every few seconds.
+                    if total < MAX_JOIN_WAITERS && list.len() < MAX_JOIN_WAITERS_EACH {
+                        list.push(tx);
+                        waiting = true;
+                    }
                     JoinReply::Info { room_name }
                 }
             }
@@ -1752,6 +2640,8 @@ impl Inner {
         write_frame(&mut send, &first).await?;
         if matches!(first, JoinReply::Info { .. }) {
             self.emit_room(room);
+        }
+        if waiting {
             tokio::select! {
                 reply = rx.recv() => {
                     if let Some(reply) = reply {
@@ -1764,6 +2654,37 @@ impl Inner {
         let _ = send.finish();
         let _ = timeout(Duration::from_secs(10), conn.closed()).await;
         Ok(())
+    }
+
+    /// Drops join requests whose sender stopped asking a week ago.
+    fn expire_requests(&self, room: &Room) {
+        let cutoff = now_ms().saturating_sub(JOIN_REQUEST_TTL);
+        let stale: Vec<PublicKey> = {
+            let mut st = lock(&room.state);
+            let waiters = lock(&room.waiters);
+            let live = |id: &PublicKey| {
+                waiters
+                    .get(id)
+                    .is_some_and(|list| list.iter().any(|w| !w.is_closed()))
+            };
+            let stale: Vec<PublicKey> = st
+                .join_requests
+                .iter()
+                .filter(|r| r.ts < cutoff && !live(&r.requester))
+                .map(|r| r.requester)
+                .collect();
+            st.join_requests.retain(|r| !stale.contains(&r.requester));
+            stale
+        };
+        if stale.is_empty() {
+            return;
+        }
+        for requester in &stale {
+            if let Err(err) = lock(&self.store).delete_join_request(&room.id, requester) {
+                warn!("failed to drop an old join request: {err:#}");
+            }
+        }
+        self.emit_room(room);
     }
 
     /// Settles a join request: forgets it and answers anyone still waiting on it.
@@ -1797,7 +2718,8 @@ impl Inner {
             .context("timed out")??;
         let (mut send, mut recv) = conn.open_bi().await?;
         let cert = lock(&self.identity).cert.clone();
-        write_frame(&mut send, &JoinRequest { name, cert }).await?;
+        let token = *lock(&room.invite);
+        write_frame(&mut send, &JoinRequest { name, cert, token }).await?;
         loop {
             let reply: JoinReply = read_frame(&mut recv).await?;
             debug!(me = %self.me.fmt_short(), ?reply, "join reply");
@@ -1862,7 +2784,7 @@ impl Inner {
 
     /// Marks an image as present and tells the UI, for every room that shows it.
     fn blob_arrived(&self, hash: &BlobHash) -> Result<()> {
-        let rooms = lock(&self.store).set_blob_have(hash)?;
+        let rooms = lock(&self.store).set_blob_have(hash, now_ms())?;
         for room in rooms {
             let _ = self.ui.send(UiEvent::Image {
                 room_id: room.to_string(),
@@ -1870,6 +2792,32 @@ impl Inner {
             });
         }
         Ok(())
+    }
+
+    /// Deletes the images that have been here longest until what is left fits the limit in
+    /// the settings. They stay in the conversation, to be fetched again if asked for.
+    fn trim_cache(&self) {
+        let cap = self.policy().cache_bytes;
+        let store = lock(&self.store);
+        let Ok(mut total) = store.blob_bytes() else {
+            return;
+        };
+        while total > cap {
+            let batch = store.oldest_blobs(32).unwrap_or_default();
+            if batch.is_empty() {
+                return;
+            }
+            for (hash, size) in batch {
+                if total <= cap {
+                    return;
+                }
+                if store.drop_blob(&hash).is_err() {
+                    return;
+                }
+                let _ = std::fs::remove_file(self.blob_path(&hash));
+                total = total.saturating_sub(size as u64);
+            }
+        }
     }
 
     /// Fetches the images the room's log mentions that we do not have, from whoever is
@@ -1906,6 +2854,7 @@ impl Inner {
                     if let Err(err) = self.blob_arrived(&hash) {
                         warn!("failed to record image: {err:#}");
                     }
+                    self.trim_cache();
                 }
             }
             tokio::select! {
@@ -1940,15 +2889,25 @@ impl Inner {
         Ok(true)
     }
 
-    /// Answers a request for an image, if it is one this room refers to.
-    async fn serve_blob(&self, room: &Room, mut send: SendStream, mut recv: RecvStream) -> Result<()> {
+    /// Answers a request for an image, if it is one this room refers to and the peer has
+    /// not already had more from us than its allowance.
+    async fn serve_blob(
+        &self,
+        room: &Room,
+        mut send: SendStream,
+        mut recv: RecvStream,
+        upload: &Mutex<Bucket>,
+    ) -> Result<()> {
         let req: BlobRequest = timeout(HANDSHAKE_TIMEOUT, read_frame(&mut recv))
             .await
             .context("timed out")??;
         let have = lock(&self.store)
             .blob_ref(&room.id, &req.hash)?
             .is_some_and(|(_, have)| have);
-        let data = match have {
+        let size = lock(&self.store)
+            .blob_ref(&room.id, &req.hash)?
+            .map_or(0, |(size, _)| size);
+        let data = match have && lock(upload).try_take(size as f64) {
             true => tokio::fs::read(self.blob_path(&req.hash)).await.ok(),
             false => None,
         };
@@ -2099,6 +3058,7 @@ impl Inner {
     /// one of ours connecting to stay in step.
     async fn accept_link(self: &Arc<Self>, conn: Connection) -> Result<()> {
         let peer = conn.remote_id();
+        let starting = self.begin_handshake(peer)?;
         let (mut send, recv, first) = timeout(HANDSHAKE_TIMEOUT, async {
             let (send, mut recv) = conn.accept_bi().await?;
             let first: LinkMsg = read_frame(&mut recv).await?;
@@ -2106,6 +3066,7 @@ impl Inner {
         })
         .await
         .context("handshake timed out")??;
+        drop(starting);
         if let LinkMsg::Claim { token } = first {
             let granted = {
                 let mut offer = lock(&self.link_token);

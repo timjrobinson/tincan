@@ -84,6 +84,8 @@ pub fn run() {
             let node = tauri::async_runtime::block_on(Node::spawn(Config {
                 data_dir,
                 net: NetMode::Default,
+                // A phone is likely to be on a metered connection.
+                data_saver: cfg!(mobile),
             }))?;
             forward_events(&node, app.handle().clone());
             voice::spawn(node.clone(), app.handle().clone());

@@ -44,6 +44,7 @@ async fn main() -> Result<()> {
     let node = Node::spawn(Config {
         data_dir,
         net: NetMode::Default,
+        data_saver: false,
     })
     .await?;
     let app = Router::new()

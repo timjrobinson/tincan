@@ -1,6 +1,9 @@
 //! Signed events, wire messages and the JSON views handed to the UI.
 
+use std::collections::HashMap;
+
 use anyhow::{bail, ensure, Result};
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use iroh::{PublicKey, SecretKey, Signature};
 use serde::{Deserialize, Serialize};
 
@@ -13,6 +16,14 @@ pub const MAX_MEMBERS: usize = 32;
 /// How many devices one person may have in a room.
 pub const MAX_DEVICES: usize = 5;
 pub const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+/// An image with more pixels than this is not handed to the interface: decoding it could
+/// take hundreds of megabytes of memory however small the file is.
+pub const MAX_IMAGE_PIXELS: u64 = 50_000_000;
+/// The small preview that travels inside an image's event.
+pub const MAX_THUMB_BYTES: usize = 12 * 1024;
+pub const MAX_THUMB_EDGE: u32 = 256;
+/// The part of an invite code after the room ID, which the owner can replace.
+pub type InviteToken = [u8; 8];
 /// Images are named by the BLAKE3 hash of their bytes.
 pub type BlobHash = [u8; 32];
 
@@ -63,6 +74,17 @@ pub enum EventBody {
         person: PublicKey,
         name: String,
     },
+    /// Members only. An `Image` with a small preview of it, shown until (or instead of) the
+    /// real thing being fetched.
+    ImageV2 {
+        channel: ChannelId,
+        hash: BlobHash,
+        size: u32,
+        width: u32,
+        height: u32,
+        text: String,
+        thumb: Vec<u8>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -107,7 +129,10 @@ impl SignedEvent {
 
     /// Checks the signature and the size limits, and returns the decoded event.
     pub fn verify(&self, room: &RoomId) -> Result<Event> {
-        ensure!(self.payload.len() <= MAX_TEXT_LEN * 4 + 256, "event too large");
+        ensure!(
+            self.payload.len() <= MAX_TEXT_LEN * 4 + 256 + MAX_THUMB_BYTES,
+            "event too large"
+        );
         self.author
             .verify(
                 &signing_bytes(room, &self.author, self.seq, &self.payload),
@@ -121,12 +146,15 @@ impl SignedEvent {
             | EventBody::Admit { name, .. }
             | EventBody::AdmitDevice { name, .. }
             | EventBody::Profile { name } => check_name(name)?,
-            EventBody::Image { text, size, .. } => {
+            EventBody::Image { text, size, .. } | EventBody::ImageV2 { text, size, .. } => {
                 ensure!(text.chars().count() <= MAX_TEXT_LEN, "bad caption length");
                 ensure!(
                     *size > 0 && *size as usize <= MAX_IMAGE_BYTES,
                     "bad image size"
                 );
+                if let EventBody::ImageV2 { thumb, .. } = &event.body {
+                    ensure!(thumb.len() <= MAX_THUMB_BYTES, "bad preview size");
+                }
             }
             EventBody::Message { text, .. } => {
                 ensure!(
@@ -201,6 +229,86 @@ pub fn image_mime(data: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// The width and height an image file says it has, read from its header without decoding it.
+/// `None` if the header cannot be made sense of.
+pub fn image_dimensions(data: &[u8]) -> Option<(u32, u32)> {
+    let be16 = |at: usize| Some(u16::from_be_bytes(data.get(at..at + 2)?.try_into().ok()?) as u32);
+    let le16 = |at: usize| Some(u16::from_le_bytes(data.get(at..at + 2)?.try_into().ok()?) as u32);
+    let le24 = |at: usize| {
+        let b = data.get(at..at + 3)?;
+        Some(u32::from_le_bytes([b[0], b[1], b[2], 0]))
+    };
+    match image_mime(data)? {
+        "image/png" => {
+            if data.get(12..16)? != b"IHDR" {
+                return None;
+            }
+            let w = u32::from_be_bytes(data.get(16..20)?.try_into().ok()?);
+            let h = u32::from_be_bytes(data.get(20..24)?.try_into().ok()?);
+            Some((w, h))
+        }
+        "image/gif" => Some((le16(6)?, le16(8)?)),
+        "image/jpeg" => {
+            // Walk the segments to the frame header, which is where the size is.
+            let mut at = 2;
+            loop {
+                if *data.get(at)? != 0xff {
+                    return None;
+                }
+                let marker = *data.get(at + 1)?;
+                match marker {
+                    // Padding, and markers that stand alone.
+                    0xff => at += 1,
+                    0x01 | 0xd0..=0xd8 => at += 2,
+                    0xc0..=0xcf if !matches!(marker, 0xc4 | 0xc8 | 0xcc) => {
+                        return Some((be16(at + 7)?, be16(at + 5)?));
+                    }
+                    // The picture data starts: there was no frame header before it.
+                    0xd9 | 0xda => return None,
+                    _ => at += 2 + be16(at + 2)? as usize,
+                }
+            }
+        }
+        "image/webp" => match data.get(12..16)? {
+            b"VP8X" => Some((le24(24)? + 1, le24(27)? + 1)),
+            b"VP8 " => {
+                if data.get(23..26)? != [0x9d, 0x01, 0x2a] {
+                    return None;
+                }
+                Some((le16(26)? & 0x3fff, le16(28)? & 0x3fff))
+            }
+            b"VP8L" => {
+                if *data.get(20)? != 0x2f {
+                    return None;
+                }
+                let bits = u32::from_le_bytes(data.get(21..25)?.try_into().ok()?);
+                Some(((bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether an image is small enough, in pixels, to be decoded safely.
+pub fn image_fits(data: &[u8], max_edge: u32, max_pixels: u64) -> bool {
+    image_dimensions(data).is_some_and(|(w, h)| {
+        w >= 1 && h >= 1 && w <= max_edge && h <= max_edge && w as u64 * h as u64 <= max_pixels
+    })
+}
+
+/// A preview as the interface takes it, or nothing if it is not a small image.
+pub fn thumb_url(thumb: &[u8]) -> Option<String> {
+    if thumb.is_empty() || thumb.len() > MAX_THUMB_BYTES {
+        return None;
+    }
+    let edge = MAX_THUMB_EDGE;
+    if !image_fits(thumb, edge, edge as u64 * edge as u64) {
+        return None;
+    }
+    Some(format!("data:{};base64,{}", image_mime(thumb)?, BASE64.encode(thumb)))
+}
+
 pub fn to_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -266,9 +374,18 @@ pub struct JoinRequest {
     pub name: String,
     /// Present when this is another device of someone, who may already be a member.
     pub cert: Option<DeviceCert>,
+    /// The replaceable part of the invite code the joiner was given, if it had one.
+    pub token: Option<InviteToken>,
 }
 
-/// What version 0.1 sent. It ignores the extra field of the current form.
+/// What version 0.2 sent. Older versions ignore the fields that came after theirs.
+#[derive(Deserialize)]
+struct JoinRequestV2 {
+    name: String,
+    cert: Option<DeviceCert>,
+}
+
+/// What version 0.1 sent.
 #[derive(Deserialize)]
 struct JoinRequestV1 {
     name: String,
@@ -279,10 +396,18 @@ impl JoinRequest {
         if let Ok(req) = postcard::from_bytes::<JoinRequest>(bytes) {
             return Ok(req);
         }
+        if let Ok(old) = postcard::from_bytes::<JoinRequestV2>(bytes) {
+            return Ok(Self {
+                name: old.name,
+                cert: old.cert,
+                token: None,
+            });
+        }
         let old: JoinRequestV1 = postcard::from_bytes(bytes)?;
         Ok(Self {
             name: old.name,
             cert: None,
+            token: None,
         })
     }
 }
@@ -325,6 +450,167 @@ pub struct ProfileState {
 
 /// Voice datagram: `[VOICE_TAG][seq: u32 le][opus frame]`.
 pub const VOICE_TAG: u8 = 1;
+/// Presence datagram: `[PRESENCE_TAG][postcard VoiceNote]`. Passed from member to member in a
+/// room too large for everyone to be connected to everyone. Version 0.2 ignores it.
+pub const PRESENCE_TAG: u8 = 2;
+
+const VOICE_DOMAIN: &[u8] = b"tincan-voice-v1";
+
+/// A device saying which voice channel it is in, signed so that it can be passed on.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VoiceNote {
+    pub device: PublicKey,
+    pub channel: Option<ChannelId>,
+    pub muted: bool,
+    /// The device's clock, in milliseconds. Only compared with its own earlier notes.
+    pub stamp: u64,
+    pub sig: Signature,
+}
+
+impl VoiceNote {
+    fn bytes(room: &RoomId, device: &PublicKey, channel: Option<ChannelId>, muted: bool, stamp: u64) -> Vec<u8> {
+        let mut buf = [VOICE_DOMAIN, room.as_bytes(), device.as_bytes()].concat();
+        buf.push(channel.is_some() as u8);
+        buf.extend_from_slice(&channel.unwrap_or(0).to_le_bytes());
+        buf.push(muted as u8);
+        buf.extend_from_slice(&stamp.to_le_bytes());
+        buf
+    }
+
+    pub fn create(room: &RoomId, key: &SecretKey, channel: Option<ChannelId>, muted: bool, stamp: u64) -> Self {
+        let device = key.public();
+        Self {
+            device,
+            channel,
+            muted,
+            stamp,
+            sig: key.sign(&Self::bytes(room, &device, channel, muted, stamp)),
+        }
+    }
+
+    pub fn verify(&self, room: &RoomId) -> Result<()> {
+        self.device
+            .verify(
+                &Self::bytes(room, &self.device, self.channel, self.muted, self.stamp),
+                &self.sig,
+            )
+            .map_err(|_| anyhow::anyhow!("bad voice note signature"))
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Settings. Local to this device: nothing here is sent to anyone.
+
+/// What the person has chosen. The limits that follow from it are in `Policy`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// For a metered or slow connection: fewer connections, small downloads only, and only
+    /// the chatroom being looked at stays connected.
+    pub data_saver: bool,
+    /// The largest image fetched without being asked for, in bytes. 0: none.
+    pub auto_image_bytes: u32,
+    /// How much room received images may take, in megabytes. The oldest go first.
+    pub image_cache_mb: u32,
+    /// People (hex IDs) whose messages, images and voice this device does not take.
+    pub ignored: Vec<String>,
+    /// Chatrooms (hex IDs) that do not show as unread.
+    pub muted_rooms: Vec<String>,
+    /// How loud each person (hex ID) is in voice, in percent. Absent: 100. 0: silent.
+    pub volumes: HashMap<String, u32>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            data_saver: false,
+            auto_image_bytes: MAX_IMAGE_BYTES as u32,
+            image_cache_mb: 2048,
+            ignored: Vec::new(),
+            muted_rooms: Vec::new(),
+            volumes: HashMap::new(),
+        }
+    }
+}
+
+impl Settings {
+    /// Brings values from outside into range.
+    pub fn tidy(&mut self) {
+        self.auto_image_bytes = self.auto_image_bytes.min(MAX_IMAGE_BYTES as u32);
+        self.image_cache_mb = self.image_cache_mb.clamp(50, 1024 * 1024);
+        let id = |s: &String| from_hex::<32>(s).is_some();
+        self.ignored.retain(id);
+        self.ignored.truncate(1024);
+        self.muted_rooms.retain(id);
+        self.muted_rooms.truncate(1024);
+        self.volumes.retain(|k, v| id(k) && *v != 100);
+        for v in self.volumes.values_mut() {
+            *v = (*v).min(200);
+        }
+    }
+}
+
+/// The limits in force, worked out from the settings.
+#[derive(Debug, Clone, Copy)]
+pub struct Policy {
+    /// Images up to this size are fetched as they are posted.
+    pub auto_image_bytes: u32,
+    /// ...unless they were posted longer ago than this (milliseconds).
+    pub auto_image_age: u64,
+    /// ...or the person posting has had this many bytes fetched for them in a day.
+    pub person_daily_bytes: u64,
+    pub cache_bytes: u64,
+    /// Connections a room tries to have, and the most it accepts. A room with fewer devices
+    /// than the first is a full mesh.
+    pub peers_want: usize,
+    pub peers_max: usize,
+    /// How often heads are compared with every peer, in dial ticks.
+    pub have_ticks: u32,
+    /// Images served to one peer at a time, and the bytes it may ask of us: a burst, then a
+    /// steady rate.
+    pub serve_parallel: usize,
+    pub serve_burst: u64,
+    pub serve_rate: u64,
+    /// Only the chatroom in front of the person stays connected.
+    pub doze: bool,
+}
+
+impl Settings {
+    pub fn policy(&self) -> Policy {
+        const MB: u64 = 1024 * 1024;
+        const DAY: u64 = 24 * 60 * 60 * 1000;
+        let cache_bytes = self.image_cache_mb as u64 * MB;
+        if self.data_saver {
+            Policy {
+                auto_image_bytes: self.auto_image_bytes.min(256 * 1024),
+                auto_image_age: 3 * DAY,
+                person_daily_bytes: 10 * MB,
+                cache_bytes: cache_bytes.min(500 * MB),
+                peers_want: 3,
+                peers_max: 5,
+                have_ticks: 60,
+                serve_parallel: 1,
+                serve_burst: 16 * MB,
+                serve_rate: 32 * 1024,
+                doze: true,
+            }
+        } else {
+            Policy {
+                auto_image_bytes: self.auto_image_bytes,
+                auto_image_age: 30 * DAY,
+                person_daily_bytes: 100 * MB,
+                cache_bytes,
+                peers_want: 12,
+                peers_max: 24,
+                have_ticks: 12,
+                serve_parallel: 2,
+                serve_burst: 64 * MB,
+                serve_rate: 256 * 1024,
+                doze: false,
+            }
+        }
+    }
+}
 
 // ---------------------------------------------------------------------------------------
 // Views for the UI. Keys are hex strings.
@@ -358,6 +644,9 @@ pub struct MemberView {
     pub online: bool,
     pub is_owner: bool,
     pub devices: usize,
+    /// The name they had before this one, and when they changed it (their clock).
+    pub was: Option<String>,
+    pub renamed_at: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -382,8 +671,14 @@ pub struct VoiceParticipant {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RoomView {
-    /// Also the invite code.
     pub id: String,
+    /// What to give someone who should join: the ID, and the replaceable part after it if
+    /// this device knows one.
+    pub invite: String,
+    /// The owner is taking join requests. Only meaningful for the owner.
+    pub accepting: bool,
+    /// How many declined people are being turned away without asking. Owner only.
+    pub declined: usize,
     pub name: String,
     /// `joined`, `pending`, `denied` or `removed`.
     pub status: String,
@@ -418,6 +713,11 @@ pub struct ImageView {
     pub size: u32,
     /// Whether the bytes have arrived yet.
     pub available: bool,
+    /// Not here and not being fetched: too big, too old or too many for the settings. It
+    /// comes when asked for with `fetch_image`.
+    pub held: bool,
+    /// A small preview, as a `data:` address.
+    pub thumb: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -426,6 +726,7 @@ pub struct StateView {
     pub rooms: Vec<RoomView>,
     /// The voice channel this client is in, if any.
     pub voice: Option<MyVoiceView>,
+    pub settings: Settings,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -445,4 +746,84 @@ pub enum UiEvent {
     /// An image that was missing has arrived.
     Image { room_id: String, hash: String },
     MyVoice { voice: Option<MyVoiceView> },
+    Settings { settings: Settings },
+    /// What the interface has loaded may be out of date: fetch it again.
+    Resync,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn image_sizes_are_read_from_headers() {
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        png.extend_from_slice(&[0, 0, 2, 128, 0, 0, 1, 224]);
+        assert_eq!(image_dimensions(&png), Some((640, 480)));
+        assert_eq!(image_dimensions(&png[..20]), None);
+
+        let gif = b"GIF89a\x40\x01\xf0\x00rest";
+        assert_eq!(image_dimensions(gif), Some((320, 240)));
+
+        // An application segment, then a baseline frame header.
+        let jpeg = [
+            0xff, 0xd8, 0xff, 0xe0, 0, 4, 1, 2, 0xff, 0xc0, 0, 11, 8, 0x01, 0xe0, 0x02, 0x80, 3,
+        ];
+        assert_eq!(image_dimensions(&jpeg), Some((640, 480)));
+        // Picture data with no frame header before it.
+        assert_eq!(image_dimensions(&[0xff, 0xd8, 0xff, 0xda, 0, 2]), None);
+
+        let mut webp = b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\0\0\0\0".to_vec();
+        webp.extend_from_slice(&[0x7f, 0x02, 0, 0xdf, 0x01, 0]);
+        assert_eq!(image_dimensions(&webp), Some((640, 480)));
+
+        assert!(image_fits(&png, u32::MAX, MAX_IMAGE_PIXELS));
+        assert!(!image_fits(&png, 256, MAX_IMAGE_PIXELS));
+        assert!(thumb_url(&png).is_none());
+    }
+
+    #[test]
+    fn join_requests_of_every_version_decode() {
+        #[derive(Serialize)]
+        struct V1 {
+            name: String,
+        }
+        #[derive(Serialize)]
+        struct V2 {
+            name: String,
+            cert: Option<DeviceCert>,
+        }
+        let v1 = postcard::to_stdvec(&V1 { name: "a".into() }).unwrap();
+        assert!(JoinRequest::decode(&v1).unwrap().token.is_none());
+        let v2 = postcard::to_stdvec(&V2 {
+            name: "b".into(),
+            cert: None,
+        })
+        .unwrap();
+        assert_eq!(JoinRequest::decode(&v2).unwrap().name, "b");
+        let v3 = postcard::to_stdvec(&JoinRequest {
+            name: "c".into(),
+            cert: None,
+            token: Some([7; 8]),
+        })
+        .unwrap();
+        assert_eq!(JoinRequest::decode(&v3).unwrap().token, Some([7; 8]));
+        // And an older version reading the newest form sees what it knows.
+        assert_eq!(postcard::from_bytes::<JoinRequestV2>(&v3).unwrap().name, "c");
+    }
+
+    #[test]
+    fn data_saver_tightens_the_limits() {
+        let mut settings = Settings::default();
+        let roomy = settings.policy();
+        settings.data_saver = true;
+        let tight = settings.policy();
+        assert!(tight.auto_image_bytes < roomy.auto_image_bytes);
+        assert!(tight.peers_want < roomy.peers_want && tight.doze && !roomy.doze);
+        settings.ignored = vec!["zz".into(), "ab".repeat(32)];
+        settings.volumes.insert("ab".repeat(32), 900);
+        settings.tidy();
+        assert_eq!(settings.ignored.len(), 1);
+        assert_eq!(settings.volumes["ab".repeat(32).as_str()], 200);
+    }
 }

@@ -8,7 +8,7 @@ use iroh::PublicKey;
 use crate::{
     store::JoinRequestRow,
     types::{
-        to_hex, ChannelKind, ChannelView, Event, EventBody, ImageView, MessageView, RoomId,
+        thumb_url, to_hex, ChannelKind, ChannelView, Event, EventBody, ImageView, MessageView, RoomId,
         SignedEvent,
     },
 };
@@ -80,6 +80,9 @@ pub struct PersonName {
     /// so devices renaming at once still agree whatever order the events arrive in. Zero for
     /// a name that only came with an admission.
     pub stamp: (u64, [u8; 32], u64),
+    /// The name this one replaced, to show beside a recent change. Not agreed between
+    /// peers: it depends on the order renames were seen in.
+    pub previous: Option<String>,
 }
 
 pub enum Check {
@@ -139,10 +142,6 @@ impl RoomState {
         self.member(device).map_or(*device, |m| m.person)
     }
 
-    pub fn name_of(&self, person: &PublicKey) -> Option<&str> {
-        self.names.get(person).map(|n| n.name.as_str())
-    }
-
     /// The person's devices that are currently admitted.
     pub fn devices_of(&self, person: &PublicKey) -> Vec<PublicKey> {
         self.members
@@ -194,6 +193,7 @@ impl RoomState {
         self.names.entry(*person).or_insert_with(|| PersonName {
             name: name.to_string(),
             stamp: (0, [0; 32], 0),
+            previous: None,
         });
     }
 
@@ -324,7 +324,9 @@ impl RoomState {
                     }
                 }
             }
-            EventBody::Message { channel, .. } | EventBody::Image { channel, .. } => {
+            EventBody::Message { channel, .. }
+            | EventBody::Image { channel, .. }
+            | EventBody::ImageV2 { channel, .. } => {
                 let is_text = self
                     .channels
                     .iter()
@@ -345,6 +347,28 @@ impl RoomState {
                             height: *height,
                             size: *size,
                             available: false,
+                            held: false,
+                            thumb: None,
+                        }),
+                    ),
+                    EventBody::ImageV2 {
+                        hash,
+                        size,
+                        width,
+                        height,
+                        text,
+                        thumb,
+                        ..
+                    } => (
+                        text,
+                        Some(ImageView {
+                            hash: to_hex(hash),
+                            width: (*width).clamp(1, 16384),
+                            height: (*height).clamp(1, 16384),
+                            size: *size,
+                            available: false,
+                            held: false,
+                            thumb: thumb_url(thumb),
                         }),
                     ),
                     EventBody::Message { text, .. } => (text, None),
@@ -369,11 +393,17 @@ impl RoomState {
                     // everyone, whenever they receive it.
                     let stamp = (event.ts, *ev.author.as_bytes(), ev.seq);
                     if self.names.get(&person).is_none_or(|n| n.stamp < stamp) {
+                        let previous = self
+                            .names
+                            .get(&person)
+                            .map(|n| n.name.clone())
+                            .filter(|old| old != name);
                         self.names.insert(
                             person,
                             PersonName {
                                 name: name.clone(),
                                 stamp,
+                                previous,
                             },
                         );
                         out.push(Effect::Changed);

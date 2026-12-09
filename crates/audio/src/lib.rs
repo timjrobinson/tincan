@@ -26,6 +26,9 @@ const PRIME: usize = FRAME * 3;
 /// Never sit further behind real time than this.
 const MAX_BUFFER: usize = FRAME * 12;
 const TRIM_TO: usize = FRAME * 4;
+/// How many people are mixed at once. Past this it is noise anyway, and the cost of a crowd
+/// all sending at once stays bounded.
+const MAX_MIXED: usize = 8;
 
 fn opus_err(err: opus::Error) -> anyhow::Error {
     anyhow!("opus: {err}")
@@ -83,6 +86,8 @@ struct Stream {
     last_seq: Option<u32>,
     last_loud: Option<Instant>,
     last_packet: Instant,
+    /// How loud the listener wants this speaker: 1.0 is as sent.
+    gain: f32,
 }
 
 /// Decodes what each peer sends and mixes it into one signal for the speakers.
@@ -105,6 +110,13 @@ impl<K: Eq + Hash + Copy> Mixer<K> {
         self.streams.clear();
     }
 
+    /// Sets how loud a peer is played from now on. They need to have sent something first.
+    pub fn set_gain(&mut self, peer: K, gain: f32) {
+        if let Some(stream) = self.streams.get_mut(&peer) {
+            stream.gain = gain.clamp(0.0, 4.0);
+        }
+    }
+
     /// Takes one packet from a peer. `seq` goes up by one for each packet they send.
     pub fn push(&mut self, peer: K, seq: u32, packet: &[u8]) -> Result<()> {
         let now = Instant::now();
@@ -119,6 +131,7 @@ impl<K: Eq + Hash + Copy> Mixer<K> {
                     last_seq: None,
                     last_loud: None,
                     last_packet: now,
+                    gain: 1.0,
                 })
             }
         };
@@ -160,6 +173,14 @@ impl<K: Eq + Hash + Copy> Mixer<K> {
     /// Fills `out` with the next stretch of everyone mixed together.
     pub fn mix(&mut self, out: &mut [f32]) {
         out.fill(0.0);
+        // With a crowd, only those who spoke most recently are heard.
+        let cutoff = if self.streams.len() > MAX_MIXED {
+            let mut loud: Vec<Option<Instant>> = self.streams.values().map(|s| s.last_loud).collect();
+            loud.sort_unstable_by(|a, b| b.cmp(a));
+            loud[MAX_MIXED - 1]
+        } else {
+            None
+        };
         for stream in self.streams.values_mut() {
             if !stream.primed {
                 if stream.buf.len() < PRIME {
@@ -168,8 +189,9 @@ impl<K: Eq + Hash + Copy> Mixer<K> {
                 stream.primed = true;
             }
             let n = out.len().min(stream.buf.len());
+            let gain = if stream.last_loud >= cutoff { stream.gain } else { 0.0 };
             for (o, s) in out.iter_mut().zip(stream.buf.drain(..n)) {
-                *o += s;
+                *o += s * gain;
             }
             if stream.buf.is_empty() {
                 // Ran dry: wait for a cushion again before resuming.

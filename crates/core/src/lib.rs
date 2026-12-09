@@ -17,5 +17,5 @@ pub use iroh::PublicKey;
 pub use node::{Config, NetMode, Node, VoicePacket};
 pub use types::{
     ChannelId, ChannelKind, ChannelView, ImageView, JoinRequestView, MemberView, MessageView, MyVoiceView,
-    ProfileView, RoomView, StateView, UiEvent, VoiceParticipant,
+    Policy, ProfileView, RoomView, Settings, StateView, UiEvent, VoiceParticipant,
 };

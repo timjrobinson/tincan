@@ -25,6 +25,8 @@ pub fn spawn(node: Node, app: AppHandle) {
                 if let Err(err) = mixer.push(packet.peer, packet.seq, &packet.data) {
                     tracing::debug!("dropped a voice packet: {err:#}");
                 }
+                // The volume the person chose for this speaker.
+                mixer.set_gain(packet.peer, packet.gain);
             }
         });
     }

@@ -33,6 +33,25 @@ struct Requester {
 struct MemberArg {
     room: String,
     member: String,
+    /// Also delete what they wrote, for everyone.
+    #[serde(default)]
+    purge: bool,
+}
+
+#[derive(Deserialize)]
+struct Accepting {
+    room: String,
+    accepting: bool,
+}
+
+#[derive(Deserialize)]
+struct Focus {
+    room: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SettingsArg {
+    settings: Value,
 }
 
 #[derive(Deserialize)]
@@ -59,6 +78,9 @@ struct SendImage {
     height: u32,
     #[serde(default)]
     text: String,
+    /// Base64: a small preview of the image, itself an image.
+    #[serde(default)]
+    thumb: String,
 }
 
 #[derive(Deserialize)]
@@ -121,7 +143,7 @@ pub async fn dispatch(node: &Node, cmd: &str, a: Value) -> Result<Value> {
         }
         "remove_member" => {
             let a: MemberArg = args(a)?;
-            node.remove_member(&a.room, &a.member)?;
+            node.remove_member(&a.room, &a.member, a.purge)?;
             Value::Null
         }
         "create_channel" => {
@@ -137,7 +159,30 @@ pub async fn dispatch(node: &Node, cmd: &str, a: Value) -> Result<Value> {
         "send_image" => {
             let a: SendImage = args(a)?;
             let data = BASE64.decode(&a.data).context("bad image data")?;
-            node.send_image(&a.room, a.channel, &data, a.width, a.height, &a.text)?;
+            // A preview that does not decode is left out rather than failing the send.
+            let thumb = BASE64.decode(&a.thumb).unwrap_or_default();
+            node.send_image(&a.room, a.channel, &data, a.width, a.height, &a.text, &thumb)?;
+            Value::Null
+        }
+        "fetch_image" => {
+            let a: ImageArg = args(a)?;
+            node.fetch_image(&a.room, &a.hash)?;
+            Value::Null
+        }
+        "get_settings" => json!(node.settings()),
+        "set_settings" => json!(node.set_settings(args::<SettingsArg>(a)?.settings)?),
+        "set_focus" => {
+            node.set_focus(args::<Focus>(a)?.room.as_deref());
+            Value::Null
+        }
+        "reset_invite" => json!(node.reset_invite(&args::<RoomArg>(a)?.room)?),
+        "set_accepting" => {
+            let a: Accepting = args(a)?;
+            node.set_accepting(&a.room, a.accepting)?;
+            Value::Null
+        }
+        "forget_declined" => {
+            node.forget_declined(&args::<RoomArg>(a)?.room)?;
             Value::Null
         }
         "get_image" => {
