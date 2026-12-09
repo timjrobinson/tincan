@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>Tincan: private chatrooms for your group chat</title>
+    <meta
+      name="description"
+      content="Text, voice and pictures for you and your friends, sent straight between your computers and phones. No server, no account, free and open source."
+    />
+    <meta property="og:title" content="Tincan" />
+    <meta
+      property="og:description"
+      content="Private chatrooms for your group chat. No server, no account."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:image" content="https://timjrobinson.github.io/tincan/screenshot.png" />
+    <link rel="icon" href="icon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header class="top">
+      <a class="brand" href="#"><img src="icon.svg" alt="" width="30" height="30" />Tincan</a>
+      <nav>
+        <a href="#how">How it works</a>
+        <a href="#download">Download</a>
+        <a href="https://github.com/timjrobinson/tincan">GitHub</a>
+      </nav>
+    </header>
+
+    <main>
+      <section class="hero">
+        <h1>Your group chat, <span>with nobody in the middle.</span></h1>
+        <p class="lede">
+          Tincan is a chat app for a handful of friends: text, voice and pictures, sent straight
+          between your own computers and phones. There is no server holding your messages and no
+          account to sign up for.
+        </p>
+        <div class="cta">
+          <a class="button primary" id="main-download" href="#download">Download Tincan</a>
+          <a class="button" href="#how">See how it works</a>
+        </div>
+        <p class="fine" id="main-note">Free and open source. Windows, Mac and Linux.</p>
+        <figure class="shot">
+          <img
+            src="screenshot.png"
+            width="1180"
+            height="760"
+            alt="The Tincan window: chatrooms down the left, a conversation with a picture in the middle, members on the right."
+          />
+        </figure>
+      </section>
+
+      <section class="features" aria-label="What you get">
+        <article>
+          <h3>Chat, talk and share pictures</h3>
+          <p>
+            Text channels and voice channels, laid out the way you already know. Drop in for a
+            voice chat whenever someone is around.
+          </p>
+        </article>
+        <article>
+          <h3>Nothing to sign up for</h3>
+          <p>
+            No email, no phone number, no password. Pick a name and you are in. Your identity is a
+            key that never leaves your devices.
+          </p>
+        </article>
+        <article>
+          <h3>Nobody else holds your messages</h3>
+          <p>
+            Every member keeps their own copy of the room and the apps sync with each other
+            directly, encrypted in transit. There is no company database to leak or to mine.
+          </p>
+        </article>
+        <article>
+          <h3>You decide who gets in</h3>
+          <p>
+            Whoever starts a chatroom approves each person who asks to join. An invite code alone
+            lets nobody in.
+          </p>
+        </article>
+        <article>
+          <h3>Know who you are talking to</h3>
+          <p>
+            Rest on any name to see a picture drawn from that person's key. Someone borrowing a
+            friend's name cannot borrow their picture.
+          </p>
+        </article>
+        <article>
+          <h3>All your devices, one you</h3>
+          <p>
+            Start on your computer or on your phone, then add the other with a one-time code. Your
+            name and chatrooms follow.
+          </p>
+        </article>
+      </section>
+
+      <section id="how" class="how">
+        <h2>How it works</h2>
+        <ol>
+          <li>
+            <strong>Start a chatroom.</strong> Tincan gives you an invite code. Send it to your
+            friends however you like.
+          </li>
+          <li>
+            <strong>They paste the code.</strong> You see who is asking and approve them. That
+            approval is a signed pass the other members' apps check.
+          </li>
+          <li>
+            <strong>Talk.</strong> Everyone's app connects straight to everyone else's. Messages
+            catch up by themselves when someone has been offline.
+          </li>
+        </ol>
+        <p class="fine">
+          Connections are made with <a href="https://iroh.computer">iroh</a>. Its public servers
+          help two devices find each other and pass traffic along, still encrypted, when a direct
+          connection is not possible. Tincan is built for small groups of around ten people.
+        </p>
+      </section>
+
+      <section id="download" class="download">
+        <h2>Download</h2>
+        <p class="lede" id="version">The latest version, for every system.</p>
+        <div class="platforms">
+          <article data-os="windows">
+            <h3>Windows</h3>
+            <a class="button primary" data-asset="_x64-setup.exe" href="https://github.com/timjrobinson/tincan/releases/latest">Download for Windows</a>
+            <p>
+              Windows 10 or 11. The installer is not code signed yet, so Windows shows
+              "Windows protected your PC": choose <em>More info</em>, then <em>Run anyway</em>.
+            </p>
+          </article>
+          <article data-os="mac">
+            <h3>Mac</h3>
+            <a class="button primary" data-asset="_universal.dmg" href="https://github.com/timjrobinson/tincan/releases/latest">Download for Mac</a>
+            <p>
+              Apple Silicon and Intel, macOS 11 or later. The first launch is blocked: open
+              <em>System Settings → Privacy &amp; Security</em> and click <em>Open Anyway</em>.
+            </p>
+          </article>
+          <article data-os="linux">
+            <h3>Linux</h3>
+            <a class="button primary" data-asset=".AppImage" href="https://github.com/timjrobinson/tincan/releases/latest">Download AppImage</a>
+            <p>
+              Runs on most distributions: mark the file as executable and open it. Also as
+              <a data-asset=".deb" href="https://github.com/timjrobinson/tincan/releases/latest">.deb</a>
+              for Debian and Ubuntu and
+              <a data-asset=".rpm" href="https://github.com/timjrobinson/tincan/releases/latest">.rpm</a>
+              for Fedora.
+            </p>
+          </article>
+          <article data-os="steam">
+            <h3>Steam Deck and Steam Machine</h3>
+            <a class="button primary" data-asset=".AppImage" href="https://github.com/timjrobinson/tincan/releases/latest">Download AppImage</a>
+            <p>
+              In Desktop Mode, download it, tick <em>Is executable</em> under
+              <em>Properties → Permissions</em>, and run it. <em>Add to Steam</em> puts it in
+              Gaming Mode.
+            </p>
+          </article>
+        </div>
+        <p class="fine">
+          The app updates itself after that. Phone apps for Android and iPhone are being worked
+          on and are not available to download yet.
+          <a href="https://github.com/timjrobinson/tincan/releases">All releases</a> ·
+          <a href="https://github.com/timjrobinson/tincan#building-from-source">Build it yourself</a>
+        </p>
+      </section>
+    </main>
+
+    <footer>
+      <p>
+        Tincan is early software and has not had an independent security review. Do not rely on it
+        yet where a mistake would be costly.
+      </p>
+      <p>
+        <a href="https://github.com/timjrobinson/tincan">Source on GitHub</a> ·
+        <a href="https://github.com/timjrobinson/tincan/blob/main/LICENSE">MIT license</a> ·
+        <a href="https://github.com/timjrobinson/tincan/security">Report a security problem</a>
+      </p>
+    </footer>
+    <script src="site.js"></script>
+  </body>
+</html>
