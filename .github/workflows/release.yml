@@ -118,7 +118,7 @@ jobs:
           KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: |
           if [ -z "$KEY" ]; then
-            echo "::error::Add the TAURI_SIGNING_PRIVATE_KEY repository secret (see README, Releasing)."
+            echo "::error::Add the TAURI_SIGNING_PRIVATE_KEY repository secret."
             exit 1
           fi
 
