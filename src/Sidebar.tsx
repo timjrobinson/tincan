@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { copyText, installUpdate, inTauri, type Room } from "./api";
 import { useDialog } from "./App";
 import { currentChannel, isUnread, run, selectChannel, toast, useStore } from "./store";
-import { Avatar, Icon, shortId } from "./ui";
+import { Avatar, Icon, shortId, Who } from "./ui";
 
 export function Sidebar({ room }: { room: Room | undefined }) {
   return (
@@ -64,13 +64,19 @@ function RoomHeader({ room }: { room: Room }) {
               </button>
             </>
           )}
-          <button
-            role="menuitem"
-            className="danger"
-            onClick={pick(() => openDialog({ kind: "leave", room: room.id }))}
-          >
-            {room.is_owner ? "Delete chatroom" : "Leave chatroom"}
-          </button>
+          {room.mine && !room.is_owner ? (
+            <p className="menu-note">
+              You own this chatroom from another of your devices. Manage it there.
+            </p>
+          ) : (
+            <button
+              role="menuitem"
+              className="danger"
+              onClick={pick(() => openDialog({ kind: "leave", room: room.id }))}
+            >
+              {room.is_owner ? "Delete chatroom" : "Leave chatroom"}
+            </button>
+          )}
         </div>
       )}
     </div>
@@ -140,11 +146,18 @@ function Channels({ room }: { room: Room }) {
               {people.length > 0 && (
                 <ul className="voice-people">
                   {people.map((p) => {
-                    const name = names.get(p.id) ?? shortId(p.id);
+                    const name = names.get(p.member) ?? shortId(p.member);
                     return (
                       <li key={p.id}>
-                        <Avatar id={p.id} name={name} size={22} speaking={!!speaking[p.id] && !p.muted} />
-                        <span>{name}</span>
+                        <Who id={p.member} name={name} className="voice-who">
+                          <Avatar
+                            id={p.member}
+                            name={name}
+                            size={22}
+                            speaking={!!speaking[p.id] && !p.muted}
+                          />
+                          <span>{name}</span>
+                        </Who>
                         {p.muted && <Icon name="mic-off" size={14} />}
                       </li>
                     );
@@ -215,7 +228,9 @@ function UserPanel() {
   const name = me.name ?? "";
   return (
     <div className="user-panel">
-      <Avatar id={me.id} name={name} size={32} />
+      <Who id={me.id} name={name} note="This is you">
+        <Avatar id={me.id} name={name} size={32} />
+      </Who>
       <button
         className="who"
         onClick={async () => {

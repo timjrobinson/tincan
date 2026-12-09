@@ -16,6 +16,6 @@ pub use iroh::address_lookup::MemoryLookup;
 pub use iroh::PublicKey;
 pub use node::{Config, NetMode, Node, VoicePacket};
 pub use types::{
-    ChannelId, ChannelKind, ChannelView, JoinRequestView, MemberView, MessageView, MyVoiceView,
+    ChannelId, ChannelKind, ChannelView, ImageView, JoinRequestView, MemberView, MessageView, MyVoiceView,
     ProfileView, RoomView, StateView, UiEvent, VoiceParticipant,
 };

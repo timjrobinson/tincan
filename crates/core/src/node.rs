@@ -39,6 +39,10 @@ const DIAL_TICK: Duration = Duration::from_secs(5);
 const JOIN_RETRY: Duration = Duration::from_secs(8);
 const MAX_JOIN_REQUESTS: usize = 20;
 const EVENT_BATCH: usize = 100;
+const BLOB_RETRY: Duration = Duration::from_secs(60);
+const BLOB_TIMEOUT: Duration = Duration::from_secs(300);
+const LINK_CODE_TTL: Duration = Duration::from_secs(600);
+const MAX_SIBLINGS: usize = 16;
 
 pub struct Config {
     pub data_dir: PathBuf,
@@ -67,7 +71,22 @@ pub struct Node(Arc<Inner>);
 
 struct Inner {
     secret: SecretKey,
+    /// This device: its endpoint and the author of what it writes.
     me: PublicKey,
+    /// Who this device belongs to.
+    identity: Mutex<Identity>,
+    blob_dir: PathBuf,
+    /// When the name was chosen, for settling it between a person's devices.
+    name_ts: AtomicU64,
+    /// The person's other devices: all we know of, and those connected now.
+    known_siblings: Mutex<HashSet<PublicKey>>,
+    siblings: Mutex<HashMap<PublicKey, Sibling>>,
+    sibling_dialing: Mutex<HashSet<PublicKey>>,
+    sibling_backoff: Mutex<HashMap<PublicKey, (u32, Instant)>>,
+    profile_poke: Notify,
+    /// The code currently on offer to a new device, and when it lapses.
+    link_token: Mutex<Option<([u8; 16], Instant)>>,
+    tasks: Mutex<Vec<AbortHandle>>,
     net: NetMode,
     endpoint: Endpoint,
     router: OnceLock<Router>,
@@ -79,6 +98,33 @@ struct Inner {
     voice_tx: mpsc::Sender<VoicePacket>,
     voice_rx: Mutex<Option<mpsc::Receiver<VoicePacket>>>,
     conn_ids: AtomicU64,
+}
+
+/// A person is a profile key. Their first device uses its own key for that; a device linked
+/// later is handed the key and signs itself a certificate with it.
+struct Identity {
+    profile: SecretKey,
+    person: PublicKey,
+    cert: Option<DeviceCert>,
+}
+
+impl Identity {
+    fn new(profile: SecretKey, device: PublicKey) -> Self {
+        let person = profile.public();
+        let cert = (person != device).then(|| DeviceCert::create(&profile, device));
+        Self {
+            profile,
+            person,
+            cert,
+        }
+    }
+}
+
+struct Sibling {
+    conn_id: u64,
+    conn: Connection,
+    tx: mpsc::UnboundedSender<LinkMsg>,
+    we_dialed: bool,
 }
 
 #[derive(Default)]
@@ -102,6 +148,8 @@ struct Room {
     /// The room's own endpoint, which takes join requests. Owner only.
     router: Mutex<Option<Router>>,
     poke: Notify,
+    /// Wakes the task that fetches missing images.
+    blob_poke: Notify,
     /// Serialises local writes so two of them cannot take the same sequence number.
     append: Mutex<()>,
 }
@@ -140,14 +188,18 @@ async fn write_frame<T: Serialize>(send: &mut SendStream, msg: &T) -> Result<()>
     Ok(())
 }
 
-async fn read_frame<T: DeserializeOwned>(recv: &mut RecvStream) -> Result<T> {
+async fn read_frame_bytes(recv: &mut RecvStream) -> Result<Vec<u8>> {
     let mut len = [0u8; 4];
     recv.read_exact(&mut len).await?;
     let len = u32::from_le_bytes(len) as usize;
     ensure!(len <= MAX_FRAME, "frame too large");
     let mut buf = vec![0u8; len];
     recv.read_exact(&mut buf).await?;
-    Ok(postcard::from_bytes(&buf)?)
+    Ok(buf)
+}
+
+async fn read_frame<T: DeserializeOwned>(recv: &mut RecvStream) -> Result<T> {
+    Ok(postcard::from_bytes(&read_frame_bytes(recv).await?)?)
 }
 
 async fn bind_endpoint(net: &NetMode, secret: SecretKey) -> Result<Endpoint> {
@@ -195,13 +247,46 @@ impl Node {
         let name = store
             .kv_get("name")?
             .and_then(|b| String::from_utf8(b).ok());
+        let name_ts = store
+            .kv_get("name_ts")?
+            .and_then(|b| b.try_into().ok())
+            .map(u64::from_le_bytes)
+            // A name from before names carried a time still beats having none.
+            .unwrap_or(name.is_some() as u64);
+        let profile = match store.kv_get("profile")? {
+            Some(bytes) => {
+                let arr: [u8; 32] = bytes
+                    .try_into()
+                    .map_err(|_| anyhow!("stored profile key is corrupt"))?;
+                SecretKey::from_bytes(&arr)
+            }
+            None => secret.clone(),
+        };
         let rows = store.rooms()?;
+        // Rooms from before devices could be linked: anything decided since outranks them.
+        let listed: HashSet<RoomId> = store.profile_rooms()?.iter().map(|r| r.0).collect();
+        for row in rows.iter().filter(|r| !listed.contains(&r.id)) {
+            store.put_profile_room(&row.id, true, 1)?;
+        }
+        let known_siblings: HashSet<PublicKey> = store.siblings()?.into_iter().collect();
+        let blob_dir = config.data_dir.join("images");
+        std::fs::create_dir_all(&blob_dir)?;
 
         let endpoint = bind_endpoint(&config.net, secret.clone()).await?;
         let (ui, _) = broadcast::channel(1024);
         let (voice_tx, voice_rx) = mpsc::channel(256);
         let inner = Arc::new(Inner {
             me: secret.public(),
+            identity: Mutex::new(Identity::new(profile, secret.public())),
+            blob_dir,
+            name_ts: AtomicU64::new(name_ts),
+            known_siblings: Mutex::new(known_siblings),
+            siblings: Mutex::new(HashMap::new()),
+            sibling_dialing: Mutex::new(HashSet::new()),
+            sibling_backoff: Mutex::new(HashMap::new()),
+            profile_poke: Notify::new(),
+            link_token: Mutex::new(None),
+            tasks: Mutex::new(Vec::new()),
             secret,
             net: config.net,
             endpoint: endpoint.clone(),
@@ -217,6 +302,7 @@ impl Node {
         });
         let router = Router::builder(endpoint)
             .accept(ALPN_PEER, PeerProto(Arc::downgrade(&inner)))
+            .accept(ALPN_LINK, LinkProto(Arc::downgrade(&inner)))
             .spawn();
         let _ = inner.router.set(router);
 
@@ -226,10 +312,18 @@ impl Node {
                 warn!(room = %id.fmt_short(), "failed to load room: {err:#}");
             }
         }
+        let task = tokio::spawn(inner.clone().profile_loop());
+        lock(&inner.tasks).push(task.abort_handle());
         Ok(Node(inner))
     }
 
     pub async fn shutdown(&self) {
+        for task in lock(&self.0.tasks).drain(..) {
+            task.abort();
+        }
+        for (_, sibling) in lock(&self.0.siblings).drain() {
+            sibling.conn.close(0u32.into(), b"leaving");
+        }
         let rooms: Vec<_> = lock(&self.0.rooms).drain().map(|(_, r)| r).collect();
         for room in rooms {
             self.0.teardown(&room).await;
@@ -239,8 +333,14 @@ impl Node {
         }
     }
 
+    /// This device's key.
     pub fn id(&self) -> PublicKey {
         self.0.me
+    }
+
+    /// The person this device belongs to: the same on all of their devices.
+    pub fn person(&self) -> PublicKey {
+        self.0.person()
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<UiEvent> {
@@ -266,27 +366,9 @@ impl Node {
     pub fn set_name(&self, name: &str) -> Result<()> {
         let name = name.trim().to_string();
         check_name(&name)?;
-        lock(&self.0.store).kv_set("name", name.as_bytes())?;
-        *lock(&self.0.name) = Some(name.clone());
-        let _ = self.0.ui.send(UiEvent::Profile {
-            me: self.0.profile(),
-        });
-        let rooms: Vec<_> = lock(&self.0.rooms).values().cloned().collect();
-        for room in rooms {
-            let stale = {
-                let st = lock(&room.state);
-                st.status == Status::Joined
-                    && st
-                        .member(&self.0.me)
-                        .is_some_and(|m| m.active && m.name != name)
-            };
-            if stale {
-                let body = EventBody::Profile { name: name.clone() };
-                if let Err(err) = self.0.append_own(&room, body) {
-                    debug!("could not publish new name: {err:#}");
-                }
-            }
-        }
+        let ts = now_ms().max(self.0.name_ts.load(Ordering::Relaxed) + 1);
+        self.0.adopt_name(name, ts)?;
+        self.0.broadcast_profile();
         Ok(())
     }
 
@@ -305,7 +387,11 @@ impl Node {
             owner: Some(inner.me),
             my_admit: None,
         };
-        lock(&inner.store).put_room(&row, now_ms())?;
+        {
+            let store = lock(&inner.store);
+            store.put_room(&row, now_ms())?;
+            store.put_profile_room(&id, true, now_ms())?;
+        }
         let room = inner.load_room(row).await?;
         for body in [
             EventBody::RoomMeta {
@@ -329,6 +415,7 @@ impl Node {
         ] {
             inner.append_room(&room, body)?;
         }
+        inner.broadcast_profile();
         Ok(inner.room_view(&room))
     }
 
@@ -348,34 +435,22 @@ impl Node {
                 Status::Joined => bail!("you are already in this chatroom"),
                 Status::Pending => return Ok(inner.room_view(&room)),
                 // Start over with a clean slate and ask again.
-                Status::Denied | Status::Removed => self.leave_room(&id.to_string()).await?,
+                Status::Denied | Status::Removed => inner.forget_room(&id).await?,
             }
         }
-        let row = RoomRow {
-            id,
-            secret: None,
-            name: "Joining…".into(),
-            status: Status::Pending.as_str().into(),
-            owner: None,
-            my_admit: None,
-        };
-        lock(&inner.store).put_room(&row, now_ms())?;
-        let room = inner.load_room(row).await?;
-        inner.emit_room(&room);
+        lock(&inner.store).put_profile_room(&id, true, now_ms())?;
+        let room = inner.start_join(id).await?;
+        inner.broadcast_profile();
         Ok(inner.room_view(&room))
     }
 
-    /// Forgets a room locally. If we own it, nobody new can join afterwards.
+    /// Forgets a room, here and on this person's other devices. If we own it, nobody new can
+    /// join afterwards.
     pub async fn leave_room(&self, room: &str) -> Result<()> {
         let id: RoomId = room.parse().map_err(|_| anyhow!("bad room id"))?;
-        let Some(room) = lock(&self.0.rooms).remove(&id) else {
-            return Ok(());
-        };
-        self.0.teardown(&room).await;
-        lock(&self.0.store).delete_room(&id)?;
-        let _ = self.0.ui.send(UiEvent::RoomRemoved {
-            room_id: id.to_string(),
-        });
+        lock(&self.0.store).put_profile_room(&id, false, now_ms())?;
+        self.0.forget_room(&id).await?;
+        self.0.broadcast_profile();
         Ok(())
     }
 
@@ -384,40 +459,48 @@ impl Node {
         let room = inner.room(room)?;
         ensure!(room.secret.is_some(), "only the owner can approve requests");
         let requester: PublicKey = requester.parse().map_err(|_| anyhow!("bad id"))?;
-        let (name, room_name) = {
+        let (requests, room_name) = {
             let st = lock(&room.state);
-            ensure!(
-                st.active_count() < MAX_MEMBERS,
-                "this chatroom is full ({MAX_MEMBERS} members)"
-            );
             let req = st
                 .join_requests
                 .iter()
                 .find(|r| r.requester == requester)
                 .context("no such join request")?;
-            (req.name.clone(), st.name.clone())
+            if st.person_active(&req.person) {
+                ensure!(
+                    st.devices_of(&req.person).len() < MAX_DEVICES,
+                    "they already have {MAX_DEVICES} devices in this chatroom"
+                );
+            } else {
+                ensure!(
+                    st.active_people() < MAX_MEMBERS,
+                    "this chatroom is full ({MAX_MEMBERS} members)"
+                );
+            }
+            // Saying yes to a person covers any other device of theirs that is waiting.
+            let mut requests = vec![req.clone()];
+            requests.extend(
+                st.join_requests
+                    .iter()
+                    .filter(|r| r.person == req.person && r.requester != requester)
+                    .take(MAX_DEVICES - 1)
+                    .cloned(),
+            );
+            (requests, st.name.clone())
         };
-        inner.append_room(
-            &room,
-            EventBody::Admit {
-                member: requester,
-                name,
-            },
-        )?;
-        let admit = lock(&room.state)
-            .admits
-            .get(&requester)
-            .cloned()
-            .context("admission was not recorded")?;
-        inner.close_request(
-            &room,
-            &requester,
-            JoinReply::Approved {
-                admit,
-                owner: inner.me,
-                room_name,
-            },
-        )
+        for req in requests {
+            let admit = inner.admit(&room, req.requester, req.person, req.name)?;
+            inner.close_request(
+                &room,
+                &req.requester,
+                JoinReply::Approved {
+                    admit,
+                    owner: inner.me,
+                    room_name: room_name.clone(),
+                },
+            )?;
+        }
+        Ok(())
     }
 
     pub fn deny_join(&self, room: &str, requester: &str) -> Result<()> {
@@ -427,18 +510,20 @@ impl Node {
         self.0.close_request(&room, &requester, JoinReply::Denied)
     }
 
+    /// Removes a person, which means every device of theirs.
     pub fn remove_member(&self, room: &str, member: &str) -> Result<()> {
         let inner = &self.0;
         let room = inner.room(room)?;
         ensure!(room.secret.is_some(), "only the owner can remove members");
-        let member: PublicKey = member.parse().map_err(|_| anyhow!("bad id"))?;
-        ensure!(member != inner.me, "you cannot remove yourself");
-        let upto = {
-            let st = lock(&room.state);
-            ensure!(st.is_active(&member), "not a member");
-            st.head(&member)
-        };
-        inner.append_room(&room, EventBody::Remove { member, upto })
+        let person: PublicKey = member.parse().map_err(|_| anyhow!("bad id"))?;
+        ensure!(person != inner.person(), "you cannot remove yourself");
+        let devices = lock(&room.state).devices_of(&person);
+        ensure!(!devices.is_empty(), "not a member");
+        for member in devices {
+            let upto = lock(&room.state).head(&member);
+            inner.append_room(&room, EventBody::Remove { member, upto })?;
+        }
+        Ok(())
     }
 
     pub fn create_channel(&self, room: &str, kind: ChannelKind, name: &str) -> Result<()> {
@@ -473,6 +558,144 @@ impl Node {
         );
         self.0
             .append_own(&room, EventBody::Message { channel, text })
+    }
+
+    /// Posts a picture, with an optional caption. `width` and `height` only reserve space for
+    /// it in the conversation before it has loaded.
+    pub fn send_image(
+        &self,
+        room: &str,
+        channel: ChannelId,
+        data: &[u8],
+        width: u32,
+        height: u32,
+        text: &str,
+    ) -> Result<()> {
+        let inner = &self.0;
+        let room = inner.room(room)?;
+        let text = text.trim().to_string();
+        ensure!(
+            text.chars().count() <= MAX_TEXT_LEN,
+            "caption is longer than {MAX_TEXT_LEN} characters"
+        );
+        ensure!(
+            !data.is_empty() && data.len() <= MAX_IMAGE_BYTES,
+            "images can be up to {} MB",
+            MAX_IMAGE_BYTES / (1024 * 1024)
+        );
+        ensure!(
+            image_mime(data).is_some(),
+            "only PNG, JPEG, GIF and WebP images can be sent"
+        );
+        ensure!(
+            lock(&room.state)
+                .channels
+                .iter()
+                .any(|c| c.id == channel && c.kind == ChannelKind::Text),
+            "no such text channel"
+        );
+        let hash = *blake3::hash(data).as_bytes();
+        inner.write_blob(&hash, data)?;
+        inner.append_own(
+            &room,
+            EventBody::Image {
+                channel,
+                hash,
+                size: data.len() as u32,
+                width: width.clamp(1, 16384),
+                height: height.clamp(1, 16384),
+                text,
+            },
+        )
+    }
+
+    /// An image's type and bytes, once it has arrived.
+    pub async fn image(&self, room: &str, hash: &str) -> Result<(&'static str, Vec<u8>)> {
+        let id: RoomId = room.parse().map_err(|_| anyhow!("bad room id"))?;
+        let hash: BlobHash = from_hex(hash).context("bad image id")?;
+        let have = lock(&self.0.store)
+            .blob_ref(&id, &hash)?
+            .is_some_and(|(_, have)| have);
+        ensure!(have, "this image has not arrived yet");
+        let data = tokio::fs::read(self.0.blob_path(&hash)).await?;
+        let mime = image_mime(&data).context("not an image")?;
+        Ok((mime, data))
+    }
+
+    /// Makes a one-time code that turns a new device into another device of this person.
+    /// Valid for ten minutes, or until a new one is made.
+    pub fn link_start(&self) -> Result<String> {
+        let inner = &self.0;
+        inner.require_name()?;
+        ensure!(
+            lock(&inner.known_siblings).len() + 1 < MAX_DEVICES,
+            "this profile already has {MAX_DEVICES} devices"
+        );
+        let token: [u8; 16] = rand::random();
+        *lock(&inner.link_token) = Some((token, Instant::now() + LINK_CODE_TTL));
+        Ok(format!("{}{}", inner.me, to_hex(&token)))
+    }
+
+    pub fn link_cancel(&self) {
+        *lock(&self.0.link_token) = None;
+    }
+
+    /// Makes this device another device of the person whose device showed `code`. Their name
+    /// and chatrooms follow.
+    pub async fn link_join(&self, code: &str) -> Result<()> {
+        let inner = &self.0;
+        // Capitals too: that is how the code is drawn as a QR code.
+        let code = code.trim().to_ascii_lowercase();
+        let parsed = (code.len() == 96 && code.is_ascii())
+            .then(|| Some((code[..64].parse::<PublicKey>().ok()?, from_hex::<16>(&code[64..])?)))
+            .flatten();
+        let (peer, token) = parsed.context("that is not a valid device code")?;
+        ensure!(peer != inner.me, "that code was made on this device");
+        ensure!(
+            inner.person() == inner.me && lock(&inner.known_siblings).is_empty(),
+            "this device is already linked to a profile"
+        );
+        ensure!(
+            lock(&inner.rooms).is_empty(),
+            "leave the chatrooms on this device first: linking replaces its profile"
+        );
+        let conn = timeout(CONNECT_TIMEOUT, inner.endpoint.connect(peer, ALPN_LINK))
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .context("could not reach the other device. Is Tincan open on it?")?;
+        let reply = timeout(HANDSHAKE_TIMEOUT, async {
+            let (mut send, mut recv) = conn.open_bi().await?;
+            write_frame(&mut send, &LinkMsg::Claim { token }).await?;
+            anyhow::Ok(read_frame::<LinkMsg>(&mut recv).await?)
+        })
+        .await
+        .context("the other device did not answer")??;
+        conn.close(0u32.into(), b"done");
+        let LinkMsg::Grant { profile } = reply else {
+            bail!("that code has expired or was already used. Make a new one on the other device");
+        };
+        {
+            let store = lock(&inner.store);
+            store.kv_set("profile", &profile)?;
+            // Whatever this device called itself or once left gives way to the profile.
+            store.kv_set("name_ts", &0u64.to_le_bytes())?;
+            store.clear_profile_rooms()?;
+        }
+        inner.name_ts.store(0, Ordering::Relaxed);
+        *lock(&inner.identity) = Identity::new(SecretKey::from_bytes(&profile), inner.me);
+        inner.learn_sibling(peer);
+        // The name arrives over the connection the two devices now keep with each other.
+        for _ in 0..150 {
+            if inner.name_ts.load(Ordering::Relaxed) > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let _ = inner.ui.send(UiEvent::Profile {
+            me: inner.profile(),
+        });
+        Ok(())
     }
 
     /// A page of messages ending just before `before` (a message's `ts` and `id`), or the
@@ -572,10 +795,16 @@ impl Node {
 }
 
 impl Inner {
+    fn person(&self) -> PublicKey {
+        lock(&self.identity).person
+    }
+
     fn profile(&self) -> ProfileView {
         ProfileView {
-            id: self.me.to_string(),
+            id: self.person().to_string(),
+            device: self.me.to_string(),
             name: lock(&self.name).clone(),
+            devices: lock(&self.known_siblings).len() + 1,
         }
     }
 
@@ -609,57 +838,80 @@ impl Inner {
     }
 
     fn room_view(&self, room: &Room) -> RoomView {
-        let online: HashSet<PublicKey> = lock(&room.peers).keys().copied().collect();
-        let mut voice: Vec<VoiceParticipant> = lock(&room.peers)
-            .iter()
-            .filter_map(|(id, p)| {
-                p.voice.map(|channel| VoiceParticipant {
-                    id: id.to_string(),
-                    channel,
-                    muted: p.muted,
-                })
-            })
-            .collect();
+        let person = self.person();
+        let (online, mut in_voice): (HashSet<PublicKey>, Vec<_>) = {
+            let peers = lock(&room.peers);
+            (
+                peers.keys().copied().collect(),
+                peers
+                    .iter()
+                    .filter_map(|(id, p)| p.voice.map(|channel| (*id, channel, p.muted)))
+                    .collect(),
+            )
+        };
         {
             let v = lock(&self.voice);
             if let Some((_, channel)) = v.at.filter(|(r, _)| *r == room.id) {
-                voice.push(VoiceParticipant {
-                    id: self.me.to_string(),
-                    channel,
-                    muted: v.muted,
-                });
+                in_voice.push((self.me, channel, v.muted));
             }
         }
-        voice.sort_by(|a, b| a.id.cmp(&b.id));
+        in_voice.sort();
         let st = lock(&room.state);
         let joined = st.status == Status::Joined;
+        // One entry per person, however many devices they have.
+        let mut members: Vec<(PublicKey, MemberView)> = Vec::new();
+        for (id, m) in &st.members {
+            let online = joined && m.active && (*id == self.me || online.contains(id));
+            let is_owner = st.owner == Some(*id);
+            match members.iter_mut().find(|(p, _)| *p == m.person) {
+                Some((_, view)) => {
+                    view.active |= m.active;
+                    view.online |= online;
+                    view.is_owner |= is_owner;
+                    view.devices += m.active as usize;
+                }
+                None => members.push((
+                    m.person,
+                    MemberView {
+                        id: m.person.to_string(),
+                        name: st.name_of(&m.person).unwrap_or("?").to_string(),
+                        active: m.active,
+                        online,
+                        is_owner,
+                        devices: m.active as usize,
+                    },
+                )),
+            }
+        }
         RoomView {
             id: room.id.to_string(),
             name: st.name.clone(),
             status: st.status.as_str().into(),
             is_owner: room.secret.is_some(),
+            mine: room.secret.is_some()
+                || st.owner.is_some_and(|owner| st.person_of(&owner) == person),
             channels: st.channels.clone(),
-            members: st
-                .members
-                .iter()
-                .map(|(id, m)| MemberView {
-                    id: id.to_string(),
-                    name: m.name.clone(),
-                    active: m.active,
-                    online: joined && m.active && (*id == self.me || online.contains(id)),
-                    is_owner: st.owner == Some(*id),
-                })
-                .collect(),
+            members: members.into_iter().map(|(_, view)| view).collect(),
             join_requests: st
                 .join_requests
                 .iter()
                 .map(|r| JoinRequestView {
                     id: r.requester.to_string(),
+                    person: r.person.to_string(),
                     name: r.name.clone(),
                     ts: r.ts,
                 })
                 .collect(),
-            voice: if joined { voice } else { Vec::new() },
+            voice: in_voice
+                .into_iter()
+                .filter(|_| joined)
+                .map(|(id, channel, muted)| VoiceParticipant {
+                    id: id.to_string(),
+                    member: st.person_of(&id).to_string(),
+                    channel,
+                    muted,
+                })
+                .collect(),
         }
     }
 
@@ -717,9 +969,15 @@ impl Inner {
             tasks: Mutex::new(Vec::new()),
             router: Mutex::new(None),
             poke: Notify::new(),
+            blob_poke: Notify::new(),
             append: Mutex::new(()),
         });
         lock(&self.rooms).insert(room.id, room.clone());
+        // A room is one of the places a device finds the person's other devices.
+        let person = self.person();
+        for device in lock(&room.state).devices_of(&person) {
+            self.learn_sibling(device);
+        }
 
         if let Some(secret) = &room.secret {
             let endpoint = bind_endpoint(&self.net, secret.clone()).await?;
@@ -750,6 +1008,108 @@ impl Inner {
         let (inner, r) = (self.clone(), room.clone());
         let task = tokio::spawn(async move { inner.dial_loop(r).await });
         lock(&room.tasks).push(task.abort_handle());
+        let task = tokio::spawn(self.clone().blob_loop(room.clone()));
+        lock(&room.tasks).push(task.abort_handle());
+    }
+
+    /// Starts asking to get into a room we know only by its id.
+    async fn start_join(self: &Arc<Self>, id: RoomId) -> Result<Arc<Room>> {
+        let row = RoomRow {
+            id,
+            secret: None,
+            name: "Joining…".into(),
+            status: Status::Pending.as_str().into(),
+            owner: None,
+            my_admit: None,
+        };
+        lock(&self.store).put_room(&row, now_ms())?;
+        let room = self.load_room(row).await?;
+        self.emit_room(&room);
+        Ok(room)
+    }
+
+    /// Drops a room and everything stored for it on this device.
+    async fn forget_room(&self, id: &RoomId) -> Result<()> {
+        let Some(room) = lock(&self.rooms).remove(id) else {
+            return Ok(());
+        };
+        self.teardown(&room).await;
+        let orphans = lock(&self.store).delete_room(id)?;
+        for hash in orphans {
+            let _ = std::fs::remove_file(self.blob_path(&hash));
+        }
+        let _ = self.ui.send(UiEvent::RoomRemoved {
+            room_id: id.to_string(),
+        });
+        Ok(())
+    }
+
+    /// Records a new name for this person and makes it known in their rooms.
+    fn adopt_name(self: &Arc<Self>, name: String, ts: u64) -> Result<()> {
+        {
+            let store = lock(&self.store);
+            store.kv_set("name", name.as_bytes())?;
+            store.kv_set("name_ts", &ts.to_le_bytes())?;
+        }
+        *lock(&self.name) = Some(name);
+        self.name_ts.store(ts, Ordering::Relaxed);
+        let _ = self.ui.send(UiEvent::Profile { me: self.profile() });
+        let rooms: Vec<_> = lock(&self.rooms).values().cloned().collect();
+        for room in rooms {
+            self.publish_name(&room);
+        }
+        Ok(())
+    }
+
+    /// Posts our name to a room that shows a different one for us.
+    fn publish_name(self: &Arc<Self>, room: &Arc<Room>) {
+        let Some(name) = lock(&self.name).clone() else {
+            return;
+        };
+        let person = self.person();
+        let ts = {
+            let st = lock(&room.state);
+            if st.status != Status::Joined || !st.is_active(&self.me) {
+                return;
+            }
+            match st.names.get(&person) {
+                Some(current) if current.name == name => return,
+                // Later than the rename it replaces, whatever the clocks say.
+                Some(current) => now_ms().max(current.stamp.0 + 1),
+                None => now_ms(),
+            }
+        };
+        if let Err(err) = self.append_own_at(room, EventBody::Profile { name }, ts) {
+            debug!("could not publish new name: {err:#}");
+        }
+    }
+
+    /// Signs someone in with the room key and returns the admission. Owner only.
+    fn admit(
+        self: &Arc<Self>,
+        room: &Arc<Room>,
+        device: PublicKey,
+        person: PublicKey,
+        name: String,
+    ) -> Result<SignedEvent> {
+        let body = if person == device {
+            EventBody::Admit {
+                member: device,
+                name,
+            }
+        } else {
+            EventBody::AdmitDevice {
+                device,
+                person,
+                name,
+            }
+        };
+        self.append_room(room, body)?;
+        lock(&room.state)
+            .admits
+            .get(&device)
+            .cloned()
+            .context("admission was not recorded")
     }
 
     /// Stops all activity for a room. Its data stays on disk.
@@ -799,6 +1159,10 @@ impl Inner {
 
     /// Appends an event signed with our own key.
     fn append_own(self: &Arc<Self>, room: &Arc<Room>, body: EventBody) -> Result<()> {
+        self.append_own_at(room, body, now_ms())
+    }
+
+    fn append_own_at(self: &Arc<Self>, room: &Arc<Room>, body: EventBody, ts: u64) -> Result<()> {
         let _guard = lock(&room.append);
         let seq = {
             let st = lock(&room.state);
@@ -814,7 +1178,7 @@ impl Inner {
             );
             seq
         };
-        let event = Event { ts: now_ms(), body };
+        let event = Event { ts, body };
         let ev = SignedEvent::create(&room.id, &self.secret, seq, &event)?;
         self.apply(room, ev, None)?;
         Ok(())
@@ -837,10 +1201,19 @@ impl Inner {
             };
             let store = lock(&self.store);
             store.insert_event(&room.id, &ev)?;
-            let effects = st.reduce(&ev, &event, now_ms());
-            for effect in &effects {
+            let mut effects = st.reduce(&ev, &event, now_ms());
+            for effect in &mut effects {
                 match effect {
                     Effect::Message(msg) => {
+                        if let Some(image) = &mut msg.image {
+                            if let Some(hash) = from_hex::<32>(&image.hash) {
+                                image.available = self.blob_path(&hash).exists();
+                                store.put_blob_ref(&room.id, &hash, image.size, image.available)?;
+                                if !image.available {
+                                    room.blob_poke.notify_one();
+                                }
+                            }
+                        }
                         store.insert_message(&room.id, &ev.author, ev.seq, msg)?
                     }
                     Effect::Trim { member, from } => {
@@ -873,6 +1246,14 @@ impl Inner {
                     changed = true;
                     lock(&room.dial_backoff).remove(&member);
                     room.poke.notify_one();
+                    if member == self.me {
+                        // The room may know us by an older name. Not from in here: the
+                        // caller can be in the middle of a write of its own.
+                        let (inner, r) = (self.clone(), room.clone());
+                        tokio::spawn(async move { inner.publish_name(&r) });
+                    } else if lock(&room.state).person_of(&member) == self.person() {
+                        self.learn_sibling(member);
+                    }
                 }
                 Effect::Removed(member) => {
                     changed = true;
@@ -1146,6 +1527,8 @@ impl Inner {
             let _ = tx.send(msg);
         }
         self.emit_room(room);
+        // Someone new to ask for images we are missing.
+        room.blob_poke.notify_one();
 
         let writer = tokio::spawn(async move {
             while let Some(msg) = rx.recv().await {
@@ -1159,6 +1542,21 @@ impl Inner {
             tokio::spawn(async move {
                 while let Ok(data) = conn.read_datagram().await {
                     inner.on_datagram(&r, peer, data);
+                }
+            })
+        };
+
+        // Further streams on the connection are requests for images.
+        let streams = {
+            let (inner, r, conn) = (self.clone(), room.clone(), conn.clone());
+            tokio::spawn(async move {
+                while let Ok((send, recv)) = conn.accept_bi().await {
+                    let (inner, r) = (inner.clone(), r.clone());
+                    tokio::spawn(async move {
+                        if let Err(err) = inner.serve_blob(&r, send, recv).await {
+                            debug!("image request failed: {err:#}");
+                        }
+                    });
                 }
             })
         };
@@ -1215,6 +1613,7 @@ impl Inner {
         debug!(me = %self.me.fmt_short(), peer = %peer.fmt_short(), "peer disconnected");
         writer.abort();
         datagrams.abort();
+        streams.abort();
         conn.close(0u32.into(), b"bye");
         let removed = {
             let mut peers = lock(&room.peers);
@@ -1283,15 +1682,33 @@ impl Inner {
         let requester = conn.remote_id();
         let (mut send, req) = timeout(HANDSHAKE_TIMEOUT, async {
             let (send, mut recv) = conn.accept_bi().await?;
-            let req: JoinRequest = read_frame(&mut recv).await?;
+            let req = JoinRequest::decode(&read_frame_bytes(&mut recv).await?)?;
             anyhow::Ok((send, req))
         })
         .await
         .context("handshake timed out")??;
         let name = req.name.trim().to_string();
         check_name(&name)?;
+        let person = match &req.cert {
+            Some(cert) => {
+                cert.verify(&requester)?;
+                cert.person
+            }
+            None => requester,
+        };
 
         let (tx, mut rx) = mpsc::unbounded_channel();
+        // Another device of someone who is already here needs no decision from the owner.
+        let known = {
+            let st = lock(&room.state);
+            person != requester
+                && !st.is_active(&requester)
+                && st.person_active(&person)
+                && st.devices_of(&person).len() < MAX_DEVICES
+        };
+        if known {
+            self.admit(room, requester, person, name.clone())?;
+        }
         let first = {
             let mut st = lock(&room.state);
             let room_name = st.name.clone();
@@ -1312,12 +1729,16 @@ impl Inner {
                 } else {
                     let row = JoinRequestRow {
                         requester,
+                        person,
                         name,
                         ts: now_ms(),
                     };
                     lock(&self.store).put_join_request(&room.id, &row)?;
                     match st.join_requests.iter_mut().find(|r| r.requester == requester) {
-                        Some(r) => r.name = row.name,
+                        Some(r) => {
+                            r.name = row.name;
+                            r.person = row.person;
+                        }
                         None => st.join_requests.push(row),
                     }
                     let mut waiters = lock(&room.waiters);
@@ -1375,7 +1796,8 @@ impl Inner {
             .await
             .context("timed out")??;
         let (mut send, mut recv) = conn.open_bi().await?;
-        write_frame(&mut send, &JoinRequest { name }).await?;
+        let cert = lock(&self.identity).cert.clone();
+        write_frame(&mut send, &JoinRequest { name, cert }).await?;
         loop {
             let reply: JoinReply = read_frame(&mut recv).await?;
             debug!(me = %self.me.fmt_short(), ?reply, "join reply");
@@ -1416,6 +1838,426 @@ impl Inner {
                 return Ok(());
             }
         }
+    }
+}
+
+impl Inner {
+    // -----------------------------------------------------------------------------------
+    // Images
+
+    fn blob_path(&self, hash: &BlobHash) -> PathBuf {
+        self.blob_dir.join(to_hex(hash))
+    }
+
+    fn write_blob(&self, hash: &BlobHash, data: &[u8]) -> Result<()> {
+        let path = self.blob_path(hash);
+        if !path.exists() {
+            // Written under another name first, so a crash cannot leave half an image behind.
+            let tmp = self.blob_dir.join(format!("{}.part", to_hex(hash)));
+            std::fs::write(&tmp, data)?;
+            std::fs::rename(&tmp, &path)?;
+        }
+        Ok(())
+    }
+
+    /// Marks an image as present and tells the UI, for every room that shows it.
+    fn blob_arrived(&self, hash: &BlobHash) -> Result<()> {
+        let rooms = lock(&self.store).set_blob_have(hash)?;
+        for room in rooms {
+            let _ = self.ui.send(UiEvent::Image {
+                room_id: room.to_string(),
+                hash: to_hex(hash),
+            });
+        }
+        Ok(())
+    }
+
+    /// Fetches the images the room's log mentions that we do not have, from whoever is
+    /// connected. Woken by a new image or a new connection, and tries again now and then.
+    async fn blob_loop(self: Arc<Self>, room: Arc<Room>) {
+        loop {
+            let missing = lock(&self.store)
+                .missing_blobs(&room.id)
+                .unwrap_or_default();
+            // Peers that did not answer this round. Version 0.1 never does.
+            let mut deaf: HashSet<PublicKey> = HashSet::new();
+            for (hash, size) in missing {
+                let mut got = self.blob_path(&hash).exists();
+                let peers: Vec<(PublicKey, Connection)> = lock(&room.peers)
+                    .iter()
+                    .map(|(id, p)| (*id, p.conn.clone()))
+                    .collect();
+                for (id, conn) in peers {
+                    if got {
+                        break;
+                    }
+                    if deaf.contains(&id) {
+                        continue;
+                    }
+                    match self.fetch_blob(&conn, &hash, size).await {
+                        Ok(found) => got = found,
+                        Err(err) => {
+                            debug!(peer = %id.fmt_short(), "could not fetch image: {err:#}");
+                            deaf.insert(id);
+                        }
+                    }
+                }
+                if got {
+                    if let Err(err) = self.blob_arrived(&hash) {
+                        warn!("failed to record image: {err:#}");
+                    }
+                }
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(BLOB_RETRY) => {}
+                _ = room.blob_poke.notified() => {}
+            }
+        }
+    }
+
+    /// Asks one peer for an image. `Ok(false)` if they do not have it either.
+    async fn fetch_blob(&self, conn: &Connection, hash: &BlobHash, size: u32) -> Result<bool> {
+        let (mut send, mut recv) = conn.open_bi().await?;
+        let reply = timeout(HANDSHAKE_TIMEOUT, async {
+            write_frame(&mut send, &BlobRequest { hash: *hash }).await?;
+            let _ = send.finish();
+            read_frame::<BlobReply>(&mut recv).await
+        })
+        .await
+        .context("no answer")??;
+        let BlobReply::Found { size: theirs } = reply else {
+            return Ok(false);
+        };
+        ensure!(theirs == size as u64, "image is not the size it was announced as");
+        let data = timeout(BLOB_TIMEOUT, recv.read_to_end(MAX_IMAGE_BYTES))
+            .await
+            .context("timed out")??;
+        ensure!(
+            data.len() == size as usize && blake3::hash(&data).as_bytes() == hash,
+            "image does not match its hash"
+        );
+        self.write_blob(hash, &data)?;
+        Ok(true)
+    }
+
+    /// Answers a request for an image, if it is one this room refers to.
+    async fn serve_blob(&self, room: &Room, mut send: SendStream, mut recv: RecvStream) -> Result<()> {
+        let req: BlobRequest = timeout(HANDSHAKE_TIMEOUT, read_frame(&mut recv))
+            .await
+            .context("timed out")??;
+        let have = lock(&self.store)
+            .blob_ref(&room.id, &req.hash)?
+            .is_some_and(|(_, have)| have);
+        let data = match have {
+            true => tokio::fs::read(self.blob_path(&req.hash)).await.ok(),
+            false => None,
+        };
+        match data {
+            Some(data) => {
+                let size = data.len() as u64;
+                write_frame(&mut send, &BlobReply::Found { size }).await?;
+                timeout(BLOB_TIMEOUT, send.write_all(&data))
+                    .await
+                    .context("timed out")??;
+            }
+            None => write_frame(&mut send, &BlobReply::Missing).await?,
+        }
+        send.finish()?;
+        // Until the other end has it all: dropping the stream first would cut it short.
+        let _ = timeout(BLOB_TIMEOUT, send.stopped()).await;
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------------------
+    // One person, several devices
+
+    fn profile_state(&self) -> ProfileState {
+        let mut devices: Vec<PublicKey> = lock(&self.known_siblings).iter().copied().collect();
+        devices.push(self.me);
+        ProfileState {
+            name: lock(&self.name)
+                .clone()
+                .map(|name| (name, self.name_ts.load(Ordering::Relaxed))),
+            rooms: lock(&self.store).profile_rooms().unwrap_or_default(),
+            devices,
+        }
+    }
+
+    /// Tells the person's other devices how things stand here.
+    fn broadcast_profile(&self) {
+        let siblings = lock(&self.siblings);
+        if siblings.is_empty() {
+            return;
+        }
+        let state = self.profile_state();
+        for sibling in siblings.values() {
+            let _ = sibling.tx.send(LinkMsg::State(state.clone()));
+        }
+    }
+
+    /// Remembers another device of this person. True if it was new.
+    fn learn_sibling(&self, device: PublicKey) -> bool {
+        if device == self.me {
+            return false;
+        }
+        {
+            let mut known = lock(&self.known_siblings);
+            if known.len() >= MAX_SIBLINGS || !known.insert(device) {
+                return false;
+            }
+        }
+        if let Err(err) = lock(&self.store).add_sibling(&device) {
+            warn!("failed to save linked device: {err:#}");
+        }
+        let _ = self.ui.send(UiEvent::Profile { me: self.profile() });
+        self.profile_poke.notify_one();
+        true
+    }
+
+    /// Keeps a connection to each of the person's other devices that can be reached.
+    async fn profile_loop(self: Arc<Self>) {
+        loop {
+            let mut targets = lock(&self.known_siblings).clone();
+            for id in lock(&self.siblings).keys() {
+                targets.remove(id);
+            }
+            let now = Instant::now();
+            for target in targets {
+                let ready = lock(&self.sibling_backoff)
+                    .get(&target)
+                    .is_none_or(|(_, at)| *at <= now);
+                if !ready || !lock(&self.sibling_dialing).insert(target) {
+                    continue;
+                }
+                let inner = self.clone();
+                tokio::spawn(async move {
+                    let res = inner.dial_sibling(target).await;
+                    lock(&inner.sibling_dialing).remove(&target);
+                    let mut backoff = lock(&inner.sibling_backoff);
+                    match res {
+                        // It was connected for a while: start afresh.
+                        Ok(()) => {
+                            backoff.remove(&target);
+                        }
+                        Err(err) => {
+                            debug!(peer = %target.fmt_short(), "could not reach own device: {err:#}");
+                            let entry = backoff.entry(target).or_insert((0, Instant::now()));
+                            entry.0 = (entry.0 + 1).min(4);
+                            entry.1 = Instant::now() + Duration::from_secs(4 << entry.0);
+                        }
+                    }
+                    inner.profile_poke.notify_one();
+                });
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(DIAL_TICK) => {}
+                _ = self.profile_poke.notified() => {
+                    // Not in a spin, should something keep poking.
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+            }
+        }
+    }
+
+    /// Whether the other end of a connection is a device of the same person as this one.
+    fn check_sibling(&self, peer: &PublicKey, hello: &LinkMsg) -> Result<()> {
+        let LinkMsg::Hello { cert } = hello else {
+            bail!("expected hello");
+        };
+        let person = self.person();
+        if *peer == person {
+            return Ok(());
+        }
+        let cert = cert.as_ref().context("no device certificate")?;
+        cert.verify(peer)?;
+        ensure!(cert.person == person, "a device of someone else");
+        Ok(())
+    }
+
+    async fn dial_sibling(self: &Arc<Self>, peer: PublicKey) -> Result<()> {
+        let conn = timeout(CONNECT_TIMEOUT, self.endpoint.connect(peer, ALPN_LINK))
+            .await
+            .context("timed out")??;
+        let cert = lock(&self.identity).cert.clone();
+        let (send, recv, hello) = timeout(HANDSHAKE_TIMEOUT, async {
+            let (mut send, mut recv) = conn.open_bi().await?;
+            write_frame(&mut send, &LinkMsg::Hello { cert }).await?;
+            let hello: LinkMsg = read_frame(&mut recv).await?;
+            anyhow::Ok((send, recv, hello))
+        })
+        .await
+        .context("handshake timed out")??;
+        if let Err(err) = self.check_sibling(&peer, &hello) {
+            conn.close(1u32.into(), b"not mine");
+            return Err(err);
+        }
+        self.run_sibling(conn, send, recv, peer, true).await;
+        Ok(())
+    }
+
+    /// The other end of both uses of the link protocol: a new device presenting a code, or
+    /// one of ours connecting to stay in step.
+    async fn accept_link(self: &Arc<Self>, conn: Connection) -> Result<()> {
+        let peer = conn.remote_id();
+        let (mut send, recv, first) = timeout(HANDSHAKE_TIMEOUT, async {
+            let (send, mut recv) = conn.accept_bi().await?;
+            let first: LinkMsg = read_frame(&mut recv).await?;
+            anyhow::Ok((send, recv, first))
+        })
+        .await
+        .context("handshake timed out")??;
+        if let LinkMsg::Claim { token } = first {
+            let granted = {
+                let mut offer = lock(&self.link_token);
+                let ok = offer.is_some_and(|(t, until)| t == token && Instant::now() < until);
+                if ok {
+                    // Good for one device only.
+                    *offer = None;
+                }
+                ok
+            };
+            if !granted || peer == self.me {
+                write_frame(&mut send, &LinkMsg::Refused).await?;
+            } else {
+                let profile = lock(&self.identity).profile.to_bytes();
+                write_frame(&mut send, &LinkMsg::Grant { profile }).await?;
+                self.learn_sibling(peer);
+            }
+            let _ = send.finish();
+            let _ = timeout(Duration::from_secs(10), conn.closed()).await;
+            return Ok(());
+        }
+        self.check_sibling(&peer, &first)?;
+        let cert = lock(&self.identity).cert.clone();
+        write_frame(&mut send, &LinkMsg::Hello { cert }).await?;
+        self.run_sibling(conn, send, recv, peer, false).await;
+        Ok(())
+    }
+
+    /// Runs a connection to another of this person's devices until it ends.
+    async fn run_sibling(
+        self: &Arc<Self>,
+        conn: Connection,
+        mut send: SendStream,
+        mut recv: RecvStream,
+        peer: PublicKey,
+        we_dialed: bool,
+    ) {
+        let conn_id = self.conn_ids.fetch_add(1, Ordering::Relaxed);
+        let (tx, mut rx) = mpsc::unbounded_channel::<LinkMsg>();
+        {
+            // As with room members: of two simultaneous connections, both ends keep the one
+            // opened by the smaller id.
+            let mut siblings = lock(&self.siblings);
+            if let Some(old) = siblings.get(&peer) {
+                let dialer = |we: bool| if we { self.me } else { peer };
+                if dialer(we_dialed) > dialer(old.we_dialed) {
+                    conn.close(0u32.into(), b"duplicate");
+                    return;
+                }
+                old.conn.close(0u32.into(), b"duplicate");
+            }
+            siblings.insert(
+                peer,
+                Sibling {
+                    conn_id,
+                    conn: conn.clone(),
+                    tx: tx.clone(),
+                    we_dialed,
+                },
+            );
+        }
+        self.learn_sibling(peer);
+        lock(&self.sibling_backoff).remove(&peer);
+        debug!(me = %self.me.fmt_short(), peer = %peer.fmt_short(), "own device connected");
+        let _ = tx.send(LinkMsg::State(self.profile_state()));
+        let writer = tokio::spawn(async move {
+            while let Some(msg) = rx.recv().await {
+                if write_frame(&mut send, &msg).await.is_err() {
+                    break;
+                }
+            }
+        });
+        while let Ok(LinkMsg::State(state)) = read_frame::<LinkMsg>(&mut recv).await {
+            if let Err(err) = self.merge_profile(state).await {
+                warn!("failed to take on changes from another device: {err:#}");
+            }
+        }
+        writer.abort();
+        conn.close(0u32.into(), b"bye");
+        let mut siblings = lock(&self.siblings);
+        if siblings.get(&peer).is_some_and(|s| s.conn_id == conn_id) {
+            siblings.remove(&peer);
+        }
+    }
+
+    /// Takes on whatever another of our devices knows more recently: the name, the list of
+    /// devices, and which rooms the person is in.
+    async fn merge_profile(self: &Arc<Self>, theirs: ProfileState) -> Result<()> {
+        let mut changed = false;
+        for device in theirs.devices.into_iter().take(MAX_SIBLINGS) {
+            changed |= self.learn_sibling(device);
+        }
+        if let Some((name, ts)) = theirs.name {
+            let mine = (
+                self.name_ts.load(Ordering::Relaxed),
+                lock(&self.name).clone().unwrap_or_default(),
+            );
+            if check_name(&name).is_ok() && (ts, name.clone()) > mine {
+                self.adopt_name(name, ts)?;
+                changed = true;
+            }
+        }
+        let mine: HashMap<RoomId, (u64, bool)> = lock(&self.store)
+            .profile_rooms()?
+            .into_iter()
+            .map(|(room, joined, ts)| (room, (ts, joined)))
+            .collect();
+        for (id, joined, ts) in theirs.rooms.into_iter().take(1024) {
+            if mine.get(&id).is_some_and(|known| *known >= (ts, joined)) {
+                continue;
+            }
+            changed = true;
+            let existing = lock(&self.rooms).get(&id).cloned();
+            if !joined && existing.as_ref().is_some_and(|r| r.secret.is_some()) {
+                // The room lives on this device, and leaving it elsewhere does not delete
+                // it. Say so, and the other device comes back.
+                lock(&self.store).put_profile_room(&id, true, ts + 1)?;
+                continue;
+            }
+            lock(&self.store).put_profile_room(&id, joined, ts)?;
+            let status = existing.map(|r| lock(&r.state).status);
+            match (joined, status) {
+                (true, None) => {
+                    self.start_join(id).await?;
+                }
+                (true, Some(Status::Denied | Status::Removed)) => {
+                    self.forget_room(&id).await?;
+                    self.start_join(id).await?;
+                }
+                (false, Some(_)) => self.forget_room(&id).await?,
+                _ => {}
+            }
+        }
+        if changed {
+            self.broadcast_profile();
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone)]
+struct LinkProto(Weak<Inner>);
+
+impl ProtocolHandler for LinkProto {
+    async fn accept(&self, conn: Connection) -> Result<(), AcceptError> {
+        if let Some(inner) = self.0.upgrade() {
+            if let Err(err) = inner.accept_link(conn.clone()).await {
+                debug!(peer = %conn.remote_id().fmt_short(), "refused link: {err:#}");
+                conn.close(1u32.into(), b"refused");
+            }
+        }
+        Ok(())
     }
 }
 

@@ -8,7 +8,7 @@ use std::{convert::Infallible, net::SocketAddr, path::PathBuf};
 
 use anyhow::{Context, Result};
 use axum::{
-    extract::{Path, Request, State},
+    extract::{DefaultBodyLimit, Path, Request, State},
     http::{header::HOST, StatusCode},
     middleware::{self, Next},
     response::{
@@ -50,6 +50,8 @@ async fn main() -> Result<()> {
         .route("/api/invoke/{cmd}", post(invoke))
         .route("/api/events", get(events))
         .fallback_service(ServeDir::new(&dist).fallback(ServeFile::new(dist.join("index.html"))))
+        // Images are posted as base64 inside the JSON.
+        .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
         .layer(middleware::from_fn(local_only))
         .with_state(node.clone());
     let addr = SocketAddr::from(([127, 0, 0, 1], port));

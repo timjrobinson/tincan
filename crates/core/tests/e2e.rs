@@ -275,3 +275,216 @@ async fn denied_request_stays_out() {
     a.shutdown().await;
     b.shutdown().await;
 }
+
+fn png(fill: u8, len: usize) -> Vec<u8> {
+    let mut data = b"\x89PNG\r\n\x1a\n".to_vec();
+    data.resize(len, fill);
+    data
+}
+
+/// The newest message in the room's text channel, if it carries an image: its hash and
+/// whether the bytes are here.
+fn last_image(node: &Node, id: &str) -> Option<(String, bool)> {
+    let ch = channel(node, id, ChannelKind::Text);
+    let last = node.messages(id, ch, None, 1).unwrap().pop()?;
+    last.image.map(|i| (i.hash, i.available))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn images_reach_everyone() {
+    let lookup = MemoryLookup::new();
+    let (da, db, dc) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let a = node(da.path(), &lookup, "Alice").await;
+    let b = node(db.path(), &lookup, "Bob").await;
+    let code = a.create_room("Pictures").await.unwrap().id;
+    let general = channel(&a, &code, ChannelKind::Text);
+    join(&a, &b, &code).await;
+
+    // Bigger than one frame, so it has to travel as a stream.
+    let picture = png(7, 3 * 1024 * 1024);
+    assert!(a.send_image(&code, general, b"not a picture", 1, 1, "").is_err());
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    a.send_image(&code, general, &picture, 640, 480, "look").unwrap();
+    let (hash, here) = last_image(&a, &code).unwrap();
+    assert!(here);
+    eventually("the image to reach Bob", || async {
+        last_image(&b, &code) == Some((hash.clone(), true))
+    })
+    .await;
+    let (mime, data) = b.image(&code, &hash).await.unwrap();
+    assert_eq!(mime, "image/png");
+    assert!(data == picture);
+    assert_eq!(texts(&b, &code).last().unwrap(), "text:look");
+
+    // Someone who joins later gets it from a member, with the owner gone.
+    let c = node(dc.path(), &lookup, "Carol").await;
+    join(&a, &c, &code).await;
+    eventually("Carol to connect to Bob", || async {
+        room(&c, &code).members.iter().filter(|m| m.online).count() == 3
+    })
+    .await;
+    a.shutdown().await;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let second = png(9, 50_000);
+    b.send_image(&code, general, &second, 10, 10, "").unwrap();
+    eventually("both images to reach Carol", || async {
+        last_image(&c, &code).is_some_and(|(_, here)| here)
+            && c.image(&code, &hash).await.is_ok()
+    })
+    .await;
+    assert!(c.image(&code, &last_image(&c, &code).unwrap().0).await.unwrap().1 == second);
+
+    // Leaving takes the files with it.
+    c.leave_room(&code).await.unwrap();
+    assert_eq!(std::fs::read_dir(dc.path().join("images")).unwrap().count(), 0);
+    for n in [b, c] {
+        n.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_person_several_devices() {
+    let lookup = MemoryLookup::new();
+    let dirs: Vec<_> = (0..5).map(|_| tempfile::tempdir().unwrap()).collect();
+    let pc = node(dirs[0].path(), &lookup, "Alice").await;
+    let bob = node(dirs[1].path(), &lookup, "Bob").await;
+    let code = pc.create_room("Friends").await.unwrap().id;
+    let general = channel(&pc, &code, ChannelKind::Text);
+    join(&pc, &bob, &code).await;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    pc.send_message(&code, general, "from the pc").unwrap();
+
+    // A fresh phone, shown a code by the PC, becomes Alice and lands in her rooms.
+    let phone = Node::spawn(Config {
+        data_dir: dirs[2].path().to_path_buf(),
+        net: NetMode::Local(lookup.clone()),
+    })
+    .await
+    .unwrap();
+    assert!(phone.link_join("nonsense").await.is_err());
+    let link = pc.link_start().unwrap();
+    phone.link_join(&link).await.unwrap();
+    assert!(phone.link_join(&link).await.is_err());
+    assert_eq!(phone.person(), pc.id());
+    assert_ne!(phone.id(), pc.id());
+    assert_eq!(phone.state().me.name.as_deref(), Some("Alice"));
+    assert_eq!(pc.state().me.devices, 2);
+    eventually("the phone to be let into the room", || async {
+        phone.state().rooms.iter().any(|r| r.id == code && r.status == "joined")
+            && texts(&phone, &code).last().is_some_and(|t| t == "text:from the pc")
+    })
+    .await;
+    assert!(room(&phone, &code).mine && !room(&phone, &code).is_owner);
+
+    // What it writes is Alice's, and she is still one member.
+    eventually("the phone to be able to post", || async {
+        phone.send_message(&code, general, "from the phone").is_ok()
+    })
+    .await;
+    eventually("Bob to hear the phone", || async {
+        texts(&bob, &code).last().is_some_and(|t| t == "text:from the phone")
+    })
+    .await;
+    let ch = channel(&bob, &code, ChannelKind::Text);
+    let last = bob.messages(&code, ch, None, 1).unwrap().pop().unwrap();
+    assert_eq!(last.author, pc.id().to_string());
+    let r = room(&bob, &code);
+    assert_eq!(r.members.len(), 2);
+    assert_eq!(r.members.iter().find(|m| m.is_owner).unwrap().devices, 2);
+    assert_eq!(
+        texts(&bob, &code).iter().filter(|t| *t == "system:joined").count(),
+        2
+    );
+
+    // A rename on one device shows everywhere, and the other device takes it on.
+    phone.set_name("Alicia").unwrap();
+    eventually("the rename to spread", || async {
+        room(&bob, &code).members.iter().any(|m| m.name == "Alicia")
+            && pc.state().me.name.as_deref() == Some("Alicia")
+    })
+    .await;
+
+    // A room made later on one device appears on the other.
+    let second = pc.create_room("Second").await.unwrap().id;
+    eventually("the new room to appear on the phone", || async {
+        phone.state().rooms.iter().any(|r| r.id == second && r.status == "joined")
+    })
+    .await;
+    // Leaving a room the PC owns from the phone does not delete it: the phone comes back.
+    phone.leave_room(&second).await.unwrap();
+    eventually("the phone to be back in the room its PC owns", || async {
+        phone.state().rooms.iter().any(|r| r.id == second && r.status == "joined")
+    })
+    .await;
+    assert!(pc.state().rooms.iter().any(|r| r.id == second));
+
+    // It works the other way round too: Bob started here, and links a second device. The
+    // owner is not asked, because the room already knows Bob.
+    let bob2 = Node::spawn(Config {
+        data_dir: dirs[3].path().to_path_buf(),
+        net: NetMode::Local(lookup.clone()),
+    })
+    .await
+    .unwrap();
+    bob2.link_join(&bob.link_start().unwrap()).await.unwrap();
+    eventually("Bob's second device to be let in", || async {
+        bob2.state().rooms.iter().any(|r| r.id == code && r.status == "joined")
+            && texts(&bob2, &code) == texts(&pc, &code)
+    })
+    .await;
+    assert!(room(&pc, &code).join_requests.is_empty());
+    assert_eq!(room(&pc, &code).members.len(), 2);
+    // Bob leaving on one device leaves on the other.
+    let third = bob.create_room("Bob's").await.unwrap().id;
+    eventually("Bob's room to reach his second device", || async {
+        bob2.state().rooms.iter().any(|r| r.id == third && r.status == "joined")
+    })
+    .await;
+
+    // Removing a person removes every device of theirs, with one notice.
+    pc.remove_member(&code, &bob.id().to_string()).unwrap();
+    eventually("both of Bob's devices to be out", || async {
+        room(&bob, &code).status == "removed" && room(&bob2, &code).status == "removed"
+    })
+    .await;
+    eventually("the phone to see one removal", || async {
+        let all = texts(&phone, &code);
+        all.iter().filter(|t| *t == "system:removed").count() == 1
+            && room(&phone, &code).members.iter().filter(|m| m.active).count() == 1
+    })
+    .await;
+
+    // Asking again from one device brings the other back with it.
+    let me = bob.id().to_string();
+    bob.join_room(&code).await.unwrap();
+    eventually("both requests to reach the owner", || async {
+        room(&pc, &code).join_requests.len() == 2
+    })
+    .await;
+    pc.approve_join(&code, &me).unwrap();
+    eventually("both of Bob's devices to be back", || async {
+        room(&bob, &code).status == "joined"
+            && room(&bob2, &code).status == "joined"
+            && room(&pc, &code).join_requests.is_empty()
+    })
+    .await;
+
+    // Still the same after a restart.
+    phone.shutdown().await;
+    drop(phone);
+    let phone = node(dirs[2].path(), &lookup, "unused").await;
+    assert_eq!(phone.person(), pc.id());
+    assert_eq!(phone.state().me.name.as_deref(), Some("Alicia"));
+    eventually("the phone to reconnect", || async {
+        room(&phone, &code).members.iter().filter(|m| m.online).count() == 2
+    })
+    .await;
+
+    for n in [pc, bob, phone, bob2] {
+        n.shutdown().await;
+    }
+}

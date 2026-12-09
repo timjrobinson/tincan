@@ -1095,3 +1095,368 @@ a:hover {
   background: var(--accent-soft);
   font-size: 13px;
 }
+
+/* Pictures */
+
+.picture {
+  display: block;
+  max-width: 100%;
+  margin: 4px 0 2px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg-raise);
+  overflow: hidden;
+  cursor: zoom-in;
+}
+
+.picture img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.picture.waiting {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 84px;
+  padding: 10px;
+  color: var(--faint);
+  font-size: 12.5px;
+  text-align: center;
+  cursor: default;
+}
+
+.lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 15;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgb(0 0 0 / 0.85);
+  cursor: zoom-out;
+}
+
+.lightbox img {
+  max-width: 100%;
+  max-height: calc(100vh - 48px);
+  max-height: calc(100dvh - 48px);
+  border-radius: 6px;
+  object-fit: contain;
+}
+
+.chat.dropping .messages {
+  outline: 2px dashed var(--accent);
+  outline-offset: -10px;
+}
+
+.composer {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.composer-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+}
+
+.composer .attach:not(:disabled) {
+  color: var(--muted);
+}
+
+.attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 6px 4px;
+}
+
+.attachment {
+  position: relative;
+}
+
+.attachment img {
+  display: block;
+  width: 84px;
+  height: 84px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  object-fit: cover;
+}
+
+.attachment button {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  border-radius: 50%;
+  color: var(--text);
+}
+
+/* Who someone is: the picture of their key */
+
+.who-target {
+  cursor: default;
+}
+
+.member-who,
+.request-who,
+.voice-who {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+}
+
+.member-who,
+.request-who {
+  gap: 10px;
+}
+
+.voice-who {
+  gap: 8px;
+}
+
+.voice-who span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.who-card {
+  position: fixed;
+  z-index: 30;
+  display: flex;
+  gap: 12px;
+  width: 264px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg-raise);
+  box-shadow: var(--shadow);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.35;
+  text-align: left;
+  pointer-events: none;
+}
+
+.who-card .key-art {
+  flex: none;
+  border-radius: 10px;
+}
+
+.who-card div {
+  display: grid;
+  align-content: start;
+  gap: 3px;
+  min-width: 0;
+}
+
+.who-card strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+}
+
+.who-card code {
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.who-card span {
+  color: var(--faint);
+  font-size: 11.5px;
+}
+
+/* Linking devices */
+
+.qr {
+  justify-self: center;
+  width: min(230px, 100%);
+  border-radius: 10px;
+}
+
+.welcome > button.ghost {
+  font-weight: 500;
+}
+
+.welcome em,
+.modal em {
+  color: var(--text);
+  font-style: normal;
+  font-weight: 550;
+}
+
+.menu-note {
+  padding: 8px 14px;
+  color: var(--faint);
+  font-size: 13px;
+}
+
+.settings .row span {
+  min-width: 0;
+}
+
+/* Narrow windows and phones: the side panels slide in over the conversation */
+
+.only-narrow,
+.only-mid,
+.pane-scrim {
+  display: none;
+}
+
+.chat-header h1 {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 860px) {
+  .only-mid {
+    display: inline-flex;
+  }
+
+  .members {
+    position: fixed;
+    z-index: 8;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    display: block;
+    width: min(280px, 86vw);
+    padding-top: calc(8px + env(safe-area-inset-top));
+    transform: translateX(105%);
+    transition: transform 0.18s ease;
+  }
+
+  .show-members .members {
+    transform: none;
+    box-shadow: var(--shadow);
+  }
+
+  .pane-scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 7;
+    display: block;
+    background: rgb(0 0 0 / 0.5);
+  }
+}
+
+@media (max-width: 700px) {
+  html,
+  body,
+  #root {
+    height: 100dvh;
+  }
+
+  .shell,
+  .shell.no-members {
+    grid-template-columns: minmax(0, 1fr);
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+      env(safe-area-inset-left);
+  }
+
+  .only-narrow {
+    display: inline-flex;
+  }
+
+  .only-narrow.floating {
+    position: fixed;
+    z-index: 3;
+    top: calc(8px + env(safe-area-inset-top));
+    left: 10px;
+  }
+
+  .rail,
+  .sidebar {
+    position: fixed;
+    z-index: 8;
+    top: 0;
+    bottom: 0;
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
+    transform: translateX(-360px);
+    transition: transform 0.18s ease;
+  }
+
+  .rail {
+    left: 0;
+    width: 68px;
+    padding-top: calc(12px + env(safe-area-inset-top));
+  }
+
+  .sidebar {
+    left: 68px;
+    width: min(272px, calc(100vw - 108px));
+  }
+
+  .show-nav .rail,
+  .show-nav .sidebar {
+    transform: none;
+  }
+
+  .chat-header {
+    padding: 0 8px;
+  }
+
+  .msg {
+    padding: 1px 12px;
+    column-gap: 10px;
+  }
+
+  .system {
+    padding-left: 60px;
+  }
+
+  .composer {
+    margin: 0 8px 8px;
+  }
+
+  .scrim {
+    padding: 12px;
+  }
+
+  .modal {
+    max-height: calc(100dvh - 24px);
+    overflow-y: auto;
+  }
+
+  .toasts {
+    width: calc(100vw - 24px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .members,
+  .rail,
+  .sidebar {
+    transition: none;
+  }
+}
+
+/* Touch: nothing can depend on hovering, and small text fields make iOS zoom the page */
+
+@media (hover: none) {
+  .members .remove {
+    visibility: visible;
+  }
+}
+
+@media (pointer: coarse) {
+  input,
+  textarea,
+  label input {
+    font-size: 16px;
+  }
+}

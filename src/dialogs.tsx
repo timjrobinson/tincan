@@ -1,5 +1,6 @@
-import { useState, type ReactNode } from "react";
-import { checkUpdate, copyText, installUpdate, type Room } from "./api";
+import qrcode from "qrcode-generator";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { checkUpdate, copyText, installUpdate, invoke, type Room } from "./api";
 import { useDialog, type Dialog } from "./App";
 import { run, selectRoom, setTheme, toast, useStore, type Theme } from "./store";
 import { Icon, Modal } from "./ui";
@@ -7,6 +8,7 @@ import { Icon, Modal } from "./ui";
 export function Dialogs({ dialog }: { dialog: Dialog | null }) {
   const open = useDialog();
   const rooms = useStore((s) => s.rooms);
+  const linked = useStore((s) => s.me.devices > 1);
   const close = () => open(null);
   if (!dialog) return null;
   switch (dialog.kind) {
@@ -18,6 +20,8 @@ export function Dialogs({ dialog }: { dialog: Dialog | null }) {
     }
     case "settings":
       return <Settings onClose={close} />;
+    case "device":
+      return <AddDevice onClose={close} />;
     case "channel":
       return <NewChannel room={dialog.room} kind={dialog.channelKind} onClose={close} />;
     case "leave": {
@@ -27,13 +31,17 @@ export function Dialogs({ dialog }: { dialog: Dialog | null }) {
       const [title, text, action] = room.is_owner
         ? [
             `Delete ${room.name}?`,
-            "This removes the chatroom and its history from this computer and closes the invite code, so nobody new can join. Members keep their own copies and can still talk to each other.",
+            `This removes the chatroom and its history from ${
+              linked ? "all your devices" : "this device"
+            } and closes the invite code, so nobody new can join. Members keep their own copies and can still talk to each other.`,
             "Delete chatroom",
           ]
         : joined
           ? [
               `Leave ${room.name}?`,
-              "This removes the chatroom and its history from this computer. To come back you will need to ask to join again.",
+              `This removes the chatroom and its history from ${
+                linked ? "all your devices" : "this device"
+              }. To come back you will need to ask to join again.`,
               "Leave chatroom",
             ]
           : ["Remove from your list?", "You can ask to join again later with the invite code.", "Remove"];
@@ -56,8 +64,8 @@ export function Dialogs({ dialog }: { dialog: Dialog | null }) {
           onClose={close}
           onConfirm={() => run("remove_member", { room: dialog.room, member: dialog.member })}
         >
-          They will be disconnected and stop receiving new messages. What they already have stays
-          on their computer. They can ask to join again.
+          They will be disconnected, on every device they use, and stop receiving new messages.
+          What they already have stays with them. They can ask to join again.
         </Confirm>
       );
   }
@@ -205,7 +213,7 @@ function Invite({ room, fresh, onClose }: { room: Room; fresh?: boolean; onClose
       </div>
       {room.is_owner && (
         <p className="note">
-          People can only ask to join while Tincan is running on this computer, because the
+          People can only ask to join while Tincan is running on this device, because the
           chatroom's address lives here.
         </p>
       )}
@@ -258,7 +266,139 @@ function NewChannel({
   );
 }
 
+/// Where a new device types the code another one is showing.
+export function LinkForm() {
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  return (
+    <form
+      onSubmit={async (e) => {
+        e.preventDefault();
+        setBusy(true);
+        // On success the profile arrives and this screen goes away by itself.
+        await run("link_join", { code: code.replace(/\s+/g, "") });
+        setBusy(false);
+      }}
+    >
+      <label>
+        Device code
+        <input
+          className="mono"
+          value={code}
+          onChange={(e) => setCode(e.target.value)}
+          placeholder="Paste the code from your other device"
+          spellCheck={false}
+          autoCapitalize="off"
+          autoCorrect="off"
+          autoFocus
+        />
+      </label>
+      <div className="actions">
+        <button className="primary" disabled={busy || !code.trim()}>
+          {busy ? "Linking…" : "Link this device"}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function QrCode({ text }: { text: string }) {
+  const path = useMemo(() => {
+    // Capitals and digits only pack much tighter into a QR code.
+    const qr = qrcode(0, "M");
+    qr.addData(text.toUpperCase(), "Alphanumeric");
+    qr.make();
+    const n = qr.getModuleCount();
+    let d = "";
+    for (let r = 0; r < n; r++) {
+      for (let c = 0; c < n; c++) if (qr.isDark(r, c)) d += `M${c + 2} ${r + 2}h1v1h-1z`;
+    }
+    return { d, size: n + 4 };
+  }, [text]);
+  return (
+    <svg className="qr" viewBox={`0 0 ${path.size} ${path.size}`} role="img" aria-label="Device code as a QR code">
+      <rect width={path.size} height={path.size} fill="#fff" />
+      <path d={path.d} fill="#000" />
+    </svg>
+  );
+}
+
+/// Shows a one-time code that makes another phone or computer a device of this person.
+function AddDevice({ onClose }: { onClose: () => void }) {
+  const devices = useStore((s) => s.me.devices);
+  const [before] = useState(devices);
+  const [code, setCode] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    let current = true;
+    invoke<{ code: string }>("link_start").then(
+      (r) => current && setCode(r.code),
+      (err) => {
+        toast(err instanceof Error ? err.message : String(err));
+        onClose();
+      },
+    );
+    return () => {
+      current = false;
+      void invoke("link_cancel").catch(() => {});
+    };
+  }, []);
+  if (devices > before) {
+    return (
+      <Modal title="Device added" onClose={onClose}>
+        <p>
+          That device is now you as well. It is joining your chatrooms: straight away for the ones
+          you own here, and for the others as soon as their owner is online.
+        </p>
+        <div className="actions">
+          <button className="primary" onClick={onClose}>
+            Done
+          </button>
+        </div>
+      </Modal>
+    );
+  }
+  return (
+    <Modal title="Add a device" onClose={onClose}>
+      <p>
+        Install Tincan on your other phone or computer, choose{" "}
+        <em>I already use Tincan on another device</em> on its first screen, and give it this code.
+      </p>
+      {code ? (
+        <>
+          <QrCode text={code} />
+          <div className="code">
+            <code>{code}</code>
+            <button
+              className="primary"
+              onClick={async () => {
+                await copyText(code);
+                setCopied(true);
+                setTimeout(() => setCopied(false), 2000);
+              }}
+            >
+              <Icon name={copied ? "check" : "copy"} size={16} />
+              {copied ? "Copied" : "Copy"}
+            </button>
+          </div>
+        </>
+      ) : (
+        <div className="loading">Making a code…</div>
+      )}
+      <p className="note">
+        The code works once, for ten minutes, while this window is open. Treat it like a password:
+        whoever uses it becomes you in every chatroom. Keep it off anything public.
+      </p>
+      <div className="actions">
+        <button onClick={onClose}>Cancel</button>
+      </div>
+    </Modal>
+  );
+}
+
 function Settings({ onClose }: { onClose: () => void }) {
+  const open = useDialog();
+  const devices = useStore((s) => s.me.devices);
   const current = useStore((s) => s.me.name) ?? "";
   const theme = useStore((s) => s.theme);
   const app = useStore((s) => s.app);
@@ -301,6 +441,19 @@ function Settings({ onClose }: { onClose: () => void }) {
               Save
             </button>
           </form>
+        </section>
+        <section>
+          <h3>Your devices</h3>
+          <div className="row">
+            <span>
+              {devices > 1
+                ? `${devices} devices share this profile`
+                : "Use Tincan as the same person on your phone or another computer"}
+            </span>
+            <button className="small" onClick={() => open({ kind: "device" })}>
+              Add a device
+            </button>
+          </div>
         </section>
         <section>
           <h3>Theme</h3>

@@ -10,15 +10,21 @@ export type Member = {
   active: boolean;
   online: boolean;
   is_owner: boolean;
+  devices: number;
 };
-export type JoinRequest = { id: string; name: string; ts: number };
-export type VoiceParticipant = { id: string; channel: number; muted: boolean };
+/// `id` is the device asking, which is what to approve or deny; `person` is who it belongs to.
+export type JoinRequest = { id: string; person: string; name: string; ts: number };
+/// `id` is the device in the channel, `member` the person it belongs to.
+export type VoiceParticipant = { id: string; member: string; channel: number; muted: boolean };
 export type RoomStatus = "joined" | "pending" | "denied" | "removed";
 export type Room = {
   id: string;
   name: string;
   status: RoomStatus;
+  /// This device holds the chatroom's key.
   is_owner: boolean;
+  /// The chatroom is ours, perhaps through another of our devices.
+  mine: boolean;
   channels: Channel[];
   members: Member[];
   join_requests: JoinRequest[];
@@ -31,8 +37,17 @@ export type Message = {
   ts: number;
   kind: "text" | "system";
   text: string;
+  image: ImageRef | null;
 };
-export type Profile = { id: string; name: string | null };
+export type ImageRef = {
+  hash: string;
+  width: number;
+  height: number;
+  size: number;
+  available: boolean;
+};
+/// `id` is the person, the same on all of their devices; `device` is this one.
+export type Profile = { id: string; device: string; name: string | null; devices: number };
 export type MyVoice = { room: string; channel: number; muted: boolean };
 export type AppState = { me: Profile; rooms: Room[]; voice: MyVoice | null };
 
@@ -41,6 +56,7 @@ export type CoreEvent =
   | { type: "room"; room: Room }
   | { type: "room_removed"; room_id: string }
   | { type: "message"; room_id: string; message: Message }
+  | { type: "image"; room_id: string; hash: string }
   | { type: "my_voice"; voice: MyVoice | null }
   | { type: "speaking"; ids: string[] }
   | { type: "audio_error"; message: string }

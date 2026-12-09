@@ -1,7 +1,7 @@
 import { type Member, type Room } from "./api";
 import { useDialog } from "./App";
 import { run, useStore } from "./store";
-import { Avatar, Icon } from "./ui";
+import { Avatar, Icon, Who } from "./ui";
 
 export function Members({ room }: { room: Room }) {
   const me = useStore((s) => s.me.id);
@@ -14,11 +14,18 @@ export function Members({ room }: { room: Room }) {
 
   const row = (m: Member) => (
     <li key={m.id} className={m.online ? "" : "offline"}>
-      <span className="presence">
-        <Avatar id={m.id} name={m.name} size={30} />
-        <i className={m.online ? "on" : ""} />
-      </span>
-      <span className="name">{m.name}</span>
+      <Who
+        id={m.id}
+        name={m.name}
+        note={m.devices > 1 ? `${m.devices} devices` : undefined}
+        className="member-who"
+      >
+        <span className="presence">
+          <Avatar id={m.id} name={m.name} size={30} />
+          <i className={m.online ? "on" : ""} />
+        </span>
+        <span className="name">{m.name}</span>
+      </Who>
       {m.is_owner && (
         <span className="owner" title="Owner">
           <Icon name="crown" size={14} />
@@ -44,10 +51,10 @@ export function Members({ room }: { room: Room }) {
           <h3>Wants to join — {room.join_requests.length}</h3>
           {room.join_requests.map((r) => (
             <div key={r.id} className="request">
-              <div className="request-who">
-                <Avatar id={r.id} name={r.name} size={30} />
+              <Who id={r.person} name={r.name} className="request-who">
+                <Avatar id={r.person} name={r.name} size={30} />
                 <span className="name">{r.name}</span>
-              </div>
+              </Who>
               <div className="request-actions">
                 <button
                   className="primary small"

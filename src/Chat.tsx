@@ -1,7 +1,8 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { openExternal, type Message, type Room } from "./api";
-import { currentChannel, loadOlder, run, threadKey, useStore } from "./store";
-import { Avatar, Icon, shortId } from "./ui";
+import { openExternal, type ImageRef, type Message, type Room } from "./api";
+import { prepareImage, useImage, type Outgoing } from "./images";
+import { currentChannel, loadOlder, run, setPane, threadKey, toast, useStore } from "./store";
+import { Avatar, Icon, shortId, Who } from "./ui";
 
 const GROUP_GAP = 5 * 60 * 1000;
 const timeFmt = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
@@ -56,6 +57,9 @@ export function Chat({ room }: { room: Room }) {
   const items = thread?.items ?? [];
   const names = new Map(room.members.map((m) => [m.id, m.name]));
   const nameOf = (id: string) => names.get(id) ?? shortId(id);
+  const [viewing, setViewing] = useState<string | null>(null);
+  const [dropping, setDropping] = useState(false);
+  const [dropped, setDropped] = useState<File[]>([]);
 
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -111,7 +115,9 @@ export function Chat({ room }: { room: Room }) {
     if (m.kind === "system") {
       rows.push(
         <div className="system" key={m.id}>
-          <strong>{nameOf(m.author)}</strong>{" "}
+          <Who id={m.author} name={nameOf(m.author)}>
+            <strong>{nameOf(m.author)}</strong>
+          </Who>{" "}
           {m.text === "joined" ? "joined the chatroom" : "was removed from the chatroom"}
           <time>{timeFmt.format(m.ts)}</time>
         </div>,
@@ -122,18 +128,23 @@ export function Chat({ room }: { room: Room }) {
       rows.push(
         <div className={`msg${head ? " head" : ""}`} key={m.id}>
           {head ? (
-            <Avatar id={m.author} name={nameOf(m.author)} size={38} />
+            <Who id={m.author} name={nameOf(m.author)}>
+              <Avatar id={m.author} name={nameOf(m.author)} size={38} />
+            </Who>
           ) : (
             <time className="gutter">{timeFmt.format(m.ts)}</time>
           )}
           <div className="body">
             {head && (
               <div className="meta">
-                <strong>{nameOf(m.author)}</strong>
+                <Who id={m.author} name={nameOf(m.author)}>
+                  <strong>{nameOf(m.author)}</strong>
+                </Who>
                 <time>{timeFmt.format(m.ts)}</time>
               </div>
             )}
-            <div className="text">{linkify(m.text)}</div>
+            {m.image && <Picture room={room.id} image={m.image} onOpen={setViewing} />}
+            {m.text && <div className="text">{linkify(m.text)}</div>}
           </div>
         </div>,
       );
@@ -142,10 +153,29 @@ export function Chat({ room }: { room: Room }) {
   }
 
   return (
-    <main className="chat">
+    <main
+      className={`chat${dropping ? " dropping" : ""}`}
+      onDragOver={(e) => {
+        if (!e.dataTransfer.types.includes("Files")) return;
+        e.preventDefault();
+        setDropping(true);
+      }}
+      onDragLeave={(e) => e.currentTarget === e.target && setDropping(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDropping(false);
+        setDropped(Array.from(e.dataTransfer.files));
+      }}
+    >
       <header className="chat-header">
+        <button className="ghost icon-btn only-narrow" onClick={() => setPane("nav")} aria-label="Chatrooms and channels">
+          <Icon name="menu" size={20} />
+        </button>
         <Icon name="hash" size={20} />
         <h1>{channel.name}</h1>
+        <button className="ghost icon-btn only-mid" onClick={() => setPane("members")} aria-label="Members">
+          <Icon name="people" size={20} />
+        </button>
       </header>
       <div className="messages" ref={scroller} onScroll={onScroll}>
         <div className="messages-inner">
@@ -162,15 +192,75 @@ export function Chat({ room }: { room: Room }) {
           <Fragment>{rows}</Fragment>
         </div>
       </div>
-      <Composer key={key} room={room.id} channel={channel.id} name={channel.name} />
+      <Composer key={key} room={room.id} channel={channel.id} name={channel.name} dropped={dropped} />
+      {viewing && <Lightbox url={viewing} onClose={() => setViewing(null)} />}
     </main>
   );
 }
 
-function Composer({ room, channel, name }: { room: string; channel: number; name: string }) {
+/// A picture in a message. The space it will take is known before it loads, so the
+/// conversation does not jump when it does.
+function Picture({ room, image, onOpen }: { room: string; image: ImageRef; onOpen: (url: string) => void }) {
+  const { url, failed } = useImage(room, image.hash, image.available);
+  const scale = Math.min(1, 420 / image.width, 320 / image.height);
+  const style = {
+    width: Math.max(40, Math.round(image.width * scale)),
+    aspectRatio: `${image.width} / ${image.height}`,
+  };
+  if (!url) {
+    return (
+      <div className="picture waiting" style={style}>
+        <Icon name="image" size={22} />
+        <span>
+          {failed
+            ? "This image could not be shown"
+            : image.available
+              ? "Loading…"
+              : "Waiting for someone who has this image to be online"}
+        </span>
+      </div>
+    );
+  }
+  return (
+    <button className="picture" style={style} onClick={() => onOpen(url)} aria-label="View image">
+      <img src={url} alt="" draggable={false} />
+    </button>
+  );
+}
+
+function Lightbox({ url, onClose }: { url: string; onClose: () => void }) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  return (
+    <div className="lightbox" onClick={onClose} role="dialog" aria-modal="true" aria-label="Image">
+      <img src={url} alt="" />
+    </div>
+  );
+}
+
+function Composer({
+  room,
+  channel,
+  name,
+  dropped,
+}: {
+  room: string;
+  channel: number;
+  name: string;
+  dropped: File[];
+}) {
   const [text, setText] = useState("");
+  const [images, setImages] = useState<Outgoing[]>([]);
+  const [busy, setBusy] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => ref.current?.focus(), []);
+  const picker = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    // Not on a phone: it would open the keyboard over the conversation.
+    if (window.matchMedia("(pointer: fine)").matches) ref.current?.focus();
+  }, []);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -178,13 +268,53 @@ function Composer({ room, channel, name }: { room: string; channel: number; name
     el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
   }, [text]);
 
+  const attach = async (files: Iterable<Blob>) => {
+    for (const file of files) {
+      if (!file.type.startsWith("image/")) {
+        toast("Only images can be sent for now");
+        continue;
+      }
+      try {
+        const image = await prepareImage(file);
+        setImages((now) => (now.length < 10 ? [...now, image] : now));
+      } catch (err) {
+        toast(err instanceof Error ? err.message : String(err));
+      }
+    }
+    ref.current?.focus();
+  };
+  useEffect(() => {
+    if (dropped.length) void attach(dropped);
+  }, [dropped]);
+  const discard = (image: Outgoing) => {
+    URL.revokeObjectURL(image.preview);
+    setImages((now) => now.filter((i) => i !== image));
+  };
+
   const send = async () => {
     const body = text.trim();
-    if (!body) return;
+    if (busy || (!body && !images.length)) return;
     setText("");
-    const ok = await run("send_message", { room, channel, text: body });
-    // Give the words back if they did not go out.
-    if (ok === undefined) setText((now) => now || body);
+    if (!images.length) {
+      const ok = await run("send_message", { room, channel, text: body });
+      // Give the words back if they did not go out.
+      if (ok === undefined) setText((now) => now || body);
+      return;
+    }
+    // The words go with the first picture.
+    setBusy(true);
+    let caption = body;
+    for (const image of images) {
+      const { data, width, height } = image;
+      const ok = await run("send_image", { room, channel, data, width, height, text: caption });
+      if (ok === undefined) {
+        setText((now) => now || caption);
+        break;
+      }
+      caption = "";
+      discard(image);
+    }
+    setBusy(false);
   };
 
   return (
@@ -195,24 +325,76 @@ function Composer({ room, channel, name }: { room: string; channel: number; name
         void send();
       }}
     >
-      <textarea
-        ref={ref}
-        rows={1}
-        value={text}
-        maxLength={8000}
-        placeholder={`Message #${name}`}
-        aria-label={`Message #${name}`}
-        onChange={(e) => setText(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+      {images.length > 0 && (
+        <div className="attachments">
+          {images.map((image) => (
+            <div key={image.preview} className="attachment">
+              <img src={image.preview} alt="" />
+              <button
+                type="button"
+                className="icon-btn small"
+                onClick={() => discard(image)}
+                aria-label="Remove image"
+                title="Remove image"
+                disabled={busy}
+              >
+                <Icon name="x" size={13} />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="composer-row">
+        <input
+          ref={picker}
+          type="file"
+          accept="image/*"
+          multiple
+          hidden
+          onChange={(e) => {
+            void attach(Array.from(e.target.files ?? []));
+            e.target.value = "";
+          }}
+        />
+        <button
+          type="button"
+          className="ghost icon-btn attach"
+          onClick={() => picker.current?.click()}
+          aria-label="Add an image"
+          title="Add an image"
+        >
+          <Icon name="image" />
+        </button>
+        <textarea
+          ref={ref}
+          rows={1}
+          value={text}
+          maxLength={8000}
+          placeholder={images.length ? "Add a caption" : `Message #${name}`}
+          aria-label={`Message #${name}`}
+          onChange={(e) => setText(e.target.value)}
+          onPaste={(e) => {
+            const files = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith("image/"));
+            if (!files.length) return;
             e.preventDefault();
-            void send();
-          }
-        }}
-      />
-      <button className="ghost icon-btn" disabled={!text.trim()} aria-label="Send" title="Send">
-        <Icon name="send" />
-      </button>
+            void attach(files);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              void send();
+            }
+          }}
+        />
+        <button
+          className="ghost icon-btn"
+          disabled={busy || (!text.trim() && !images.length)}
+          aria-label="Send"
+          title="Send"
+        >
+          <Icon name="send" />
+        </button>
+      </div>
     </form>
   );
 }

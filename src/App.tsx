@@ -1,16 +1,18 @@
 import { createContext, useContext, useState } from "react";
+import { LinkForm } from "./dialogs";
 import { type ChannelKind, type Room } from "./api";
 import { Chat } from "./Chat";
 import { Dialogs } from "./dialogs";
 import { Members } from "./Members";
 import { Sidebar } from "./Sidebar";
-import { roomUnread, run, selectRoom, useStore } from "./store";
+import { roomUnread, run, selectRoom, setPane, useStore } from "./store";
 import { hueOf, Icon, initials } from "./ui";
 
 export type Dialog =
   | { kind: "add" }
   | { kind: "invite"; room: string; fresh?: boolean }
   | { kind: "settings" }
+  | { kind: "device" }
   | { kind: "channel"; room: string; channelKind: ChannelKind }
   | { kind: "leave"; room: string }
   | { kind: "remove"; room: string; member: string; name: string };
@@ -62,18 +64,39 @@ export function App() {
 }
 
 function Welcome() {
+  const [linking, setLinking] = useState(false);
   return (
     <div className="splash">
       <div className="welcome">
         <div className="mark">
-          <Icon name="lock" size={26} />
+          <Icon name={linking ? "devices" : "lock"} size={26} />
         </div>
-        <h1>Welcome to Tincan</h1>
-        <p>
-          Private chatrooms for you and your friends. There is no server and no account:
-          messages and voice go straight between the people in the room.
-        </p>
-        <NameForm submitLabel="Get started" />
+        {linking ? (
+          <>
+            <h1>Add this device</h1>
+            <p>
+              On a device where you already use Tincan, open <em>Settings</em>, choose{" "}
+              <em>Add a device</em>, and enter the code it shows here. Your name and chatrooms
+              follow.
+            </p>
+            <LinkForm />
+            <button className="ghost" onClick={() => setLinking(false)}>
+              I am new here
+            </button>
+          </>
+        ) : (
+          <>
+            <h1>Welcome to Tincan</h1>
+            <p>
+              Private chatrooms for you and your friends. There is no server and no account:
+              messages and voice go straight between the people in the room.
+            </p>
+            <NameForm submitLabel="Get started" />
+            <button className="ghost" onClick={() => setLinking(true)}>
+              I already use Tincan on another device
+            </button>
+          </>
+        )}
       </div>
     </div>
   );
@@ -123,12 +146,25 @@ function Shell() {
   const roomId = useStore((s) => s.roomId);
   const room = roomId ? rooms[roomId] : undefined;
   const openDialog = useDialog();
+  const pane = useStore((s) => s.pane);
   const list = Object.values(rooms).sort((a, b) =>
     a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
   );
 
   return (
-    <div className={`shell${room?.status === "joined" ? "" : " no-members"}`}>
+    <div
+      className={`shell${room?.status === "joined" ? "" : " no-members"}${pane ? ` show-${pane}` : ""}`}
+    >
+      {pane && <div className="pane-scrim" onClick={() => setPane(null)} />}
+      {room?.status !== "joined" && (
+        <button
+          className="ghost icon-btn only-narrow floating"
+          onClick={() => setPane("nav")}
+          aria-label="Chatrooms"
+        >
+          <Icon name="menu" size={20} />
+        </button>
+      )}
       <nav className="rail" aria-label="Chatrooms">
         {list.map((r) => (
           <RailButton key={r.id} room={r} active={r.id === roomId} />
@@ -192,11 +228,17 @@ function Empty() {
 
 function Waiting({ room }: { room: Room }) {
   const openDialog = useDialog();
+  const linked = useStore((s) => s.me.devices > 1);
   const text = {
-    pending: [
-      "Waiting for approval",
-      "Your request has been sent. You will be let in as soon as the owner of this chatroom approves it. If they are offline, Tincan keeps trying.",
-    ],
+    pending: linked
+      ? [
+          "Waiting for the owner",
+          "A chatroom you are in on another device lets this one in by itself, the next time its owner is online. Otherwise the owner has been asked to approve you. Tincan keeps trying.",
+        ]
+      : [
+          "Waiting for approval",
+          "Your request has been sent. You will be let in as soon as the owner of this chatroom approves it. If they are offline, Tincan keeps trying.",
+        ],
     denied: ["Request declined", "The owner of this chatroom declined your request to join."],
     removed: ["You were removed", "The owner removed you from this chatroom."],
     joined: ["", ""],

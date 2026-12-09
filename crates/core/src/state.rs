@@ -8,7 +8,8 @@ use iroh::PublicKey;
 use crate::{
     store::JoinRequestRow,
     types::{
-        ChannelKind, ChannelView, Event, EventBody, MessageView, RoomId, SignedEvent,
+        to_hex, ChannelKind, ChannelView, Event, EventBody, ImageView, MessageView, RoomId,
+        SignedEvent,
     },
 };
 
@@ -42,9 +43,12 @@ impl Status {
     }
 }
 
+/// One admitted device. Sequence numbers, removal and connections are all per device; names
+/// and what the interface shows are per person.
 #[derive(Debug, Clone)]
 pub struct Member {
-    pub name: String,
+    /// Who the device belongs to. For a person's first device, itself.
+    pub person: PublicKey,
     pub active: bool,
     /// While removed: the first sequence number of theirs that no longer counts.
     pub cutoff: Option<u64>,
@@ -60,11 +64,22 @@ pub struct RoomState {
     /// Next expected sequence number per author.
     pub heads: HashMap<PublicKey, u64>,
     pub channels: Vec<ChannelView>,
-    /// In order of admission.
+    /// Devices, in order of admission.
     pub members: Vec<(PublicKey, Member)>,
+    /// Display name per person.
+    pub names: HashMap<PublicKey, PersonName>,
     /// Each member's most recent admission event.
     pub admits: HashMap<PublicKey, SignedEvent>,
     pub join_requests: Vec<JoinRequestRow>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PersonName {
+    pub name: String,
+    /// Which rename this came from: its time, author and sequence number. The greatest wins,
+    /// so devices renaming at once still agree whatever order the events arrive in. Zero for
+    /// a name that only came with an admission.
+    pub stamp: (u64, [u8; 32], u64),
 }
 
 pub enum Check {
@@ -94,6 +109,7 @@ impl RoomState {
             heads: HashMap::new(),
             channels: Vec::new(),
             members: Vec::new(),
+            names: HashMap::new(),
             admits: HashMap::new(),
             join_requests: Vec::new(),
         }
@@ -118,8 +134,67 @@ impl RoomState {
         self.member(id).is_some_and(|m| m.active)
     }
 
-    pub fn active_count(&self) -> usize {
-        self.members.iter().filter(|(_, m)| m.active).count()
+    /// Who a device belongs to. A device we have no admission for is taken as its own person.
+    pub fn person_of(&self, device: &PublicKey) -> PublicKey {
+        self.member(device).map_or(*device, |m| m.person)
+    }
+
+    pub fn name_of(&self, person: &PublicKey) -> Option<&str> {
+        self.names.get(person).map(|n| n.name.as_str())
+    }
+
+    /// The person's devices that are currently admitted.
+    pub fn devices_of(&self, person: &PublicKey) -> Vec<PublicKey> {
+        self.members
+            .iter()
+            .filter(|(_, m)| m.active && m.person == *person)
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    pub fn person_active(&self, person: &PublicKey) -> bool {
+        self.members
+            .iter()
+            .any(|(_, m)| m.active && m.person == *person)
+    }
+
+    /// How many people, not devices, are in the room.
+    pub fn active_people(&self) -> usize {
+        let mut people: Vec<_> = self
+            .members
+            .iter()
+            .filter(|(_, m)| m.active)
+            .map(|(_, m)| m.person)
+            .collect();
+        people.sort();
+        people.dedup();
+        people.len()
+    }
+
+    fn admit(&mut self, device: &PublicKey, person: &PublicKey, name: &str) {
+        match self.member_mut(device) {
+            Some(m) => {
+                m.active = true;
+                m.person = *person;
+                if let Some(cutoff) = m.cutoff.take() {
+                    m.min_seq = cutoff;
+                }
+            }
+            None => self.members.push((
+                *device,
+                Member {
+                    person: *person,
+                    active: true,
+                    cutoff: None,
+                    min_seq: 0,
+                },
+            )),
+        }
+        // Only for someone with no name yet, so a rename wins whichever is seen first.
+        self.names.entry(*person).or_insert_with(|| PersonName {
+            name: name.to_string(),
+            stamp: (0, [0; 32], 0),
+        });
     }
 
     /// The channel that join and removal notices go to.
@@ -154,6 +229,7 @@ impl RoomState {
             EventBody::RoomMeta { .. }
                 | EventBody::Channel { .. }
                 | EventBody::Admit { .. }
+                | EventBody::AdmitDevice { .. }
                 | EventBody::Remove { .. }
         );
         ensure!(room_only == from_room, "event type not allowed for this author");
@@ -184,47 +260,43 @@ impl RoomState {
                 }
                 out.push(Effect::Changed);
             }
-            EventBody::Admit { member, name } => {
+            EventBody::Admit { .. } | EventBody::AdmitDevice { .. } => {
+                let (device, person, name) = match &event.body {
+                    EventBody::AdmitDevice {
+                        device,
+                        person,
+                        name,
+                    } => (device, person, name),
+                    EventBody::Admit { member, name } => (member, member, name),
+                    _ => unreachable!(),
+                };
                 // Keep the newest: someone let back in replays their earlier admissions too.
-                if self.admits.get(member).is_none_or(|a| a.seq <= ev.seq) {
-                    self.admits.insert(*member, ev.clone());
+                if self.admits.get(device).is_none_or(|a| a.seq <= ev.seq) {
+                    self.admits.insert(*device, ev.clone());
                 }
-                match self.member_mut(member) {
-                    Some(m) => {
-                        m.active = true;
-                        if let Some(cutoff) = m.cutoff.take() {
-                            m.min_seq = cutoff;
-                        }
-                    }
-                    None => self.members.push((
-                        *member,
-                        Member {
-                            name: name.clone(),
-                            active: true,
-                            cutoff: None,
-                            min_seq: 0,
-                        },
-                    )),
-                }
-                if let Some(channel) = self.notice_channel() {
+                // Another device of someone already here is not news.
+                let arrived = !self.person_active(person);
+                self.admit(device, person, name);
+                if let Some(channel) = self.notice_channel().filter(|_| arrived) {
                     out.push(Effect::Message(MessageView {
                         id,
                         channel,
-                        author: member.to_string(),
+                        author: person.to_string(),
                         ts,
                         kind: "system".into(),
                         text: "joined".into(),
+                        image: None,
                     }));
                 }
-                out.push(Effect::Admitted(*member));
+                out.push(Effect::Admitted(*device));
             }
             EventBody::Remove { member, upto } => {
                 // Whatever of theirs the owner had not seen when removing them is discarded
                 // everywhere, so every peer ends up with the same log for them.
                 let head = self.head(member);
                 let upto = *upto;
-                if let Some(m) = self.member_mut(member) {
-                    if m.active {
+                if self.member(member).is_some_and(|m| m.active) {
+                    if let Some(m) = self.member_mut(member) {
                         m.active = false;
                         m.cutoff = Some(upto);
                         if head > upto {
@@ -234,40 +306,78 @@ impl RoomState {
                                 from: upto,
                             });
                         }
-                        if let Some(channel) = self.notice_channel() {
+                        // Said once, when the last of the person's devices goes.
+                        let person = self.person_of(member);
+                        let gone = !self.person_active(&person);
+                        if let Some(channel) = self.notice_channel().filter(|_| gone) {
                             out.push(Effect::Message(MessageView {
                                 id,
                                 channel,
-                                author: member.to_string(),
+                                author: person.to_string(),
                                 ts,
                                 kind: "system".into(),
                                 text: "removed".into(),
+                                image: None,
                             }));
                         }
                         out.push(Effect::Removed(*member));
                     }
                 }
             }
-            EventBody::Message { channel, text } => {
+            EventBody::Message { channel, .. } | EventBody::Image { channel, .. } => {
                 let is_text = self
                     .channels
                     .iter()
                     .any(|c| c.id == *channel && c.kind == ChannelKind::Text);
+                let (text, image) = match &event.body {
+                    EventBody::Image {
+                        hash,
+                        size,
+                        width,
+                        height,
+                        text,
+                        ..
+                    } => (
+                        text,
+                        Some(ImageView {
+                            hash: to_hex(hash),
+                            width: *width,
+                            height: *height,
+                            size: *size,
+                            available: false,
+                        }),
+                    ),
+                    EventBody::Message { text, .. } => (text, None),
+                    _ => unreachable!(),
+                };
                 if is_text {
                     out.push(Effect::Message(MessageView {
                         id,
                         channel: *channel,
-                        author: ev.author.to_string(),
+                        author: self.person_of(&ev.author).to_string(),
                         ts,
                         kind: "text".into(),
                         text: text.clone(),
+                        image,
                     }));
                 }
             }
             EventBody::Profile { name } => {
-                if let Some(m) = self.member_mut(&ev.author) {
-                    m.name = name.clone();
-                    out.push(Effect::Changed);
+                if self.member(&ev.author).is_some() {
+                    let person = self.person_of(&ev.author);
+                    // The author's own clock, unclamped: this has to come out the same for
+                    // everyone, whenever they receive it.
+                    let stamp = (event.ts, *ev.author.as_bytes(), ev.seq);
+                    if self.names.get(&person).is_none_or(|n| n.stamp < stamp) {
+                        self.names.insert(
+                            person,
+                            PersonName {
+                                name: name.clone(),
+                                stamp,
+                            },
+                        );
+                        out.push(Effect::Changed);
+                    }
                 }
             }
         }

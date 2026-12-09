@@ -1,7 +1,8 @@
 //! The command surface the UI talks to, as JSON in and JSON out, so that every shell (the
 //! desktop app, the browser dev server) exposes exactly the same thing.
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
 
@@ -46,6 +47,24 @@ struct Send {
     room: String,
     channel: ChannelId,
     text: String,
+}
+
+#[derive(Deserialize)]
+struct SendImage {
+    room: String,
+    channel: ChannelId,
+    /// Base64.
+    data: String,
+    width: u32,
+    height: u32,
+    #[serde(default)]
+    text: String,
+}
+
+#[derive(Deserialize)]
+struct ImageArg {
+    room: String,
+    hash: String,
 }
 
 #[derive(Deserialize)]
@@ -113,6 +132,26 @@ pub async fn dispatch(node: &Node, cmd: &str, a: Value) -> Result<Value> {
         "send_message" => {
             let a: Send = args(a)?;
             node.send_message(&a.room, a.channel, &a.text)?;
+            Value::Null
+        }
+        "send_image" => {
+            let a: SendImage = args(a)?;
+            let data = BASE64.decode(&a.data).context("bad image data")?;
+            node.send_image(&a.room, a.channel, &data, a.width, a.height, &a.text)?;
+            Value::Null
+        }
+        "get_image" => {
+            let a: ImageArg = args(a)?;
+            let (mime, data) = node.image(&a.room, &a.hash).await?;
+            json!({ "mime": mime, "data": BASE64.encode(data) })
+        }
+        "link_start" => json!({ "code": node.link_start()? }),
+        "link_cancel" => {
+            node.link_cancel();
+            Value::Null
+        }
+        "link_join" => {
+            node.link_join(&args::<Code>(a)?.code).await?;
             Value::Null
         }
         "get_messages" => {

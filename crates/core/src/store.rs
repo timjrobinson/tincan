@@ -6,7 +6,9 @@ use anyhow::Result;
 use iroh::PublicKey;
 use rusqlite::{params, Connection, OptionalExtension};
 
-use crate::types::{ChannelId, MessageView, RoomId, SignedEvent};
+use crate::types::{
+    from_hex, to_hex, BlobHash, ChannelId, ImageView, MessageView, RoomId, SignedEvent,
+};
 
 pub struct Store {
     db: Connection,
@@ -26,6 +28,8 @@ pub struct RoomRow {
 #[derive(Debug, Clone)]
 pub struct JoinRequestRow {
     pub requester: PublicKey,
+    /// Who the requesting device showed it belongs to.
+    pub person: PublicKey,
     pub name: String,
     pub ts: u64,
 }
@@ -58,9 +62,36 @@ impl Store {
              CREATE INDEX IF NOT EXISTS messages_by_time ON messages (room_id, channel, ts, id);
              CREATE TABLE IF NOT EXISTS join_requests (
                  room_id BLOB NOT NULL, requester BLOB NOT NULL, name TEXT NOT NULL,
-                 ts INTEGER NOT NULL, PRIMARY KEY (room_id, requester)) WITHOUT ROWID;",
+                 ts INTEGER NOT NULL, PRIMARY KEY (room_id, requester)) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS room_blobs (
+                 room_id BLOB NOT NULL, hash BLOB NOT NULL, size INTEGER NOT NULL,
+                 have INTEGER NOT NULL, PRIMARY KEY (room_id, hash)) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS profile_rooms (
+                 room_id BLOB PRIMARY KEY, joined INTEGER NOT NULL, ts INTEGER NOT NULL)
+                 WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS siblings (device BLOB PRIMARY KEY) WITHOUT ROWID;",
         )?;
-        Ok(Self { db })
+        let store = Self { db };
+        // Columns added after the first release.
+        for (table, column, kind) in [
+            ("messages", "img_hash", "BLOB"),
+            ("messages", "img_w", "INTEGER"),
+            ("messages", "img_h", "INTEGER"),
+            ("messages", "img_size", "INTEGER"),
+            ("join_requests", "person", "BLOB"),
+        ] {
+            let exists: bool = store.db.query_row(
+                "SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?",
+                [table, column],
+                |r| r.get(0),
+            )?;
+            if !exists {
+                store
+                    .db
+                    .execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind}"), [])?;
+            }
+        }
+        Ok(store)
     }
 
     pub fn kv_get(&self, k: &str) -> Result<Option<Vec<u8>>> {
@@ -119,14 +150,32 @@ impl Store {
         Ok(())
     }
 
-    pub fn delete_room(&self, room: &RoomId) -> Result<()> {
-        for table in ["rooms", "events", "messages", "join_requests"] {
+    /// Forgets a room. Returns the images nothing refers to any more.
+    pub fn delete_room(&self, room: &RoomId) -> Result<Vec<BlobHash>> {
+        let mut stmt = self
+            .db
+            .prepare("SELECT hash FROM room_blobs WHERE room_id = ?")?;
+        let hashes: Vec<Vec<u8>> = stmt
+            .query_map([room.as_bytes()], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for table in ["rooms", "events", "messages", "join_requests", "room_blobs"] {
             self.db.execute(
                 &format!("DELETE FROM {table} WHERE room_id = ?"),
                 [room.as_bytes()],
             )?;
         }
-        Ok(())
+        let mut orphans = Vec::new();
+        for hash in hashes {
+            let used: bool = self.db.query_row(
+                "SELECT COUNT(*) FROM room_blobs WHERE hash = ?",
+                [&hash],
+                |r| r.get(0),
+            )?;
+            if let (false, Ok(hash)) = (used, BlobHash::try_from(hash)) {
+                orphans.push(hash);
+            }
+        }
+        Ok(orphans)
     }
 
     pub fn insert_event(&self, room: &RoomId, ev: &SignedEvent) -> Result<()> {
@@ -197,10 +246,12 @@ impl Store {
         seq: u64,
         msg: &MessageView,
     ) -> Result<()> {
+        let image = msg.image.as_ref();
         self.db.execute(
             "INSERT OR IGNORE INTO messages
-                 (room_id, id, channel, ts, author, seq, subject, kind, text)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 (room_id, id, channel, ts, author, seq, subject, kind, text,
+                  img_hash, img_w, img_h, img_size)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 room.as_bytes(),
                 msg.id,
@@ -210,7 +261,11 @@ impl Store {
                 seq as i64,
                 msg.author,
                 msg.kind,
-                msg.text
+                msg.text,
+                image.and_then(|i| from_hex::<32>(&i.hash)).map(|h| h.to_vec()),
+                image.map(|i| i.width),
+                image.map(|i| i.height),
+                image.map(|i| i.size)
             ],
         )?;
         Ok(())
@@ -226,7 +281,10 @@ impl Store {
     ) -> Result<Vec<MessageView>> {
         let (ts, id) = before.unwrap_or((i64::MAX as u64, String::new()));
         let mut stmt = self.db.prepare(
-            "SELECT id, channel, subject, ts, kind, text FROM messages
+            "SELECT id, channel, subject, ts, kind, text, img_hash, img_w, img_h, img_size,
+                 (SELECT have FROM room_blobs b
+                  WHERE b.room_id = m.room_id AND b.hash = m.img_hash)
+             FROM messages m
              WHERE room_id = ? AND channel = ? AND (ts, id) < (?, ?)
              ORDER BY ts DESC, id DESC LIMIT ?",
         )?;
@@ -240,6 +298,16 @@ impl Store {
                     ts: r.get::<_, i64>(3)? as u64,
                     kind: r.get(4)?,
                     text: r.get(5)?,
+                    image: match r.get::<_, Option<Vec<u8>>>(6)? {
+                        Some(hash) => Some(ImageView {
+                            hash: to_hex(&hash),
+                            width: r.get::<_, Option<u32>>(7)?.unwrap_or(0),
+                            height: r.get::<_, Option<u32>>(8)?.unwrap_or(0),
+                            size: r.get::<_, Option<u32>>(9)?.unwrap_or(0),
+                            available: r.get::<_, Option<bool>>(10)?.unwrap_or(false),
+                        }),
+                        None => None,
+                    },
                 })
             },
         )?;
@@ -250,11 +318,14 @@ impl Store {
 
     pub fn join_requests(&self, room: &RoomId) -> Result<Vec<JoinRequestRow>> {
         let mut stmt = self.db.prepare(
-            "SELECT requester, name, ts FROM join_requests WHERE room_id = ? ORDER BY ts",
+            "SELECT requester, name, ts, person FROM join_requests WHERE room_id = ? ORDER BY ts",
         )?;
         let rows = stmt.query_map([room.as_bytes()], |r| {
+            let requester = key(r.get(0)?)?;
+            let person: Option<Vec<u8>> = r.get(3)?;
             Ok(JoinRequestRow {
-                requester: key(r.get(0)?)?,
+                requester,
+                person: person.map(key).transpose()?.unwrap_or(requester),
                 name: r.get(1)?,
                 ts: r.get::<_, i64>(2)? as u64,
             })
@@ -264,13 +335,16 @@ impl Store {
 
     pub fn put_join_request(&self, room: &RoomId, req: &JoinRequestRow) -> Result<()> {
         self.db.execute(
-            "INSERT INTO join_requests (room_id, requester, name, ts) VALUES (?, ?, ?, ?)
-             ON CONFLICT (room_id, requester) DO UPDATE SET name = excluded.name",
+            "INSERT INTO join_requests (room_id, requester, name, ts, person)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT (room_id, requester) DO UPDATE
+                 SET name = excluded.name, person = excluded.person",
             params![
                 room.as_bytes(),
                 req.requester.as_bytes(),
                 req.name,
-                req.ts as i64
+                req.ts as i64,
+                req.person.as_bytes()
             ],
         )?;
         Ok(())
@@ -280,6 +354,96 @@ impl Store {
         self.db.execute(
             "DELETE FROM join_requests WHERE room_id = ? AND requester = ?",
             params![room.as_bytes(), requester.as_bytes()],
+        )?;
+        Ok(())
+    }
+
+    // Images. The bytes are files in the data directory; this records which room refers to
+    // which, and whether we have it yet.
+
+    pub fn put_blob_ref(&self, room: &RoomId, hash: &BlobHash, size: u32, have: bool) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO room_blobs (room_id, hash, size, have) VALUES (?, ?, ?, ?)
+             ON CONFLICT (room_id, hash) DO UPDATE SET have = MAX(have, excluded.have)",
+            params![room.as_bytes(), hash, size, have],
+        )?;
+        Ok(())
+    }
+
+    /// Notes that an image has arrived, for every room that refers to it.
+    pub fn set_blob_have(&self, hash: &BlobHash) -> Result<Vec<RoomId>> {
+        let mut stmt = self
+            .db
+            .prepare("UPDATE room_blobs SET have = 1 WHERE hash = ? RETURNING room_id")?;
+        let rooms = stmt.query_map([hash], |r| key(r.get(0)?))?;
+        Ok(rooms.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The declared size of an image this room refers to, and whether we have it.
+    pub fn blob_ref(&self, room: &RoomId, hash: &BlobHash) -> Result<Option<(u32, bool)>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT size, have FROM room_blobs WHERE room_id = ? AND hash = ?",
+                params![room.as_bytes(), hash],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    pub fn missing_blobs(&self, room: &RoomId) -> Result<Vec<(BlobHash, u32)>> {
+        let mut stmt = self
+            .db
+            .prepare("SELECT hash, size FROM room_blobs WHERE room_id = ? AND have = 0")?;
+        let rows = stmt.query_map([room.as_bytes()], |r| {
+            Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, u32>(1)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (hash, size) = row?;
+            if let Ok(hash) = BlobHash::try_from(hash) {
+                out.push((hash, size));
+            }
+        }
+        Ok(out)
+    }
+
+    // What a person's devices keep in step: the rooms they want to be in, and each other.
+
+    pub fn profile_rooms(&self) -> Result<Vec<(RoomId, bool, u64)>> {
+        let mut stmt = self
+            .db
+            .prepare("SELECT room_id, joined, ts FROM profile_rooms")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((key(r.get(0)?)?, r.get(1)?, r.get::<_, i64>(2)? as u64))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn put_profile_room(&self, room: &RoomId, joined: bool, ts: u64) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO profile_rooms (room_id, joined, ts) VALUES (?, ?, ?)
+             ON CONFLICT (room_id) DO UPDATE SET joined = excluded.joined, ts = excluded.ts",
+            params![room.as_bytes(), joined, ts as i64],
+        )?;
+        Ok(())
+    }
+
+    pub fn clear_profile_rooms(&self) -> Result<()> {
+        self.db.execute("DELETE FROM profile_rooms", [])?;
+        Ok(())
+    }
+
+    pub fn siblings(&self) -> Result<Vec<PublicKey>> {
+        let mut stmt = self.db.prepare("SELECT device FROM siblings")?;
+        let rows = stmt.query_map([], |r| key(r.get(0)?))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn add_sibling(&self, device: &PublicKey) -> Result<()> {
+        self.db.execute(
+            "INSERT OR IGNORE INTO siblings (device) VALUES (?)",
+            [device.as_bytes()],
         )?;
         Ok(())
     }

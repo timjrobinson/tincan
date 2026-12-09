@@ -24,6 +24,7 @@ export type Thread = {
 };
 
 export type Theme = "dark" | "light";
+export type Pane = "nav" | "members" | null;
 
 export type Toast = { id: number; text: string; kind: "error" | "info" };
 
@@ -42,6 +43,8 @@ export type State = {
   latest: Record<string, number>;
   lastRead: Record<string, number>;
   toasts: Toast[];
+  /// On a narrow screen, which of the side panels is slid in over the conversation.
+  pane: Pane;
   theme: Theme;
   /// Version and update status. Null in the browser dev client.
   app: AppInfo | null;
@@ -50,7 +53,7 @@ export type State = {
 let state: State = {
   ready: false,
   failed: null,
-  me: { id: "", name: null },
+  me: { id: "", device: "", name: null, devices: 1 },
   rooms: {},
   voice: null,
   speaking: {},
@@ -60,6 +63,7 @@ let state: State = {
   latest: {},
   lastRead: readJson("tincan.lastRead"),
   toasts: [],
+  pane: null,
   theme: localStorage.getItem("tincan.theme") === "light" ? "light" : "dark",
   app: null,
 };
@@ -102,6 +106,7 @@ export function useStore<T>(selector: (s: State) => T): T {
 }
 
 export const getState = () => state;
+export const setPane = (pane: Pane) => set({ pane });
 export const threadKey = (room: string, channel: number) => `${room}:${channel}`;
 
 const byTime = (a: Message, b: Message) => a.ts - b.ts || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
@@ -168,7 +173,7 @@ export function selectRoom(roomId: string | null) {
 export function selectChannel(room: string, channel: number) {
   const channelByRoom = { ...state.channelByRoom, [room]: channel };
   localStorage.setItem("tincan.channels", JSON.stringify(channelByRoom));
-  set({ channelByRoom });
+  set({ channelByRoom, pane: null });
   ensureThread();
 }
 
@@ -278,6 +283,24 @@ function onEvent(event: CoreEvent) {
       noteLatest(key, message.ts);
       if (message.author === state.me.id && message.kind === "text") markRead(key);
       else markCurrentRead();
+      break;
+    }
+    case "image": {
+      // Show it wherever a loaded message was waiting for it.
+      const threads = { ...state.threads };
+      let found = false;
+      for (const [key, thread] of Object.entries(threads)) {
+        if (!key.startsWith(event.room_id)) continue;
+        if (!thread.items.some((m) => m.image?.hash === event.hash && !m.image.available)) continue;
+        found = true;
+        threads[key] = {
+          ...thread,
+          items: thread.items.map((m) =>
+            m.image?.hash === event.hash ? { ...m, image: { ...m.image, available: true } } : m,
+          ),
+        };
+      }
+      if (found) set({ threads });
       break;
     }
     case "my_voice":
