@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { copyText, installUpdate, inTauri, type Room } from "./api";
 import { useDialog } from "./App";
-import { currentChannel, isUnread, run, selectChannel, toast, useStore } from "./store";
-import { Avatar, Icon, shortId, Who } from "./ui";
+import { currentChannel, isUnread, run, selectChannel, toast, toggleRoomMuted, useStore } from "./store";
+import { Avatar, Icon, shortId, useDismiss, Who } from "./ui";
 
 export function Sidebar({ room }: { room: Room | undefined }) {
   return (
@@ -20,17 +20,8 @@ function RoomHeader({ room }: { room: Room }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const openDialog = useDialog();
-  useEffect(() => {
-    if (!open) return;
-    const close = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setOpen(false);
-    const key = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
-    window.addEventListener("mousedown", close);
-    window.addEventListener("keydown", key);
-    return () => {
-      window.removeEventListener("mousedown", close);
-      window.removeEventListener("keydown", key);
-    };
-  }, [open]);
+  const muted = useStore((s) => s.settings.muted_rooms.includes(room.id));
+  useDismiss(open, ref, () => setOpen(false));
   const pick = (fn: () => void) => () => {
     setOpen(false);
     fn();
@@ -39,6 +30,7 @@ function RoomHeader({ room }: { room: Room }) {
     <div className="room-menu" ref={ref}>
       <button className="room-header" onClick={() => setOpen(!open)} aria-expanded={open}>
         <span>{room.name}</span>
+        {muted && <Icon name="bell-off" size={15} />}
         <Icon name="chevron" size={16} />
       </button>
       {open && (
@@ -46,6 +38,11 @@ function RoomHeader({ room }: { room: Room }) {
           {room.status === "joined" && (
             <button role="menuitem" onClick={pick(() => openDialog({ kind: "invite", room: room.id }))}>
               Invite people
+            </button>
+          )}
+          {room.status === "joined" && (
+            <button role="menuitem" onClick={pick(() => void toggleRoomMuted(room.id))}>
+              {muted ? "Show unread messages" : "Stop showing unread messages"}
             </button>
           )}
           {room.is_owner && (

@@ -1,48 +1,64 @@
-import { type Member, type Room } from "./api";
+import { useRef, useState } from "react";
+import { inTauri, type Member, type Room } from "./api";
 import { useDialog } from "./App";
-import { run, useStore } from "./store";
-import { Avatar, Icon, Who } from "./ui";
+import { run, setVolume, toggleIgnored, useStore } from "./store";
+import { Avatar, Icon, useDismiss, Who } from "./ui";
+
+const DAY = 24 * 60 * 60 * 1000;
 
 export function Members({ room }: { room: Room }) {
   const me = useStore((s) => s.me.id);
-  const openDialog = useDialog();
+  const ignored = useStore((s) => s.settings.ignored);
   const byName = (a: Member, b: Member) =>
     a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
   const active = room.members.filter((m) => m.active);
   const online = active.filter((m) => m.online).sort(byName);
   const offline = active.filter((m) => !m.online).sort(byName);
+  // Two people under one name: the key picture is what tells them apart.
+  const fold = (name: string) => name.trim().toLowerCase();
+  const taken = new Map<string, number>();
+  for (const m of active) taken.set(fold(m.name), (taken.get(fold(m.name)) ?? 0) + 1);
 
-  const row = (m: Member) => (
-    <li key={m.id} className={m.online ? "" : "offline"}>
-      <Who
-        id={m.id}
-        name={m.name}
-        note={m.devices > 1 ? `${m.devices} devices` : undefined}
-        className="member-who"
-      >
-        <span className="presence">
-          <Avatar id={m.id} name={m.name} size={30} />
-          <i className={m.online ? "on" : ""} />
-        </span>
-        <span className="name">{m.name}</span>
-      </Who>
-      {m.is_owner && (
-        <span className="owner" title="Owner">
-          <Icon name="crown" size={14} />
-        </span>
-      )}
-      {room.is_owner && m.id !== me && (
-        <button
-          className="ghost icon-btn small remove"
-          onClick={() => openDialog({ kind: "remove", room: room.id, member: m.id, name: m.name })}
-          aria-label={`Remove ${m.name}`}
-          title={`Remove ${m.name}`}
+  const row = (m: Member) => {
+    const shared = (taken.get(fold(m.name)) ?? 0) > 1;
+    const renamed = m.was && Date.now() - m.renamed_at < DAY ? m.was : null;
+    const muted = ignored.includes(m.id);
+    return (
+      <li key={m.id} className={`${m.online ? "" : "offline"}${muted ? " ignored" : ""}`}>
+        <Who
+          id={m.id}
+          name={m.name}
+          note={m.devices > 1 ? `${m.devices} devices` : undefined}
+          className="member-who"
         >
-          <Icon name="x" size={14} />
-        </button>
-      )}
-    </li>
-  );
+          <span className="presence">
+            <Avatar id={m.id} name={m.name} size={30} />
+            <i className={m.online ? "on" : ""} />
+          </span>
+          <span className="name">
+            {m.name}
+            {(renamed || muted) && (
+              <small>{muted ? "Ignored" : `was ${renamed}`}</small>
+            )}
+          </span>
+        </Who>
+        {shared && (
+          <span
+            className="same-name"
+            title="Someone else here uses this name. Their key pictures tell them apart."
+          >
+            <Icon name="alert" size={14} />
+          </span>
+        )}
+        {m.is_owner && (
+          <span className="owner" title="Owner">
+            <Icon name="crown" size={14} />
+          </span>
+        )}
+        {m.id !== me && <MemberMenu room={room} member={m} ignored={muted} />}
+      </li>
+    );
+  };
 
   return (
     <aside className="members" aria-label="Members">
@@ -64,6 +80,7 @@ export function Members({ room }: { room: Room }) {
                 </button>
                 <button
                   className="small"
+                  title="They will not be able to ask again"
                   onClick={() => run("deny_join", { room: room.id, requester: r.id })}
                 >
                   Decline
@@ -82,5 +99,71 @@ export function Members({ room }: { room: Room }) {
         </>
       )}
     </aside>
+  );
+}
+
+/// What one person can do about another without the owner: stop hearing from them, or turn
+/// them up or down in voice. The owner can also remove them.
+function MemberMenu({ room, member, ignored }: { room: Room; member: Member; ignored: boolean }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  const openDialog = useDialog();
+  const volume = useStore((s) => s.settings.volumes[member.id] ?? 100);
+  useDismiss(open, ref, () => setOpen(false));
+  return (
+    <div className="member-menu" ref={ref}>
+      <button
+        className="ghost icon-btn small more"
+        onClick={() => setOpen(!open)}
+        aria-expanded={open}
+        aria-label={`Options for ${member.name}`}
+        title="Options"
+      >
+        <Icon name="more" size={16} />
+      </button>
+      {open && (
+        <div className="menu" role="menu">
+          <button
+            role="menuitem"
+            onClick={() => {
+              setOpen(false);
+              void toggleIgnored(member.id);
+            }}
+          >
+            {ignored ? "Stop ignoring" : "Ignore"}
+          </button>
+          <p className="menu-note">
+            {ignored
+              ? "Nothing of theirs reaches this device."
+              : "Hides their messages and pictures and silences them in voice, on this device only."}
+          </p>
+          {inTauri && !ignored && (
+            <label className="volume">
+              Voice volume
+              <input
+                type="range"
+                min={0}
+                max={200}
+                step={10}
+                defaultValue={volume}
+                onChange={(e) => void setVolume(member.id, Number(e.target.value))}
+              />
+            </label>
+          )}
+          {room.is_owner && (
+            <button
+              role="menuitem"
+              className="danger"
+              onClick={() => {
+                setOpen(false);
+                openDialog({ kind: "remove", room: room.id, member: member.id, name: member.name });
+              }}
+            >
+              Remove from chatroom
+            </button>
+          )}
+        </div>
+      )}
+    </div>
   );
 }

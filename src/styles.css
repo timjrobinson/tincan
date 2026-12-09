@@ -792,13 +792,64 @@ a:hover {
   color: var(--accent);
 }
 
-.members .remove {
+.members .more {
   visibility: hidden;
 }
 
-.members li:hover .remove,
-.members .remove:focus-visible {
+.members li:hover .more,
+.members .more:focus-visible,
+.members .more[aria-expanded="true"] {
   visibility: visible;
+}
+
+@media (hover: none) {
+  .members .more {
+    visibility: visible;
+  }
+}
+
+.members .name small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--faint);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.members li.ignored .avatar,
+.members li.ignored .name {
+  opacity: 0.45;
+}
+
+.members .same-name {
+  display: inline-flex;
+  color: var(--danger);
+  cursor: help;
+}
+
+.members li {
+  position: relative;
+}
+
+.member-menu {
+  display: inline-flex;
+}
+
+/* As wide as the row it belongs to: the list is too narrow for anything else. */
+.member-menu .menu {
+  top: calc(100% + 2px);
+  right: 0;
+  left: 0;
+}
+
+.member-menu .menu-note {
+  padding: 0 14px 8px;
+  font-size: 12.5px;
+}
+
+.volume {
+  padding: 6px 14px 10px;
 }
 
 .requests {
@@ -1459,4 +1510,121 @@ a:hover {
   label input {
     font-size: 16px;
   }
+}
+
+/* Limits and settings: checkboxes, choices, held pictures */
+
+input[type="checkbox"],
+input[type="range"] {
+  width: auto;
+  padding: 0;
+  border: none;
+  background: none;
+  accent-color: var(--accent);
+}
+
+input[type="range"] {
+  width: 100%;
+}
+
+select {
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg-input);
+  color: inherit;
+  font: inherit;
+}
+
+label.check {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 15px;
+  font-weight: 550;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--text);
+  cursor: pointer;
+}
+
+label.check input {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  margin: 2px 0 0;
+}
+
+label.check small {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.modal .row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.modal .row > span {
+  min-width: 0;
+  color: var(--muted);
+}
+
+.modal .row .pair {
+  display: flex;
+  flex: none;
+  gap: 6px;
+}
+
+.room-header span {
+  flex: 1;
+  text-align: left;
+}
+
+.room-header .icon {
+  color: var(--faint);
+}
+
+.msg .text .show-more {
+  display: block;
+  margin-top: 4px;
+  padding: 2px 8px;
+  color: var(--accent);
+}
+
+.picture.waiting {
+  position: relative;
+}
+
+.picture .thumb {
+  position: absolute;
+  inset: -12px;
+  width: calc(100% + 24px);
+  height: calc(100% + 24px);
+  filter: blur(10px);
+  opacity: 0.75;
+}
+
+.picture.with-thumb > :not(.thumb) {
+  position: relative;
+}
+
+.picture.with-thumb > span,
+.picture.with-thumb > .icon {
+  color: #fff;
+  text-shadow: 0 1px 3px rgb(0 0 0 / 0.8);
+}
+
+.picture .load {
+  box-shadow: 0 2px 10px rgb(0 0 0 / 0.35);
+}
+
+.modal {
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
 }

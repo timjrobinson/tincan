@@ -70,6 +70,18 @@ const paths: Record<string, ReactNode> = {
       <rect x="16" y="9" width="5.5" height="10.5" rx="1.3" />
     </>
   ),
+  more: (
+    <>
+      <circle cx="5.5" cy="12" r="1.1" />
+      <circle cx="12" cy="12" r="1.1" />
+      <circle cx="18.5" cy="12" r="1.1" />
+    </>
+  ),
+  download: <path d="M12 4v11M7.5 11 12 15.5 16.5 11M5 19.5h14" />,
+  alert: <path d="M12 4.5 21 19.5H3L12 4.5ZM12 10.5v4M12 17v.5" />,
+  "bell-off": (
+    <path d="M9.5 19.5a2.6 2.6 0 0 0 5 0M6.5 9.5V11c0 2-.8 3.7-2 5h11M17.5 13.5V10a5.5 5.5 0 0 0-8.3-4.7M4 4l16 16" />
+  ),
   lock: (
     <>
       <rect x="5" y="11" width="14" height="9" rx="2" />
@@ -287,3 +299,23 @@ export function Modal({
 }
 
 export const shortId = (id: string) => `${id.slice(0, 6)}…${id.slice(-4)}`;
+
+export function formatBytes(n: number) {
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(n >= 10 * 1024 * 1024 ? 0 : 1)} MB`;
+  return `${Math.max(1, Math.round(n / 1024))} KB`;
+}
+
+/// Closes a menu or popover when the person clicks elsewhere or presses Escape.
+export function useDismiss(open: boolean, ref: React.RefObject<HTMLElement | null>, close: () => void) {
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && close();
+    const key = (e: KeyboardEvent) => e.key === "Escape" && close();
+    window.addEventListener("mousedown", away);
+    window.addEventListener("keydown", key);
+    return () => {
+      window.removeEventListener("mousedown", away);
+      window.removeEventListener("keydown", key);
+    };
+  }, [open]);
+}

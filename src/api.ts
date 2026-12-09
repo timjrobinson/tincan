@@ -11,6 +11,9 @@ export type Member = {
   online: boolean;
   is_owner: boolean;
   devices: number;
+  /// The name they had before, and when they changed it (by their clock).
+  was: string | null;
+  renamed_at: number;
 };
 /// `id` is the device asking, which is what to approve or deny; `person` is who it belongs to.
 export type JoinRequest = { id: string; person: string; name: string; ts: number };
@@ -19,6 +22,11 @@ export type VoiceParticipant = { id: string; member: string; channel: number; mu
 export type RoomStatus = "joined" | "pending" | "denied" | "removed";
 export type Room = {
   id: string;
+  /// What to give someone who should join: the ID, plus the part the owner can replace.
+  invite: string;
+  /// Owner only: whether strangers may ask to join, and how many were declined for good.
+  accepting: boolean;
+  declined: number;
   name: string;
   status: RoomStatus;
   /// This device holds the chatroom's key.
@@ -45,11 +53,28 @@ export type ImageRef = {
   height: number;
   size: number;
   available: boolean;
+  /// Not here and not on its way: it is fetched when asked for.
+  held: boolean;
+  /// A small preview, as a `data:` address.
+  thumb: string | null;
+};
+/// Kept by the core, on this device only.
+export type Settings = {
+  data_saver: boolean;
+  /// The largest image fetched without being asked for, in bytes.
+  auto_image_bytes: number;
+  image_cache_mb: number;
+  /// People whose messages, pictures and voice are not taken in.
+  ignored: string[];
+  /// Chatrooms that do not show as unread.
+  muted_rooms: string[];
+  /// Voice volume per person, in percent, where it is not 100.
+  volumes: Record<string, number>;
 };
 /// `id` is the person, the same on all of their devices; `device` is this one.
 export type Profile = { id: string; device: string; name: string | null; devices: number };
 export type MyVoice = { room: string; channel: number; muted: boolean };
-export type AppState = { me: Profile; rooms: Room[]; voice: MyVoice | null };
+export type AppState = { me: Profile; rooms: Room[]; voice: MyVoice | null; settings: Settings };
 
 export type CoreEvent =
   | { type: "profile"; me: Profile }
@@ -58,6 +83,7 @@ export type CoreEvent =
   | { type: "message"; room_id: string; message: Message }
   | { type: "image"; room_id: string; hash: string }
   | { type: "my_voice"; voice: MyVoice | null }
+  | { type: "settings"; settings: Settings }
   | { type: "speaking"; ids: string[] }
   | { type: "audio_error"; message: string }
   | { type: "update_ready"; version: string }

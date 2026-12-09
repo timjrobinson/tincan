@@ -65,7 +65,13 @@ To try two people on one computer, give the second one its own identity:
   is built for.
 
 - **Pictures** are named in the room's log by their hash, and each member's app fetches the
-  file from any other member who has it.
+  file from any other member who has it. Big ones, and more than a day's worth from one
+  person, wait until you ask for them.
+- **Limits**: one member cannot bury the rest. Each app takes only so much from any one peer,
+  you can ignore a person, and the owner can remove someone together with everything they
+  wrote, decline a request for good, pause requests and replace the invite code. *Data saver*
+  in Settings is for phones: fewer connections, small downloads, and only the chatroom you
+  are looking at stays connected.
 - **Several devices**: in *Settings → Add a device* any device shows a one-time code; a fresh
   install that enters it becomes the same person. Owners' apps let a known person's new
   device into their chatrooms without asking, and your devices keep your name and list of

@@ -10,6 +10,7 @@ import {
   type MyVoice,
   type Profile,
   type Room,
+  type Settings,
 } from "./api";
 
 const PAGE = 80;
@@ -48,6 +49,7 @@ export type State = {
   theme: Theme;
   /// Version and update status. Null in the browser dev client.
   app: AppInfo | null;
+  settings: Settings;
 };
 
 let state: State = {
@@ -66,6 +68,14 @@ let state: State = {
   pane: null,
   theme: localStorage.getItem("tincan.theme") === "light" ? "light" : "dark",
   app: null,
+  settings: {
+    data_saver: false,
+    auto_image_bytes: 8 * 1024 * 1024,
+    image_cache_mb: 2048,
+    ignored: [],
+    muted_rooms: [],
+    volumes: {},
+  },
 };
 
 function applyTheme(theme: Theme) {
@@ -161,14 +171,71 @@ export function isUnread(s: State, room: string, channel: number) {
 }
 
 export function roomUnread(s: State, room: Room) {
+  if (s.settings.muted_rooms.includes(room.id)) return false;
   return room.channels.some((c) => c.kind === "text" && isUnread(s, room.id, c.id));
+}
+
+/// Tells the core which chatroom is in front of the person. With data saver on, that is
+/// the one it keeps connected.
+function tellFocus() {
+  const room = document.visibilityState === "visible" ? state.roomId : null;
+  void invoke("set_focus", { room }).catch(() => {});
 }
 
 export function selectRoom(roomId: string | null) {
   if (roomId) localStorage.setItem("tincan.room", roomId);
   set({ roomId });
+  tellFocus();
   ensureThread();
 }
+
+/// Changes some of the settings. The new ones come back from the core.
+export async function updateSettings(patch: Partial<Settings>) {
+  const settings = await run<Settings>("set_settings", { settings: patch });
+  if (settings) set({ settings });
+}
+
+const toggled = (list: string[], id: string) =>
+  list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
+
+/// Starts or stops ignoring a person: nothing of theirs is taken in while it lasts.
+export const toggleIgnored = (person: string) =>
+  updateSettings({ ignored: toggled(state.settings.ignored, person) });
+
+export const toggleRoomMuted = (room: string) =>
+  updateSettings({ muted_rooms: toggled(state.settings.muted_rooms, room) });
+
+export const setVolume = (person: string, percent: number) =>
+  updateSettings({ volumes: { ...state.settings.volumes, [person]: percent } });
+
+function patchImage(room: string, hash: string, patch: { available: boolean; held: boolean }) {
+  const threads = { ...state.threads };
+  let found = false;
+  for (const [key, thread] of Object.entries(threads)) {
+    if (!key.startsWith(room)) continue;
+    if (!thread.items.some((m) => m.image?.hash === hash)) continue;
+    found = true;
+    threads[key] = {
+      ...thread,
+      items: thread.items.map((m) =>
+        m.image?.hash === hash ? { ...m, image: { ...m.image, ...patch } } : m,
+      ),
+    };
+  }
+  if (found) set({ threads });
+}
+
+/// Asks for an image that was held back for its size, its age, or being one of too many.
+export async function fetchImage(room: string, hash: string) {
+  // Marked as on its way first: it can arrive before the command has even returned.
+  patchImage(room, hash, { available: false, held: false });
+  const ok = await run("fetch_image", { room, hash });
+  if (ok === undefined) patchImage(room, hash, { available: false, held: true });
+}
+
+/// An image that was here has been cleared out to make room. It can be asked for again.
+export const imageGone = (room: string, hash: string) =>
+  patchImage(room, hash, { available: false, held: true });
 
 export function selectChannel(room: string, channel: number) {
   const channelByRoom = { ...state.channelByRoom, [room]: channel };
@@ -285,24 +352,13 @@ function onEvent(event: CoreEvent) {
       else markCurrentRead();
       break;
     }
-    case "image": {
+    case "image":
       // Show it wherever a loaded message was waiting for it.
-      const threads = { ...state.threads };
-      let found = false;
-      for (const [key, thread] of Object.entries(threads)) {
-        if (!key.startsWith(event.room_id)) continue;
-        if (!thread.items.some((m) => m.image?.hash === event.hash && !m.image.available)) continue;
-        found = true;
-        threads[key] = {
-          ...thread,
-          items: thread.items.map((m) =>
-            m.image?.hash === event.hash ? { ...m, image: { ...m.image, available: true } } : m,
-          ),
-        };
-      }
-      if (found) set({ threads });
+      patchImage(event.room_id, event.hash, { available: true, held: false });
       break;
-    }
+    case "settings":
+      set({ settings: event.settings });
+      break;
     case "my_voice":
       set({ voice: event.voice, speaking: event.voice ? state.speaking : {} });
       break;
@@ -325,9 +381,21 @@ async function refresh() {
   const app = await invoke<AppState>("get_state");
   const rooms = Object.fromEntries(app.rooms.map((r) => [r.id, r]));
   // Whatever was loaded may have holes in it now.
-  set({ me: app.me, rooms, voice: app.voice, threads: {}, latest: {}, ready: true, failed: null });
+  set({
+    me: app.me,
+    rooms,
+    voice: app.voice,
+    settings: app.settings,
+    threads: {},
+    latest: {},
+    ready: true,
+    failed: null,
+  });
   if (!state.roomId || !rooms[state.roomId]) selectRoom(app.rooms[0]?.id ?? null);
-  else ensureThread();
+  else {
+    tellFocus();
+    ensureThread();
+  }
   app.rooms.forEach((r) => void probeLatest(r));
 }
 
@@ -340,4 +408,5 @@ export async function start() {
     set({ failed: err instanceof Error ? err.message : String(err) });
   }
   window.addEventListener("focus", markCurrentRead);
+  document.addEventListener("visibilitychange", tellFocus);
 }

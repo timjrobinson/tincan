@@ -1,8 +1,8 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { openExternal, type ImageRef, type Message, type Room } from "./api";
 import { prepareImage, useImage, type Outgoing } from "./images";
-import { currentChannel, loadOlder, run, setPane, threadKey, toast, useStore } from "./store";
-import { Avatar, Icon, shortId, Who } from "./ui";
+import { currentChannel, fetchImage, loadOlder, run, setPane, threadKey, toast, useStore } from "./store";
+import { Avatar, formatBytes, Icon, shortId, Who } from "./ui";
 
 const GROUP_GAP = 5 * 60 * 1000;
 const timeFmt = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
@@ -49,12 +49,39 @@ function linkify(text: string): ReactNode[] {
   return out;
 }
 
+/// A message long enough to push everything else off the screen is shown cut short.
+const LONG_CHARS = 1500;
+const LONG_LINES = 24;
+
+function Text({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  // Marks piled on one letter, the way text is made to spill over the lines around it.
+  const clean = text.replace(/(\p{M}{3})\p{M}+/gu, "$1");
+  const lines = clean.split("\n");
+  const long = clean.length > LONG_CHARS || lines.length > LONG_LINES;
+  const shown =
+    long && !open ? lines.slice(0, LONG_LINES).join("\n").slice(0, LONG_CHARS).trimEnd() + "…" : clean;
+  return (
+    <div className="text">
+      {linkify(shown)}
+      {long && (
+        <button className="ghost small show-more" onClick={() => setOpen(!open)}>
+          {open ? "Show less" : "Show more"}
+        </button>
+      )}
+    </div>
+  );
+}
+
 export function Chat({ room }: { room: Room }) {
   const channelId = useStore(currentChannel);
   const channel = room.channels.find((c) => c.id === channelId);
   const key = channelId === undefined ? "" : threadKey(room.id, channelId);
   const thread = useStore((s) => s.threads[key]);
-  const items = thread?.items ?? [];
+  const ignored = useStore((s) => s.settings.ignored);
+  // What an ignored person wrote before they were ignored stays out of sight too.
+  const all = thread?.items ?? [];
+  const items = ignored.length ? all.filter((m) => m.kind !== "text" || !ignored.includes(m.author)) : all;
   const names = new Map(room.members.map((m) => [m.id, m.name]));
   const nameOf = (id: string) => names.get(id) ?? shortId(id);
   const [viewing, setViewing] = useState<string | null>(null);
@@ -144,7 +171,7 @@ export function Chat({ room }: { room: Room }) {
               </div>
             )}
             {m.image && <Picture room={room.id} image={m.image} onOpen={setViewing} />}
-            {m.text && <div className="text">{linkify(m.text)}</div>}
+            {m.text && <Text text={m.text} />}
           </div>
         </div>,
       );
@@ -208,16 +235,27 @@ function Picture({ room, image, onOpen }: { room: string; image: ImageRef; onOpe
     aspectRatio: `${image.width} / ${image.height}`,
   };
   if (!url) {
+    const held = image.held && !image.available && !failed;
     return (
-      <div className="picture waiting" style={style}>
-        <Icon name="image" size={22} />
-        <span>
-          {failed
-            ? "This image could not be shown"
-            : image.available
-              ? "Loading…"
-              : "Waiting for someone who has this image to be online"}
-        </span>
+      <div className={`picture waiting${image.thumb ? " with-thumb" : ""}`} style={style}>
+        {image.thumb && <img className="thumb" src={image.thumb} alt="" draggable={false} />}
+        {held ? (
+          <button className="small load" onClick={() => fetchImage(room, image.hash)}>
+            <Icon name="download" size={15} />
+            Load image · {formatBytes(image.size)}
+          </button>
+        ) : (
+          <>
+            <Icon name="image" size={22} />
+            <span>
+              {failed
+                ? "This image could not be shown"
+                : image.available
+                  ? "Loading…"
+                  : "Waiting for someone who has this image to be online"}
+            </span>
+          </>
+        )}
       </div>
     );
   }
@@ -305,8 +343,8 @@ function Composer({
     setBusy(true);
     let caption = body;
     for (const image of images) {
-      const { data, width, height } = image;
-      const ok = await run("send_image", { room, channel, data, width, height, text: caption });
+      const { data, width, height, thumb } = image;
+      const ok = await run("send_image", { room, channel, data, width, height, thumb, text: caption });
       if (ok === undefined) {
         setText((now) => now || caption);
         break;

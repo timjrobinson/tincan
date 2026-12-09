@@ -2,8 +2,17 @@ import qrcode from "qrcode-generator";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { checkUpdate, copyText, installUpdate, invoke, type Room } from "./api";
 import { useDialog, type Dialog } from "./App";
-import { run, selectRoom, setTheme, toast, useStore, type Theme } from "./store";
-import { Icon, Modal } from "./ui";
+import {
+  run,
+  selectRoom,
+  setTheme,
+  toast,
+  toggleIgnored,
+  updateSettings,
+  useStore,
+  type Theme,
+} from "./store";
+import { Icon, Modal, shortId } from "./ui";
 
 export function Dialogs({ dialog }: { dialog: Dialog | null }) {
   const open = useDialog();
@@ -57,18 +66,49 @@ export function Dialogs({ dialog }: { dialog: Dialog | null }) {
       );
     }
     case "remove":
-      return (
-        <Confirm
-          title={`Remove ${dialog.name}?`}
-          action="Remove"
-          onClose={close}
-          onConfirm={() => run("remove_member", { room: dialog.room, member: dialog.member })}
-        >
-          They will be disconnected, on every device they use, and stop receiving new messages.
-          What they already have stays with them. They can ask to join again.
-        </Confirm>
-      );
+      return <RemoveMember room={dialog.room} member={dialog.member} name={dialog.name} onClose={close} />;
   }
+}
+
+function RemoveMember({
+  room,
+  member,
+  name,
+  onClose,
+}: {
+  room: string;
+  member: string;
+  name: string;
+  onClose: () => void;
+}) {
+  const [purge, setPurge] = useState(false);
+  return (
+    <Modal title={`Remove ${name}?`} onClose={onClose}>
+      <p>
+        They will be disconnected, on every device they use, and stop receiving new messages. What
+        they already have stays with them. They can ask to join again.
+      </p>
+      <label className="check">
+        <input type="checkbox" checked={purge} onChange={(e) => setPurge(e.target.checked)} />
+        <span>
+          Also delete everything they wrote here
+          <small>Their messages and pictures are removed for every member. This cannot be undone.</small>
+        </span>
+      </label>
+      <div className="actions">
+        <button onClick={onClose}>Cancel</button>
+        <button
+          className="danger-fill"
+          onClick={async () => {
+            await run("remove_member", { room, member, purge });
+            onClose();
+          }}
+        >
+          {purge ? "Remove and delete" : "Remove"}
+        </button>
+      </div>
+    </Modal>
+  );
 }
 
 function Confirm({
@@ -168,7 +208,7 @@ function AddRoom({ onClose }: { onClose: () => void }) {
                 className="mono"
                 value={code}
                 onChange={(e) => setCode(e.target.value)}
-                placeholder="64 letters and numbers"
+                placeholder="The code your friend sent"
                 spellCheck={false}
                 autoFocus
               />
@@ -190,6 +230,7 @@ function AddRoom({ onClose }: { onClose: () => void }) {
 
 function Invite({ room, fresh, onClose }: { room: Room; fresh?: boolean; onClose: () => void }) {
   const [copied, setCopied] = useState(false);
+  const [resetting, setResetting] = useState(false);
   return (
     <Modal title={fresh ? `${room.name} is ready` : `Invite people to ${room.name}`} onClose={onClose}>
       <p>
@@ -198,11 +239,11 @@ function Invite({ room, fresh, onClose }: { room: Room; fresh?: boolean; onClose
         let anyone in.
       </p>
       <div className="code">
-        <code>{room.id}</code>
+        <code>{room.invite}</code>
         <button
           className="primary"
           onClick={async () => {
-            await copyText(room.id);
+            await copyText(room.invite);
             setCopied(true);
             setTimeout(() => setCopied(false), 2000);
           }}
@@ -211,11 +252,68 @@ function Invite({ room, fresh, onClose }: { room: Room; fresh?: boolean; onClose
           {copied ? "Copied" : "Copy"}
         </button>
       </div>
-      {room.is_owner && (
-        <p className="note">
-          People can only ask to join while Tincan is running on this device, because the
-          chatroom's address lives here.
-        </p>
+      {room.is_owner ? (
+        <>
+          <p className="note">
+            People can only ask to join while Tincan is running on this device, because the
+            chatroom's address lives here.
+          </p>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={room.accepting}
+              onChange={(e) => run("set_accepting", { room: room.id, accepting: e.target.checked })}
+            />
+            <span>
+              Take requests to join
+              <small>
+                Switch this off and nobody new can ask. Your own and other members' new devices
+                still get in.
+              </small>
+            </span>
+          </label>
+          <div className="row">
+            <span>
+              {resetting
+                ? "The code above stops working, for everyone who has it."
+                : "If the code has got to people it should not have, replace it."}
+            </span>
+            {resetting ? (
+              <span className="pair">
+                <button className="small" onClick={() => setResetting(false)}>
+                  Keep it
+                </button>
+                <button
+                  className="small danger-fill"
+                  onClick={async () => {
+                    await run("reset_invite", { room: room.id });
+                    setResetting(false);
+                  }}
+                >
+                  Replace
+                </button>
+              </span>
+            ) : (
+              <button className="small" onClick={() => setResetting(true)}>
+                New code
+              </button>
+            )}
+          </div>
+          {room.declined > 0 && (
+            <div className="row">
+              <span>
+                {room.declined === 1
+                  ? "One declined device or person is turned away without asking you."
+                  : `${room.declined} declined devices and people are turned away without asking you.`}
+              </span>
+              <button className="small" onClick={() => run("forget_declined", { room: room.id })}>
+                Let them ask again
+              </button>
+            </div>
+          )}
+        </>
+      ) : (
+        <p className="note">If this code has stopped working, ask the owner for the current one.</p>
       )}
       <div className="actions">
         <button onClick={onClose}>Done</button>
@@ -396,6 +494,118 @@ function AddDevice({ onClose }: { onClose: () => void }) {
   );
 }
 
+const KB = 1024;
+const MB = 1024 * KB;
+const AUTO_IMAGES: [number, string][] = [
+  [8 * MB, "All of them"],
+  [MB, "Up to 1 MB"],
+  [256 * KB, "Up to 256 KB"],
+  [0, "None"],
+];
+const STORAGE: [number, string][] = [
+  [500, "500 MB"],
+  [2048, "2 GB"],
+  [10240, "10 GB"],
+];
+
+/// A choice of preset values, with the current one added if it is not among them.
+function Choice({
+  label,
+  value,
+  options,
+  onChange,
+  disabled,
+}: {
+  label: string;
+  value: number;
+  options: [number, string][];
+  onChange: (value: number) => void;
+  disabled?: boolean;
+}) {
+  const known = options.some(([v]) => v === value);
+  return (
+    <select
+      aria-label={label}
+      value={value}
+      disabled={disabled}
+      onChange={(e) => onChange(Number(e.target.value))}
+    >
+      {!known && <option value={value}>Custom</option>}
+      {options.map(([v, text]) => (
+        <option key={v} value={v}>
+          {text}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+function DataSettings() {
+  const settings = useStore((s) => s.settings);
+  const rooms = useStore((s) => s.rooms);
+  const nameOf = (id: string) => {
+    for (const room of Object.values(rooms)) {
+      const member = room.members.find((m) => m.id === id);
+      if (member) return member.name;
+    }
+    return shortId(id);
+  };
+  return (
+    <>
+      <section>
+        <h3>Data</h3>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={settings.data_saver}
+            onChange={(e) => updateSettings({ data_saver: e.target.checked })}
+          />
+          <span>
+            Data saver
+            <small>
+              For mobile data or a slow connection. Only the chatroom you are looking at stays
+              connected, with a few connections rather than one to everybody; the others check in
+              every quarter of an hour. Pictures over 256 KB wait until you tap them.
+            </small>
+          </span>
+        </label>
+        <div className="row">
+          <span>Download pictures by themselves</span>
+          <Choice
+            label="Download pictures by themselves"
+            value={settings.data_saver ? Math.min(settings.auto_image_bytes, 256 * KB) : settings.auto_image_bytes}
+            options={AUTO_IMAGES}
+            disabled={settings.data_saver && settings.auto_image_bytes > 256 * KB}
+            onChange={(auto_image_bytes) => updateSettings({ auto_image_bytes })}
+          />
+        </div>
+        <div className="row">
+          <span>Space for pictures, oldest cleared first</span>
+          <Choice
+            label="Space for pictures"
+            value={settings.image_cache_mb}
+            options={STORAGE}
+            onChange={(image_cache_mb) => updateSettings({ image_cache_mb })}
+          />
+        </div>
+      </section>
+      {settings.ignored.length > 0 && (
+        <section>
+          <h3>Ignored people</h3>
+          {settings.ignored.map((id) => (
+            <div className="row" key={id}>
+              <span>{nameOf(id)}</span>
+              <button className="small" onClick={() => toggleIgnored(id)}>
+                Stop ignoring
+              </button>
+            </div>
+          ))}
+        </section>
+      )}
+    </>
+  );
+}
+
 function Settings({ onClose }: { onClose: () => void }) {
   const open = useDialog();
   const devices = useStore((s) => s.me.devices);
@@ -465,6 +675,7 @@ function Settings({ onClose }: { onClose: () => void }) {
             ))}
           </div>
         </section>
+        <DataSettings />
         {app && (
           <section>
             <h3>About</h3>
