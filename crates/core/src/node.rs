@@ -178,7 +178,7 @@ async fn bind_endpoint(net: &NetMode, secret: SecretKey) -> Result<Endpoint> {
 impl Node {
     pub async fn spawn(config: Config) -> Result<Node> {
         std::fs::create_dir_all(&config.data_dir)?;
-        let store = Store::open(&config.data_dir.join("opengc.db"))?;
+        let store = Store::open(&config.data_dir.join("tincan.db"))?;
         let secret = match store.kv_get("secret")? {
             Some(bytes) => {
                 let arr: [u8; 32] = bytes

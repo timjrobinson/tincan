@@ -1,4 +1,4 @@
-//! OpenGC core: private group chat between friends, peer to peer over iroh.
+//! Tincan core: private group chat between friends, peer to peer over iroh.
 //!
 //! A chatroom is a keypair. Its public key is the invite code and the root of trust: the
 //! owner, who holds the secret key, signs an admission for each member, and members only talk

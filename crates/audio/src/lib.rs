@@ -1,4 +1,4 @@
-//! Voice for OpenGC. Everything on the wire and in the mixer is mono, 48 kHz, in 20 ms Opus
+//! Voice for Tincan. Everything on the wire and in the mixer is mono, 48 kHz, in 20 ms Opus
 //! frames; the device layer converts to and from whatever the sound card wants.
 
 use std::{

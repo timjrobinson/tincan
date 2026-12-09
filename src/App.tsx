@@ -29,7 +29,7 @@ export function App() {
   if (failed) {
     body = (
       <div className="splash">
-        <h1>OpenGC could not start</h1>
+        <h1>Tincan could not start</h1>
         <p>{failed}</p>
       </div>
     );
@@ -68,7 +68,7 @@ function Welcome() {
         <div className="mark">
           <Icon name="lock" size={26} />
         </div>
-        <h1>Welcome to OpenGC</h1>
+        <h1>Welcome to Tincan</h1>
         <p>
           Private chatrooms for you and your friends. There is no server and no account:
           messages and voice go straight between the people in the room.
@@ -195,7 +195,7 @@ function Waiting({ room }: { room: Room }) {
   const text = {
     pending: [
       "Waiting for approval",
-      "Your request has been sent. You will be let in as soon as the owner of this chatroom approves it. If they are offline, OpenGC keeps trying.",
+      "Your request has been sent. You will be let in as soon as the owner of this chatroom approves it. If they are offline, Tincan keeps trying.",
     ],
     denied: ["Request declined", "The owner of this chatroom declined your request to join."],
     removed: ["You were removed", "The owner removed you from this chatroom."],

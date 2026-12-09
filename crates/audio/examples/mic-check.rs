@@ -1,7 +1,7 @@
 //! Opens the default microphone and speakers for three seconds and reports what came in.
 //! Nothing is played back or sent anywhere.
 //!
-//!     cargo run -p opengc-audio --features device --example mic-check
+//!     cargo run -p tincan-audio --features device --example mic-check
 
 use std::{
     sync::{
@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use opengc_audio::{Engine, Mixer};
+use tincan_audio::{Engine, Mixer};
 
 fn main() {
     let packets = Arc::new(AtomicUsize::new(0));

@@ -54,13 +54,13 @@ let state: State = {
   rooms: {},
   voice: null,
   speaking: {},
-  roomId: localStorage.getItem("opengc.room"),
-  channelByRoom: readJson("opengc.channels"),
+  roomId: localStorage.getItem("tincan.room"),
+  channelByRoom: readJson("tincan.channels"),
   threads: {},
   latest: {},
-  lastRead: readJson("opengc.lastRead"),
+  lastRead: readJson("tincan.lastRead"),
   toasts: [],
-  theme: localStorage.getItem("opengc.theme") === "light" ? "light" : "dark",
+  theme: localStorage.getItem("tincan.theme") === "light" ? "light" : "dark",
   app: null,
 };
 
@@ -71,7 +71,7 @@ function applyTheme(theme: Theme) {
 applyTheme(state.theme);
 
 export function setTheme(theme: Theme) {
-  localStorage.setItem("opengc.theme", theme);
+  localStorage.setItem("tincan.theme", theme);
   applyTheme(theme);
   set({ theme });
 }
@@ -139,7 +139,7 @@ function markRead(key: string) {
   const latest = state.latest[key] ?? 0;
   if ((state.lastRead[key] ?? 0) >= latest) return;
   const lastRead = { ...state.lastRead, [key]: latest };
-  localStorage.setItem("opengc.lastRead", JSON.stringify(lastRead));
+  localStorage.setItem("tincan.lastRead", JSON.stringify(lastRead));
   set({ lastRead });
 }
 
@@ -160,14 +160,14 @@ export function roomUnread(s: State, room: Room) {
 }
 
 export function selectRoom(roomId: string | null) {
-  if (roomId) localStorage.setItem("opengc.room", roomId);
+  if (roomId) localStorage.setItem("tincan.room", roomId);
   set({ roomId });
   ensureThread();
 }
 
 export function selectChannel(room: string, channel: number) {
   const channelByRoom = { ...state.channelByRoom, [room]: channel };
-  localStorage.setItem("opengc.channels", JSON.stringify(channelByRoom));
+  localStorage.setItem("tincan.channels", JSON.stringify(channelByRoom));
   set({ channelByRoom });
   ensureThread();
 }

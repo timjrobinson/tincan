@@ -127,15 +127,15 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           # Where installed copies look for the next version, and the key that proves an
           # update really came from here. Installed apps only accept updates signed with it.
-          OPENGC_UPDATE_URL: https://github.com/${{ github.repository }}/releases/latest/download/latest.json
+          TINCAN_UPDATE_URL: https://github.com/${{ github.repository }}/releases/latest/download/latest.json
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: v__VERSION__
-          releaseName: OpenGC v__VERSION__
+          releaseName: Tincan v__VERSION__
           releaseBody: |
             **Windows**: download the `-setup.exe` and run it.
-            **Mac**: download the `.dmg`, open it and drag OpenGC to Applications.
+            **Mac**: download the `.dmg`, open it and drag Tincan to Applications.
             **Steam Machine, Steam Deck and other Linux**: download the `.AppImage` and run it. On Debian or Ubuntu you can use the `.deb` instead, on Fedora the `.rpm`.
 
             See the README for first-run notes on each platform.

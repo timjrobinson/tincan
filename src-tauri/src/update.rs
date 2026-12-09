@@ -1,12 +1,12 @@
 //! Keeps the app up to date: looks for a newer release, downloads it in the background, and
 //! installs it when the user agrees to restart.
 //!
-//! Release builds are told where to look through `OPENGC_UPDATE_URL` at compile time (the
+//! Release builds are told where to look through `TINCAN_UPDATE_URL` at compile time (the
 //! release workflow sets it). Builds without it, such as local ones, never check.
 
 use std::time::Duration;
 
-use opengc_core::Node;
+use tincan_core::Node;
 use serde::Serialize;
 use serde_json::json;
 use tauri::{AppHandle, Emitter, Manager};
@@ -15,7 +15,7 @@ use tokio::sync::Mutex;
 
 use crate::EVENT;
 
-const FEED: Option<&str> = option_env!("OPENGC_UPDATE_URL");
+const FEED: Option<&str> = option_env!("TINCAN_UPDATE_URL");
 const FIRST_CHECK: Duration = Duration::from_secs(15);
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 

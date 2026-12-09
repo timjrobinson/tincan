@@ -2,8 +2,8 @@ import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
 // Port 1420 is where the Tauri shell looks for the dev server. When working in a plain
-// browser instead, run `opengc-dev` and point OPENGC_DEV_API at it to proxy the API.
-const api = process.env.OPENGC_DEV_API;
+// browser instead, run `tincan-dev` and point TINCAN_DEV_API at it to proxy the API.
+const api = process.env.TINCAN_DEV_API;
 
 export default defineConfig({
   plugins: [react()],

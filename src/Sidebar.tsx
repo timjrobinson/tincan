@@ -7,7 +7,7 @@ import { Avatar, Icon, shortId } from "./ui";
 export function Sidebar({ room }: { room: Room | undefined }) {
   return (
     <aside className="sidebar">
-      {room ? <RoomHeader room={room} /> : <header className="room-header static">OpenGC</header>}
+      {room ? <RoomHeader room={room} /> : <header className="room-header static">Tincan</header>}
       <div className="channels">{room?.status === "joined" && <Channels room={room} />}</div>
       <VoiceBar />
       <UpdateBar />

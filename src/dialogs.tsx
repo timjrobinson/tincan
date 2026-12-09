@@ -185,7 +185,7 @@ function Invite({ room, fresh, onClose }: { room: Room; fresh?: boolean; onClose
   return (
     <Modal title={fresh ? `${room.name} is ready` : `Invite people to ${room.name}`} onClose={onClose}>
       <p>
-        Send this code to the people you want here. When they paste it into OpenGC,{" "}
+        Send this code to the people you want here. When they paste it into Tincan,{" "}
         {room.is_owner ? "you get" : "the owner gets"} a request to approve. The code alone does not
         let anyone in.
       </p>
@@ -205,7 +205,7 @@ function Invite({ room, fresh, onClose }: { room: Room; fresh?: boolean; onClose
       </div>
       {room.is_owner && (
         <p className="note">
-          People can only ask to join while OpenGC is running on this computer, because the
+          People can only ask to join while Tincan is running on this computer, because the
           chatroom's address lives here.
         </p>
       )}
@@ -317,7 +317,7 @@ function Settings({ onClose }: { onClose: () => void }) {
             <h3>About</h3>
             <div className="row">
               <span>
-                OpenGC {app.version}
+                Tincan {app.version}
                 {app.update_ready
                   ? ` · version ${app.update_ready} is ready`
                   : upToDate

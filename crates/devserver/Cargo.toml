@@ -1,11 +1,11 @@
 [package]
-name = "opengc-dev"
+name = "tincan-dev"
 version = "0.1.0"
 edition = "2021"
-description = "Runs an OpenGC client with its UI in a browser tab. For development and testing."
+description = "Runs an Tincan client with its UI in a browser tab. For development and testing."
 
 [dependencies]
-opengc-core = { path = "../core" }
+tincan-core = { path = "../core" }
 axum = "0.8"
 tower-http = { version = "0.6", features = ["fs"] }
 tokio = { version = "1", features = ["full"] }

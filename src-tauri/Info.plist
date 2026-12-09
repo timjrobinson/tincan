@@ -3,8 +3,8 @@
 <plist version="1.0">
 <dict>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>OpenGC uses the microphone so the people in your voice channel can hear you.</string>
+	<string>Tincan uses the microphone so the people in your voice channel can hear you.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>OpenGC connects directly to your friends, including ones on the same network.</string>
+	<string>Tincan connects directly to your friends, including ones on the same network.</string>
 </dict>
 </plist>

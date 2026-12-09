@@ -11,7 +11,7 @@ pub const MAX_NAME_LEN: usize = 32;
 pub const MAX_TEXT_LEN: usize = 8000;
 pub const MAX_MEMBERS: usize = 32;
 
-const SIGN_DOMAIN: &[u8] = b"opengc-event-v1";
+const SIGN_DOMAIN: &[u8] = b"tincan-event-v1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -128,8 +128,8 @@ pub fn check_name(name: &str) -> Result<()> {
 // ---------------------------------------------------------------------------------------
 // Wire protocol
 
-pub const ALPN_PEER: &[u8] = b"opengc/peer/1";
-pub const ALPN_JOIN: &[u8] = b"opengc/join/1";
+pub const ALPN_PEER: &[u8] = b"tincan/peer/1";
+pub const ALPN_JOIN: &[u8] = b"tincan/join/1";
 pub const MAX_FRAME: usize = 1024 * 1024;
 
 /// Member to member, on one stream of a connection scoped to a single room.

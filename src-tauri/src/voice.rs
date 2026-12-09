@@ -6,8 +6,8 @@ use std::{
     time::Duration,
 };
 
-use opengc_audio::{Engine, Mixer};
-use opengc_core::{Node, PublicKey, UiEvent};
+use tincan_audio::{Engine, Mixer};
+use tincan_core::{Node, PublicKey, UiEvent};
 use serde_json::json;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::broadcast::error::RecvError;

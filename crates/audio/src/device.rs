@@ -47,7 +47,7 @@ impl Engine {
             let (stop, last_loud) = (stop.clone(), last_loud.clone());
             // Streams are not `Send` everywhere, so they live and die on this thread.
             std::thread::Builder::new()
-                .name("opengc-audio".into())
+                .name("tincan-audio".into())
                 .spawn(move || {
                     let on_error = Arc::new(on_error);
                     let input = capture(on_packet, started, last_loud, on_error.clone())
@@ -121,7 +121,7 @@ fn capture(
     let rate = config.sample_rate;
     let mut encoder = Encoder::new()?;
     std::thread::Builder::new()
-        .name("opengc-encode".into())
+        .name("tincan-encode".into())
         .spawn(move || {
             let mut resampler = Resampler::new(rate, RATE);
             let mut buf = Vec::with_capacity(FRAME * 4);

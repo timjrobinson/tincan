@@ -1,4 +1,4 @@
-# OpenGC
+# Tincan
 
 Private, peer to peer chatrooms for your group chat. No server, no account: text and voice go
 straight between the people in the room, over [iroh](https://iroh.computer).
@@ -7,18 +7,18 @@ straight between the people in the room, over [iroh](https://iroh.computer).
 
 Download the latest release from the Releases page.
 
-**Windows**: run `OpenGC_x.y.z_x64-setup.exe`. It installs for your user only, with no
+**Windows**: run `Tincan_x.y.z_x64-setup.exe`. It installs for your user only, with no
 administrator prompt. The installer is not code signed yet, so Windows shows "Windows protected
 your PC": choose *More info*, then *Run anyway*. If Windows Firewall asks, allow access so
 friends can connect to you directly.
 
-**Mac**: open `OpenGC_x.y.z_universal.dmg` and drag OpenGC to Applications. One download covers
+**Mac**: open `Tincan_x.y.z_universal.dmg` and drag Tincan to Applications. One download covers
 Apple Silicon and Intel. Until releases are signed with an Apple Developer ID, the first launch
 is blocked: open *System Settings → Privacy & Security* and click *Open Anyway*. macOS asks for
 microphone access the first time you join a voice channel.
 
 **Steam Machine and Steam Deck**: switch to Desktop Mode, download
-`OpenGC_x.y.z_amd64.AppImage`, then right-click it → *Properties* → *Permissions* → tick *Is
+`Tincan_x.y.z_amd64.AppImage`, then right-click it → *Properties* → *Permissions* → tick *Is
 executable*, and double-click to run. To launch it from Gaming Mode, right-click the file and
 choose *Add to Steam*.
 
@@ -40,7 +40,7 @@ Then:
 
 To try two people on one computer, give the second one its own identity:
 
-    OPENGC_DATA_DIR=/tmp/opengc-bob npm run tauri dev
+    TINCAN_DATA_DIR=/tmp/tincan-bob npm run tauri dev
 
 ## Releasing
 
@@ -101,8 +101,8 @@ direct connection cannot be made.
 | `crates/devserver` | The same core and interface in a browser tab, without audio, for development. |
 
     cargo test                                   # core and audio, no system packages needed
-    cargo run -p opengc-dev -- --data-dir /tmp/alice --port 4711   # after `npm run build`
-    cargo run -p opengc-audio --features device --example mic-check
+    cargo run -p tincan-dev -- --data-dir /tmp/alice --port 4711   # after `npm run build`
+    cargo run -p tincan-audio --features device --example mic-check
 
 ## Not there yet
 

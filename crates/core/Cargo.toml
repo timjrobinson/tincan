@@ -1,5 +1,5 @@
 [package]
-name = "opengc-core"
+name = "tincan-core"
 version = "0.1.0"
 edition = "2021"
 

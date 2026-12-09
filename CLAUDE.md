@@ -1,4 +1,4 @@
-# OpenGC
+# Tincan
 
 Private, peer to peer chatrooms for small groups of friends (about ten people), with a
 stripped-down Discord layout: chatrooms down the left, text and voice channels, a member list.
@@ -19,16 +19,16 @@ npm run tauri dev               # run the desktop app (starts vite on :1420)
 npm run tauri build             # build installers
 
 # Second identity on the same machine
-OPENGC_DATA_DIR=/tmp/opengc-bob npm run tauri dev
+TINCAN_DATA_DIR=/tmp/tincan-bob npm run tauri dev
 
 # Same core + UI in a browser tab, no audio (run `npm run build` first)
-cargo run -p opengc-dev -- --data-dir /tmp/alice --port 4711
+cargo run -p tincan-dev -- --data-dir /tmp/alice --port 4711
 
 # Open the default mic and speakers for 3 s and report packet counts
-cargo run -p opengc-audio --features device --example mic-check
+cargo run -p tincan-audio --features device --example mic-check
 
 # Debug logs from the end-to-end test
-OPENGC_TEST_LOG=1 cargo test -p opengc-core chat_between -- --nocapture
+TINCAN_TEST_LOG=1 cargo test -p tincan-core chat_between -- --nocapture
 ```
 
 Linux system packages needed by the desktop app and the `device` audio feature:
@@ -39,17 +39,17 @@ sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev
 ```
 
 `src-tauri` is a workspace member but not a default member, so plain `cargo build`/`cargo test`
-skip it and work without those packages. Use `-p opengc` to build it directly. Opus is built
+skip it and work without those packages. Use `-p tincan` to build it directly. Opus is built
 from bundled source by `audiopus_sys` (needs `cmake`).
 
 ## Layout
 
 | Path | Crate | What |
 | --- | --- | --- |
-| `crates/core` | `opengc-core` | Identity, rooms, signed event log, sync, join approval, voice transport, storage. No UI, no audio devices. |
-| `crates/audio` | `opengc-audio` | Opus encode/decode, jitter buffer, mixer, resampler. Microphone and speakers (cpal) behind the `device` feature. |
-| `src-tauri` | `opengc` | Desktop shell (Tauri 2). One command, one event, plus the glue between core voice and audio devices. |
-| `crates/devserver` | `opengc-dev` | Development shell: serves `dist/` and the same API over HTTP + server-sent events on localhost. No audio. |
+| `crates/core` | `tincan-core` | Identity, rooms, signed event log, sync, join approval, voice transport, storage. No UI, no audio devices. |
+| `crates/audio` | `tincan-audio` | Opus encode/decode, jitter buffer, mixer, resampler. Microphone and speakers (cpal) behind the `device` feature. |
+| `src-tauri` | `tincan` | Desktop shell (Tauri 2). One command, one event, plus the glue between core voice and audio devices. |
+| `crates/devserver` | `tincan-dev` | Development shell: serves `dist/` and the same API over HTTP + server-sent events on localhost. No audio. |
 | `src` | | The interface: React 19 + TypeScript + Vite. Hand-written CSS, no component library. |
 
 Core files:
@@ -57,7 +57,7 @@ Core files:
 - `types.rs`: events, wire messages, limits, and the JSON view structs handed to the UI.
 - `state.rs`: `RoomState` and its reducer (`check` decides if an event is acceptable, `reduce`
   folds it in and returns effects).
-- `store.rs`: SQLite (`opengc.db` in the data dir).
+- `store.rs`: SQLite (`tincan.db` in the data dir).
 - `node.rs`: `Node`, the running client. Endpoints, connections, sync, joining, voice.
 - `api.rs`: `dispatch(node, cmd, json_args)`, the single command surface every shell exposes.
 - `tests/e2e.rs`: several clients in one process over loopback.
@@ -107,14 +107,14 @@ Events that are validly signed and authorised are always stored, even if they ma
 
 Two ALPNs, both length-prefixed postcard frames on one bidirectional stream.
 
-`opengc/join/1`, joiner to the room's endpoint:
+`tincan/join/1`, joiner to the room's endpoint:
 1. Joiner sends `JoinRequest { name }`.
 2. Owner replies `Info { room_name }` and records the request (persisted, shown in the UI).
 3. On approval the owner appends an `Admit` event and replies `Approved { admit, owner,
    room_name }`; on refusal `Denied`. If the joiner has disconnected they get the answer on
    their next retry (they retry every few seconds while pending).
 
-`opengc/peer/1`, member to member, one connection per (room, peer):
+`tincan/peer/1`, member to member, one connection per (room, peer):
 1. Each side sends `Hello { room, admit }` and checks the other's admission (signed by the
    room, for the connecting endpoint ID, and not known to have been revoked since).
 2. Each sends `Have { heads }`; the other answers with `Events` batches for what is missing,
@@ -139,7 +139,7 @@ leave, and emits who is speaking every 100 ms on change. There is no echo cancel
 ### UI contract
 
 The UI calls `invoke(cmd, args)` and listens for events. In Tauri that is the `api` command and
-the `opengc-event` event; in the dev server it is `POST /api/invoke/{cmd}` and `GET /api/events`
+the `tincan-event` event; in the dev server it is `POST /api/invoke/{cmd}` and `GET /api/events`
 (SSE). Add a command by adding it to `api.rs` and it is available in both.
 
 Commands: `get_state`, `set_name`, `create_room`, `join_room`, `leave_room`, `approve_join`,
@@ -201,7 +201,7 @@ Unread markers are UI-side: last-read timestamps per channel live in `localStora
   workflow signs with a Developer ID and notarizes.
 - Windows builds are not code signed (SmartScreen warning).
 - **Auto-update** (`src-tauri/src/update.rs`, `tauri-plugin-updater`): release builds get the
-  feed URL at compile time from `OPENGC_UPDATE_URL` (the workflow sets it to the repo's
+  feed URL at compile time from `TINCAN_UPDATE_URL` (the workflow sets it to the repo's
   `releases/latest/download/latest.json`); builds without it never check. The app checks 15 s
   after start and every 6 hours, downloads and verifies in the background, emits
   `update_ready`, and installs only when the user clicks *Restart to update* (on Windows
@@ -215,7 +215,7 @@ Unread markers are UI-side: last-read timestamps per channel live in `localStora
   `--config src-tauri/tauri.release.conf.json` (the workflow passes it), so plain local
   `tauri build` works without the key.
 - To test updating locally: build two versions with `--config` overrides for `version` and
-  `plugins.updater.dangerousInsecureTransportProtocol`, set `OPENGC_UPDATE_URL` to a local
+  `plugins.updater.dangerousInsecureTransportProtocol`, set `TINCAN_UPDATE_URL` to a local
   `http.server` serving a hand-written `latest.json`, and run the older AppImage. This was done
   once on Linux and the AppImage replaced itself and restarted correctly. Windows and macOS
   updating are untested.
@@ -234,7 +234,7 @@ Unread markers are UI-side: last-read timestamps per channel live in `localStora
   protocol or the reducer.
 - `crates/audio` unit tests cover the codec round trip with packet loss, DTX, mixing range and
   the resampler.
-- UI changes can be checked in a browser against two `opengc-dev` instances on different ports
+- UI changes can be checked in a browser against two `tincan-dev` instances on different ports
   and data dirs (they talk over the real iroh network).
 - Not covered by anything automated: actual audio between two machines.
 

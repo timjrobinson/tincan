@@ -2,10 +2,10 @@
 
 use std::{future::Future, path::Path, time::Duration};
 
-use opengc_core::{ChannelKind, Config, MemoryLookup, NetMode, Node, RoomView};
+use tincan_core::{ChannelKind, Config, MemoryLookup, NetMode, Node, RoomView};
 
 async fn node(dir: &Path, lookup: &MemoryLookup, name: &str) -> Node {
-    if std::env::var("OPENGC_TEST_LOG").is_ok() {
+    if std::env::var("TINCAN_TEST_LOG").is_ok() {
         let _ = tracing_subscriber::fmt()
             .with_max_level(tracing::Level::DEBUG)
             .try_init();

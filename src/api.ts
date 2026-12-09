@@ -1,5 +1,5 @@
 // Talks to the Rust core. Inside the desktop app that is a Tauri command and event; in a
-// browser tab served by `opengc-dev` it is HTTP and server-sent events. Same commands, same
+// browser tab served by `tincan-dev` it is HTTP and server-sent events. Same commands, same
 // events either way.
 
 export type ChannelKind = "text" | "voice";
@@ -71,7 +71,7 @@ export async function invoke<T = null>(cmd: string, args: object = {}): Promise<
 export async function subscribe(onEvent: (event: CoreEvent) => void): Promise<() => void> {
   if (inTauri) {
     const { listen } = await import("@tauri-apps/api/event");
-    return listen<CoreEvent>("opengc-event", (e) => onEvent(e.payload));
+    return listen<CoreEvent>("tincan-event", (e) => onEvent(e.payload));
   }
   const source = new EventSource("/api/events");
   source.onmessage = (e) => onEvent(JSON.parse(e.data));

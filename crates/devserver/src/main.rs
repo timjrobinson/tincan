@@ -2,7 +2,7 @@
 //! There is no audio here, and the API is open to anything on this machine that can reach the
 //! port, so this is for building and testing, not for everyday use.
 //!
-//!     cargo run -p opengc-dev -- --data-dir /tmp/alice --port 4711
+//!     cargo run -p tincan-dev -- --data-dir /tmp/alice --port 4711
 
 use std::{convert::Infallible, net::SocketAddr, path::PathBuf};
 
@@ -19,7 +19,7 @@ use axum::{
     Json, Router,
 };
 use futures_util::{Stream, StreamExt};
-use opengc_core::{Config, NetMode, Node};
+use tincan_core::{Config, NetMode, Node};
 use serde_json::{json, Value};
 use tokio_stream::wrappers::BroadcastStream;
 use tower_http::services::{ServeDir, ServeFile};
@@ -27,7 +27,7 @@ use tower_http::services::{ServeDir, ServeFile};
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt::init();
-    let mut data_dir = PathBuf::from("opengc-dev-data");
+    let mut data_dir = PathBuf::from("tincan-dev-data");
     let mut port = 4711u16;
     let mut dist = PathBuf::from("dist");
     let mut args = std::env::args().skip(1);
@@ -54,7 +54,7 @@ async fn main() -> Result<()> {
         .with_state(node.clone());
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    println!("OpenGC dev client {} at http://localhost:{port}", node.id().fmt_short());
+    println!("Tincan dev client {} at http://localhost:{port}", node.id().fmt_short());
     axum::serve(listener, app)
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
@@ -85,7 +85,7 @@ async fn invoke(
     Path(cmd): Path<String>,
     Json(args): Json<Value>,
 ) -> Response {
-    match opengc_core::dispatch(&node, &cmd, args).await {
+    match tincan_core::dispatch(&node, &cmd, args).await {
         Ok(value) => Json(value).into_response(),
         Err(err) => (
             StatusCode::BAD_REQUEST,

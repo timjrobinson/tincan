@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use opengc_core::{Config, NetMode, Node};
+use tincan_core::{Config, NetMode, Node};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 use tokio::sync::broadcast::error::RecvError;
@@ -11,11 +11,11 @@ use tokio::sync::broadcast::error::RecvError;
 mod update;
 mod voice;
 
-const EVENT: &str = "opengc-event";
+const EVENT: &str = "tincan-event";
 
 #[tauri::command]
 async fn api(node: State<'_, Node>, cmd: String, args: Value) -> Result<Value, String> {
-    opengc_core::dispatch(&node, &cmd, args)
+    tincan_core::dispatch(&node, &cmd, args)
         .await
         .map_err(|err| format!("{err:#}"))
 }
@@ -54,8 +54,8 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(update::Pending::default())
         .setup(|app| {
-            // Set OPENGC_DATA_DIR to run a second, separate identity on the same computer.
-            let data_dir = match std::env::var_os("OPENGC_DATA_DIR") {
+            // Set TINCAN_DATA_DIR to run a second, separate identity on the same computer.
+            let data_dir = match std::env::var_os("TINCAN_DATA_DIR") {
                 Some(dir) => PathBuf::from(dir),
                 None => app.path().app_data_dir()?,
             };
@@ -76,7 +76,7 @@ pub fn run() {
             update::install_update
         ])
         .build(tauri::generate_context!())
-        .expect("failed to start OpenGC");
+        .expect("failed to start Tincan");
     app.run(|app, event| {
         if let RunEvent::Exit = event {
             if let Some(node) = app.try_state::<Node>() {

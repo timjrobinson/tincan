@@ -1,8 +1,8 @@
 [package]
-name = "opengc-audio"
+name = "tincan-audio"
 version = "0.1.0"
 edition = "2021"
-description = "Voice for OpenGC: Opus, a small jitter buffer and mixer, and the sound devices"
+description = "Voice for Tincan: Opus, a small jitter buffer and mixer, and the sound devices"
 
 [features]
 # Microphone and speaker access. Needs the ALSA headers on Linux.
