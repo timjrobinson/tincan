@@ -250,6 +250,10 @@ Unread markers are UI-side: last-read timestamps per channel live in `localStora
   hand). If no published release `vX.Y.Z` exists for the current version it builds all
   platforms into a draft release with `tauri-apps/tauri-action`, then a final job publishes it
   only after every platform succeeded. Release with `npm version patch && git push --follow-tags`.
+  The tag has to be pushed with the commit: without it the build finishes and then fails at
+  "create a release" with *Resource not accessible by integration* (this happened with 0.2.0).
+- Node 24 everywhere: `.nvmrc`, `node-version` in the workflows, and action versions that
+  themselves run on Node 24.
 - Targets: Windows NSIS installer (per-user, no admin), macOS universal `.dmg`, Linux
   AppImage + `.deb` + `.rpm` built on Ubuntu 22.04 for older-glibc compatibility. The AppImage
   is the Steam Machine / Steam Deck download.

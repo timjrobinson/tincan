@@ -21,7 +21,7 @@ jobs:
       version: ${{ steps.read.outputs.version }}
       release: ${{ steps.read.outputs.release }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - id: read
         env:
           GH_TOKEN: ${{ github.token }}
@@ -64,7 +64,7 @@ jobs:
       # The bundled Opus sources ask for a CMake older than current ones accept by default.
       CMAKE_POLICY_VERSION_MINIMUM: "3.5"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
@@ -74,9 +74,9 @@ jobs:
             libayatana-appindicator3-dev librsvg2-dev libxdo-dev libasound2-dev \
             patchelf rpm cmake
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
 
       - uses: dtolnay/rust-toolchain@stable
