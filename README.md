@@ -1,7 +1,9 @@
 # Tincan
 
-Private, peer to peer chatrooms for your group chat. No server, no account: text and voice go
-straight between the people in the room, over [iroh](https://iroh.computer).
+Private, peer to peer chatrooms for your group chat. No server, no account: text, voice and
+pictures go straight between the people in the room, over [iroh](https://iroh.computer).
+
+Website: <https://timjrobinson.github.io/tincan/>
 
 ## Installing
 
@@ -86,6 +88,15 @@ app-specific password) and `APPLE_TEAM_ID`.
   everyone in the same voice channel, and mixed on arrival. Fine for the ten or so people this
   is built for.
 
+- **Pictures** are named in the room's log by their hash, and each member's app fetches the
+  file from any other member who has it.
+- **Several devices**: in *Settings → Add a device* any device shows a one-time code; a fresh
+  install that enters it becomes the same person. Owners' apps let a known person's new
+  device into their chatrooms without asking, and your devices keep your name and list of
+  chatrooms the same between them.
+- **Key pictures**: rest the pointer on a name to see a picture drawn from the key that signs
+  that person's messages. A different person with the same name has a different picture.
+
 Connections are end to end encrypted by iroh (QUIC). With the default settings iroh uses n0's
 public servers to help peers find each other and to relay traffic, still encrypted, when a
 direct connection cannot be made.
@@ -99,6 +110,7 @@ direct connection cannot be made.
 | `src-tauri` | The desktop app. |
 | `src` | The interface (React). |
 | `crates/devserver` | The same core and interface in a browser tab, without audio, for development. |
+| `site` | The website, published to GitHub Pages when it changes on `main`. |
 
     cargo test                                   # core and audio, no system packages needed
     cargo run -p tincan-dev -- --data-dir /tmp/alice --port 4711   # after `npm run build`
@@ -106,10 +118,14 @@ direct connection cannot be made.
 
 ## Not there yet
 
-- Sending files and images.
+- Phone apps: the pieces they need are in (linked devices, a layout for small screens), but
+  no Android or iPhone build exists yet.
+- Removing one device from your profile (for example a lost phone).
+- Sending files other than images.
 - Notifications, message editing and deletion.
 - Choosing audio devices, push to talk, echo cancellation (use headphones).
-- Moving a chatroom's ownership, or your identity, to another computer.
+- Moving a chatroom's ownership to another device: you can only approve people and manage
+  the chatroom on the device that created it.
 - A removed member keeps what they already received.
 
 ## Status and security
