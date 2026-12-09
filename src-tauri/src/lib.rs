@@ -13,6 +13,8 @@ mod update;
 #[cfg(mobile)]
 #[path = "update_mobile.rs"]
 mod update;
+#[cfg(desktop)]
+mod tray;
 mod voice;
 
 const EVENT: &str = "tincan-event";
@@ -53,9 +55,24 @@ pub fn run() {
     {
         std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
     }
-    let builder = tauri::Builder::default().plugin(tauri_plugin_opener::init());
+    let builder = tauri::Builder::default();
+    // Starting Tincan while it is already running, perhaps hidden in the tray, brings its
+    // window back rather than starting a second copy on the same data. Not with
+    // TINCAN_DATA_DIR, which is how a second identity is run on purpose.
     #[cfg(desktop)]
-    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    let builder = if std::env::var_os("TINCAN_DATA_DIR").is_none() {
+        builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            tray::show(app)
+        }))
+    } else {
+        builder
+    };
+    let builder = builder.plugin(tauri_plugin_opener::init());
+    #[cfg(desktop)]
+    let builder = builder
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(tray::Tray::default())
+        .on_window_event(tray::on_window_event);
     let app = builder
         .manage(update::Pending::default())
         .setup(|app| {
@@ -72,6 +89,8 @@ pub fn run() {
             voice::spawn(node.clone(), app.handle().clone());
             update::spawn(app.handle().clone());
             app.manage(node);
+            #[cfg(desktop)]
+            tray::setup(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -83,6 +102,11 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("failed to start Tincan");
     app.run(|app, event| {
+        // Clicking the Dock icon while the window is hidden.
+        #[cfg(target_os = "macos")]
+        if let RunEvent::Reopen { .. } = event {
+            tray::show(app);
+        }
         if let RunEvent::Exit = event {
             if let Some(node) = app.try_state::<Node>() {
                 tauri::async_runtime::block_on(node.shutdown());

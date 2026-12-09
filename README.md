@@ -27,6 +27,10 @@ choose *Add to Steam*.
 **Other Linux**: the same AppImage works anywhere; there is also a `.deb` for Debian and
 Ubuntu and an `.rpm` for Fedora.
 
+Closing the window does not quit Tincan: it stays in the tray so messages and voice keep
+going. Use the tray icon to open it again or to quit. If your desktop shows no tray icons,
+start Tincan again and the window comes back.
+
 ## Building from source
 
 Linux needs a few system packages first:

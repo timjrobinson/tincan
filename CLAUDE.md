@@ -230,6 +230,14 @@ Unread markers are UI-side: last-read timestamps per channel live in `localStora
 - Tauri debug builds load the UI from `http://localhost:1420`, so vite must be running
   (`npm run tauri dev` does this). The CSP in `tauri.conf.json` allows inline styles because
   React sets `style` attributes.
+- Closing the desktop window hides it (`src-tauri/src/tray.rs`); the app keeps running with
+  a tray icon whose menu opens the window or quits. If no tray icon could be made, closing
+  quits as before. `tauri-plugin-single-instance` makes a second launch show the running
+  copy's window, which is also the way back on desktops that show no tray (stock GNOME); it
+  is left out when `TINCAN_DATA_DIR` is set, so a second identity can still run alongside.
+- `.github/workflows/check.yml` tests the core and compiles the desktop app on Linux, Windows
+  and macOS on every push. The desktop crate cannot be compiled without the GTK packages, so
+  on a machine without them this is where a change to `src-tauri` first gets checked.
 - Don't use `pkill -f` with a pattern that also appears in the command line running it.
 - The key picture (`KeyArt` in `ui.tsx`) is drawn from the person's ID alone: 64 bits pick
   the mirrored 8×8 pattern, four more bytes the colours. Changing how it is drawn changes
