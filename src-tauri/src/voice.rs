@@ -6,13 +6,38 @@ use std::{
     time::Duration,
 };
 
-use tincan_audio::{Engine, Mixer};
-use tincan_core::{Node, PublicKey, UiEvent};
+use tincan_audio::{Choice, DeviceList, Engine, Mixer};
+use tincan_core::{Node, PublicKey, Settings, UiEvent};
 use serde_json::json;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::EVENT;
+
+/// The sound devices the person picked in Settings.
+fn choice(settings: &Settings) -> Choice {
+    let pick = |id: &String| (!id.is_empty()).then(|| id.clone());
+    Choice {
+        input: pick(&settings.audio_in),
+        output: pick(&settings.audio_out),
+    }
+}
+
+/// The microphones and outputs to choose from, for Settings.
+#[tauri::command]
+pub async fn audio_devices() -> Result<serde_json::Value, String> {
+    // Asking the system can take a moment.
+    let list: DeviceList = tokio::task::spawn_blocking(tincan_audio::devices)
+        .await
+        .map_err(|err| err.to_string())?;
+    let view = |devices: &[tincan_audio::DeviceInfo]| -> Vec<serde_json::Value> {
+        devices
+            .iter()
+            .map(|d| json!({ "id": d.id, "name": d.name }))
+            .collect()
+    };
+    Ok(json!({ "inputs": view(&list.inputs), "outputs": view(&list.outputs) }))
+}
 
 pub fn spawn(node: Node, app: AppHandle) {
     let mixer: Arc<Mutex<Mixer<PublicKey>>> = Arc::default();
@@ -34,6 +59,7 @@ pub fn spawn(node: Node, app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let mut events = node.subscribe();
         let mut engine: Option<Engine> = None;
+        let mut devices = choice(&node.settings());
         let mut muted = false;
         let mut speaking: Vec<String> = Vec::new();
         let mut tick = tokio::time::interval(Duration::from_millis(100));
@@ -43,6 +69,18 @@ pub fn spawn(node: Node, app: AppHandle) {
                 event = events.recv() => {
                     let voice = match event {
                         Ok(UiEvent::MyVoice { voice }) => voice,
+                        Ok(UiEvent::Settings { settings }) => {
+                            let chosen = choice(&settings);
+                            if chosen == devices {
+                                continue;
+                            }
+                            devices = chosen;
+                            // Another device was picked mid-call: start over on it.
+                            if let Some(running) = engine.take() {
+                                let _ = tokio::task::spawn_blocking(move || drop(running)).await;
+                            }
+                            node.state().voice
+                        }
                         Ok(_) => continue,
                         // May have missed a change: ask.
                         Err(RecvError::Lagged(_)) => node.state().voice,
@@ -54,6 +92,7 @@ pub fn spawn(node: Node, app: AppHandle) {
                             let (sender, errors) = (node.clone(), app.clone());
                             engine = Some(Engine::start(
                                 mixer.clone(),
+                                devices.clone(),
                                 move |packet| sender.voice_send(packet),
                                 move |message| {
                                     let _ = errors.emit(EVENT, json!({ "type": "audio_error", "message": message }));

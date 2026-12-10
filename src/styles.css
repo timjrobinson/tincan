@@ -849,7 +849,42 @@ a:hover {
 }
 
 .volume {
+  display: grid;
+  gap: 6px;
   padding: 6px 14px 10px;
+}
+
+.volume > span {
+  display: flex;
+  justify-content: space-between;
+}
+
+.volume output {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.volume button {
+  justify-self: start;
+}
+
+.voice-people li {
+  position: relative;
+}
+
+.voice-volume {
+  display: inline-flex;
+}
+
+.voice-volume > button.on {
+  color: var(--accent);
+}
+
+/* As wide as the channel list, whichever name it was opened from. */
+.voice-volume .menu {
+  top: calc(100% + 2px);
+  right: 0;
+  left: -24px;
 }
 
 .requests {
@@ -1016,26 +1051,6 @@ a:hover {
   justify-content: flex-end;
   gap: 8px;
   margin-top: 4px;
-}
-
-.tabs {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 4px;
-  padding: 4px;
-  border-radius: 10px;
-  background: var(--bg-side);
-}
-
-.tabs button {
-  border: none;
-  background: none;
-  color: var(--muted);
-}
-
-.tabs button[aria-selected="true"] {
-  background: var(--bg-hover);
-  color: var(--text);
 }
 
 .code {
@@ -1527,15 +1542,6 @@ input[type="range"] {
   width: 100%;
 }
 
-select {
-  padding: 7px 10px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--bg-input);
-  color: inherit;
-  font: inherit;
-}
-
 label.check {
   display: flex;
   align-items: flex-start;
@@ -1627,4 +1633,121 @@ label.check small {
 .modal {
   max-height: calc(100vh - 48px);
   overflow-y: auto;
+}
+
+/* Hints (Tips in ui.tsx). Placed by script once its size is known. */
+.tip {
+  position: fixed;
+  z-index: 40;
+  top: 0;
+  left: 0;
+  max-width: 260px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg-raise);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.35);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.35;
+  pointer-events: none;
+  visibility: hidden;
+}
+
+.picker {
+  position: relative;
+  flex: none;
+  max-width: 60%;
+}
+
+.picker-button {
+  gap: 8px;
+  max-width: 100%;
+  padding: 7px 10px;
+  background: var(--bg-input);
+  font-weight: 500;
+}
+
+.picker .picker-button span {
+  overflow: hidden;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.picker-list {
+  position: absolute;
+  z-index: 6;
+  top: calc(100% + 4px);
+  right: 0;
+  display: grid;
+  width: max-content;
+  min-width: 100%;
+  max-width: min(400px, 80vw);
+  max-height: 260px;
+  padding: 6px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg-raise);
+  box-shadow: var(--shadow);
+}
+
+.picker-list button {
+  justify-content: flex-start;
+  border: none;
+  background: none;
+  font-weight: 500;
+  text-align: left;
+}
+
+.picker-list button:hover {
+  background: var(--bg-hover);
+}
+
+.picker-list button[aria-selected="true"] {
+  color: var(--accent);
+}
+
+/* The first page of "Add a chatroom": one question, two answers. */
+.choices {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+}
+
+button.choice {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  padding: 22px 14px;
+  text-align: center;
+}
+
+button.choice .icon {
+  margin-bottom: 4px;
+  color: var(--accent);
+}
+
+button.choice strong {
+  font-size: 16px;
+}
+
+button.choice span {
+  white-space: normal;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+button.choice:hover,
+button.choice:focus-visible {
+  border-color: var(--accent);
+}
+
+@media (max-width: 480px) {
+  .choices {
+    grid-template-columns: 1fr;
+  }
 }

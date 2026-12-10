@@ -75,6 +75,8 @@ let state: State = {
     ignored: [],
     muted_rooms: [],
     volumes: {},
+    audio_out: "",
+    audio_in: "",
   },
 };
 

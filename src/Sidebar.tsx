@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { copyText, installUpdate, inTauri, type Room } from "./api";
 import { useDialog } from "./App";
 import { currentChannel, isUnread, run, selectChannel, toast, toggleRoomMuted, useStore } from "./store";
+import { Volume } from "./Members";
 import { Avatar, Icon, shortId, useDismiss, Who } from "./ui";
 
 export function Sidebar({ room }: { room: Room | undefined }) {
@@ -84,6 +85,8 @@ function Channels({ room }: { room: Room }) {
   const current = useStore(currentChannel);
   const voice = useStore((s) => s.voice);
   const speaking = useStore((s) => s.speaking);
+  const me = useStore((s) => s.me.id);
+  const ignored = useStore((s) => s.settings.ignored);
   const unread = useStore((s) =>
     room.channels
       .filter((c) => c.kind === "text" && isUnread(s, room.id, c.id))
@@ -100,7 +103,7 @@ function Channels({ room }: { room: Room }) {
           className="ghost icon-btn small"
           onClick={() => openDialog({ kind: "channel", room: room.id, channelKind: kind })}
           aria-label={`Add ${kind} channel`}
-          title={`Add ${kind} channel`}
+          data-tip={`Add ${kind} channel`}
         >
           <Icon name="plus" size={14} />
         </button>
@@ -135,7 +138,7 @@ function Channels({ room }: { room: Room }) {
               <button
                 className={`channel${here ? " active" : ""}`}
                 onClick={() => !here && run("voice_join", { room: room.id, channel: c.id })}
-                title={here ? "You are in this channel" : "Join voice channel"}
+                data-tip={here ? "You are in this channel" : "Join voice channel"}
               >
                 <Icon name="speaker" size={17} />
                 <span>{c.name}</span>
@@ -156,6 +159,9 @@ function Channels({ room }: { room: Room }) {
                           <span>{name}</span>
                         </Who>
                         {p.muted && <Icon name="mic-off" size={14} />}
+                        {inTauri && p.member !== me && !ignored.includes(p.member) && (
+                          <VoiceVolume person={p.member} name={name} />
+                        )}
                       </li>
                     );
                   })}
@@ -165,6 +171,32 @@ function Channels({ room }: { room: Room }) {
           );
         })}
     </>
+  );
+}
+
+/// The volume of one person in a voice channel, next to their name where it is looked for.
+function VoiceVolume({ person, name }: { person: string; name: string }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  const changed = useStore((s) => (s.settings.volumes[person] ?? 100) !== 100);
+  useDismiss(open, ref, () => setOpen(false));
+  return (
+    <div className="voice-volume" ref={ref}>
+      <button
+        className={`ghost icon-btn small${changed ? " on" : ""}`}
+        onClick={() => setOpen(!open)}
+        aria-expanded={open}
+        aria-label={`Volume of ${name}`}
+        data-tip="Volume"
+      >
+        <Icon name="sliders" size={14} />
+      </button>
+      {open && (
+        <div className="menu">
+          <Volume person={person} />
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -187,7 +219,7 @@ function VoiceBar() {
         onClick={() => run("voice_set_muted", { muted: !voice.muted })}
         aria-label={voice.muted ? "Unmute" : "Mute"}
         aria-pressed={voice.muted}
-        title={voice.muted ? "Unmute" : "Mute"}
+        data-tip={voice.muted ? "Unmute" : "Mute"}
       >
         <Icon name={voice.muted ? "mic-off" : "mic"} />
       </button>
@@ -195,7 +227,7 @@ function VoiceBar() {
         className="ghost icon-btn danger"
         onClick={() => run("voice_leave")}
         aria-label="Leave voice"
-        title="Leave voice"
+        data-tip="Leave voice"
       >
         <Icon name="hangup" />
       </button>
@@ -234,7 +266,7 @@ function UserPanel() {
           await copyText(me.id);
           toast("Your ID was copied", "info");
         }}
-        title="Copy your ID"
+        data-tip="Copy your ID"
       >
         <strong>{name}</strong>
         <span>{shortId(me.id)}</span>
@@ -243,7 +275,7 @@ function UserPanel() {
         className="ghost icon-btn"
         onClick={() => openDialog({ kind: "settings" })}
         aria-label="Settings"
-        title="Settings"
+        data-tip="Settings"
       >
         <Icon name="gear" size={17} />
       </button>

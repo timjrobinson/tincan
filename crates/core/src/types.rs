@@ -518,6 +518,10 @@ pub struct Settings {
     pub muted_rooms: Vec<String>,
     /// How loud each person (hex ID) is in voice, in percent. Absent: 100. 0: silent.
     pub volumes: HashMap<String, u32>,
+    /// Where voice is played and which microphone is used, as the shell names its sound
+    /// devices. Empty: the system's default. The core only keeps these.
+    pub audio_out: String,
+    pub audio_in: String,
 }
 
 impl Default for Settings {
@@ -529,6 +533,8 @@ impl Default for Settings {
             ignored: Vec::new(),
             muted_rooms: Vec::new(),
             volumes: HashMap::new(),
+            audio_out: String::new(),
+            audio_in: String::new(),
         }
     }
 }
@@ -546,6 +552,11 @@ impl Settings {
         self.volumes.retain(|k, v| id(k) && *v != 100);
         for v in self.volumes.values_mut() {
             *v = (*v).min(200);
+        }
+        for device in [&mut self.audio_out, &mut self.audio_in] {
+            if device.len() > 512 {
+                device.clear();
+            }
         }
     }
 }

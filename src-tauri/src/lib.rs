@@ -15,6 +15,8 @@ mod update;
 mod update;
 #[cfg(desktop)]
 mod tray;
+#[cfg(desktop)]
+mod tv;
 mod voice;
 
 const EVENT: &str = "tincan-event";
@@ -91,12 +93,18 @@ pub fn run() {
             voice::spawn(node.clone(), app.handle().clone());
             update::spawn(app.handle().clone());
             app.manage(node);
+            // In Steam's game mode a window hidden to the tray could not be got back.
             #[cfg(desktop)]
-            tray::setup(app.handle());
+            if tv::active() {
+                tv::setup(app.handle());
+            } else {
+                tray::setup(app.handle());
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             api,
+            voice::audio_devices,
             update::app_info,
             update::check_update,
             update::install_update

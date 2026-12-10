@@ -373,7 +373,7 @@ function Composer({
                 className="icon-btn small"
                 onClick={() => discard(image)}
                 aria-label="Remove image"
-                title="Remove image"
+                data-tip="Remove image"
                 disabled={busy}
               >
                 <Icon name="x" size={13} />
@@ -399,7 +399,7 @@ function Composer({
           className="ghost icon-btn attach"
           onClick={() => picker.current?.click()}
           aria-label="Add an image"
-          title="Add an image"
+          data-tip="Add an image"
         >
           <Icon name="image" />
         </button>
@@ -428,7 +428,7 @@ function Composer({
           className="ghost icon-btn"
           disabled={busy || (!text.trim() && !images.length)}
           aria-label="Send"
-          title="Send"
+          data-tip="Send"
         >
           <Icon name="send" />
         </button>

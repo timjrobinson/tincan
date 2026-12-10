@@ -1,6 +1,15 @@
 import qrcode from "qrcode-generator";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { checkUpdate, copyText, installUpdate, invoke, type Room } from "./api";
+import {
+  audioDevices,
+  checkUpdate,
+  copyText,
+  installUpdate,
+  inTauri,
+  invoke,
+  type AudioDevice,
+  type Room,
+} from "./api";
 import { useDialog, type Dialog } from "./App";
 import {
   run,
@@ -12,7 +21,7 @@ import {
   useStore,
   type Theme,
 } from "./store";
-import { Icon, Modal, shortId } from "./ui";
+import { Icon, Modal, Picker, shortId } from "./ui";
 
 export function Dialogs({ dialog }: { dialog: Dialog | null }) {
   const open = useDialog();
@@ -143,56 +152,81 @@ function Confirm({
   );
 }
 
+/// An invite code: a chatroom's ID, or that plus the part its owner can replace.
+const INVITE_CODE = /^([0-9a-f]{64}|[0-9a-f]{80})$/i;
+
+/// First the question, create or join, and only then the one thing that answer needs. With
+/// both on one screen people pasted invite codes in as the name of a new chatroom.
 function AddRoom({ onClose }: { onClose: () => void }) {
   const open = useDialog();
-  const [tab, setTab] = useState<"create" | "join">("create");
+  const [step, setStep] = useState<"choose" | "create" | "join">("choose");
   const [name, setName] = useState("");
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
 
+  const join = async (invite: string) => {
+    const room = await run<Room>("join_room", { code: invite });
+    if (room) {
+      selectRoom(room.id);
+      onClose();
+    }
+    return room;
+  };
+
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true);
-    if (tab === "create") {
+    const pasted = name.replace(/\s+/g, "");
+    if (step === "join") {
+      await join(code.replace(/\s+/g, ""));
+    } else if (INVITE_CODE.test(pasted)) {
+      // Nobody names a chatroom like this: it is a code someone sent them.
+      if (await join(pasted)) toast("That was an invite code, so you have asked to join it", "info");
+    } else {
       const room = await run<Room>("create_room", { name });
       if (room) {
         selectRoom(room.id);
         open({ kind: "invite", room: room.id, fresh: true });
       }
-    } else {
-      const room = await run<Room>("join_room", { code });
-      if (room) {
-        selectRoom(room.id);
-        onClose();
-      }
     }
     setBusy(false);
   };
 
+  if (step === "choose") {
+    return (
+      <Modal title="Add a chatroom" onClose={onClose}>
+        <div className="choices">
+          <button className="choice" onClick={() => setStep("join")} autoFocus>
+            <Icon name="people" size={24} />
+            <strong>Join a chatroom</strong>
+            <span>A friend sent me an invite code</span>
+          </button>
+          <button className="choice" onClick={() => setStep("create")}>
+            <Icon name="plus" size={24} />
+            <strong>Create a chatroom</strong>
+            <span>Start a new one and invite my friends</span>
+          </button>
+        </div>
+      </Modal>
+    );
+  }
+
   return (
-    <Modal title="Add a chatroom" onClose={onClose}>
-      <div className="tabs" role="tablist">
-        <button role="tab" aria-selected={tab === "create"} onClick={() => setTab("create")}>
-          Create
-        </button>
-        <button role="tab" aria-selected={tab === "join"} onClick={() => setTab("join")}>
-          Join
-        </button>
-      </div>
+    <Modal title={step === "create" ? "Create a chatroom" : "Join a chatroom"} onClose={onClose}>
       <form onSubmit={submit}>
-        {tab === "create" ? (
+        {step === "create" ? (
           <>
             <p>
-              Start a new chatroom. You get an invite code to give to your friends, and you approve
-              everyone who asks to join.
+              You get an invite code to give to your friends, and you approve everyone who asks
+              to join.
             </p>
             <label>
               Chatroom name
+              {/* No maxLength: a pasted invite code has to arrive whole to be recognised. */}
               <input
                 key="name"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                maxLength={32}
                 placeholder="The group chat"
                 autoFocus
               />
@@ -200,7 +234,7 @@ function AddRoom({ onClose }: { onClose: () => void }) {
           </>
         ) : (
           <>
-            <p>Paste the invite code a friend sent you. They will be asked to let you in.</p>
+            <p>Paste the invite code your friend sent you. They will be asked to let you in.</p>
             <label>
               Invite code
               <input
@@ -216,11 +250,11 @@ function AddRoom({ onClose }: { onClose: () => void }) {
           </>
         )}
         <div className="actions">
-          <button type="button" onClick={onClose}>
-            Cancel
+          <button type="button" onClick={() => setStep("choose")}>
+            Back
           </button>
-          <button className="primary" disabled={busy || !(tab === "create" ? name : code).trim()}>
-            {tab === "create" ? "Create chatroom" : "Ask to join"}
+          <button className="primary" disabled={busy || !(step === "create" ? name : code).trim()}>
+            {step === "create" ? "Create chatroom" : "Ask to join"}
           </button>
         </div>
       </form>
@@ -508,35 +542,57 @@ const STORAGE: [number, string][] = [
   [10240, "10 GB"],
 ];
 
-/// A choice of preset values, with the current one added if it is not among them.
-function Choice({
-  label,
-  value,
-  options,
-  onChange,
-  disabled,
-}: {
-  label: string;
-  value: number;
-  options: [number, string][];
-  onChange: (value: number) => void;
-  disabled?: boolean;
-}) {
-  const known = options.some(([v]) => v === value);
+/// What voice is played on and which microphone it uses. Asked of the system each time
+/// Settings opens, so a headset plugged in since then is there.
+function SoundSettings() {
+  const settings = useStore((s) => s.settings);
+  const [found, setFound] = useState<{ inputs: AudioDevice[]; outputs: AudioDevice[] } | null>(null);
+  useEffect(() => {
+    let live = true;
+    audioDevices()
+      .then((list) => live && setFound(list))
+      .catch(() => live && setFound({ inputs: [], outputs: [] }));
+    return () => {
+      live = false;
+    };
+  }, []);
+  const options = (devices: AudioDevice[], chosen: string): [string, string][] => [
+    ["", "System default"],
+    ...devices.map((d): [string, string] => [d.id, d.name]),
+    // Unplugged, perhaps. It is kept, and used again when it is back.
+    ...(chosen && !devices.some((d) => d.id === chosen)
+      ? [[chosen, "Not connected (using the default)"] as [string, string]]
+      : []),
+  ];
   return (
-    <select
-      aria-label={label}
-      value={value}
-      disabled={disabled}
-      onChange={(e) => onChange(Number(e.target.value))}
-    >
-      {!known && <option value={value}>Custom</option>}
-      {options.map(([v, text]) => (
-        <option key={v} value={v}>
-          {text}
-        </option>
-      ))}
-    </select>
+    <section>
+      <h3>Sound</h3>
+      <div className="row">
+        <span>Play voice on</span>
+        <Picker
+          label="Play voice on"
+          value={settings.audio_out}
+          options={options(found?.outputs ?? [], found ? settings.audio_out : "")}
+          disabled={!found}
+          onChange={(audio_out) => updateSettings({ audio_out })}
+        />
+      </div>
+      <div className="row">
+        <span>Microphone</span>
+        <Picker
+          label="Microphone"
+          value={settings.audio_in}
+          options={options(found?.inputs ?? [], found ? settings.audio_in : "")}
+          disabled={!found}
+          onChange={(audio_in) => updateSettings({ audio_in })}
+        />
+      </div>
+      <p className="note">
+        Only Tincan's voice goes here. Games and everything else stay where the system sends
+        them. To set how loud one person is, use the sliders button beside their name in a voice
+        channel.
+      </p>
+    </section>
   );
 }
 
@@ -571,7 +627,7 @@ function DataSettings() {
         </label>
         <div className="row">
           <span>Download pictures by themselves</span>
-          <Choice
+          <Picker
             label="Download pictures by themselves"
             value={settings.data_saver ? Math.min(settings.auto_image_bytes, 256 * KB) : settings.auto_image_bytes}
             options={AUTO_IMAGES}
@@ -581,7 +637,7 @@ function DataSettings() {
         </div>
         <div className="row">
           <span>Space for pictures, oldest cleared first</span>
-          <Choice
+          <Picker
             label="Space for pictures"
             value={settings.image_cache_mb}
             options={STORAGE}
@@ -675,6 +731,7 @@ function Settings({ onClose }: { onClose: () => void }) {
             ))}
           </div>
         </section>
+        {inTauri && <SoundSettings />}
         <DataSettings />
         {app && (
           <section>

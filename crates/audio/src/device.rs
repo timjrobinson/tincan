@@ -19,6 +19,90 @@ use cpal::{
 
 use crate::{Encoder, Mixer, Resampler, FRAME, RATE, SPEAKING_HOLD, SPEAKING_LEVEL};
 
+/// A microphone or an output the person can choose.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceInfo {
+    /// What to put in `Choice` to get this device.
+    pub id: String,
+    pub name: String,
+}
+
+/// Everything sound can come from and go to on this computer.
+#[derive(Debug, Clone, Default)]
+pub struct DeviceList {
+    pub inputs: Vec<DeviceInfo>,
+    pub outputs: Vec<DeviceInfo>,
+}
+
+/// Which devices to use. `None` is whatever the system has as its default.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Choice {
+    pub input: Option<String>,
+    pub output: Option<String>,
+}
+
+fn info(device: &cpal::Device) -> Option<DeviceInfo> {
+    let id = device.id().ok()?.to_string();
+    let name = device
+        .description()
+        .map(|d| d.name().to_string())
+        .unwrap_or_else(|_| id.clone());
+    Some(DeviceInfo { id, name })
+}
+
+/// Lists the devices to choose from. Empty where the system will not say.
+pub fn devices() -> DeviceList {
+    let host = cpal::default_host();
+    let list = |devices: Option<Vec<cpal::Device>>| -> Vec<DeviceInfo> {
+        let mut out: Vec<DeviceInfo> = Vec::new();
+        for found in devices.unwrap_or_default().iter().filter_map(info) {
+            // A sound server offers every output as an input too, to record what is playing.
+            if !found.id.ends_with(".monitor") && !out.iter().any(|d| d.id == found.id) {
+                out.push(found);
+            }
+        }
+        out
+    };
+    DeviceList {
+        inputs: list(host.input_devices().ok().map(Iterator::collect)),
+        outputs: list(host.output_devices().ok().map(Iterator::collect)),
+    }
+}
+
+/// The chosen device if it is still there, otherwise the default one.
+fn pick(want: Option<&str>, input: bool) -> Option<cpal::Device> {
+    let host = cpal::default_host();
+    let chosen = want.and_then(|want| {
+        let is = |d: &cpal::Device| d.id().is_ok_and(|id| id.to_string() == want);
+        if input {
+            host.input_devices().ok()?.find(is)
+        } else {
+            host.output_devices().ok()?.find(is)
+        }
+    });
+    chosen.or_else(|| {
+        if input {
+            host.default_input_device()
+        } else {
+            host.default_output_device()
+        }
+    })
+}
+
+/// The stream settings the device suggests, with a short buffer where it would otherwise be
+/// long: a sound server's own default is a second or two, far too much for a conversation.
+fn low_latency(device: &cpal::Device, supported: cpal::SupportedStreamConfig) -> StreamConfig {
+    let mut config: StreamConfig = supported.into();
+    if device
+        .id()
+        .is_ok_and(|id| id.to_string().starts_with("pulseaudio:"))
+    {
+        // 10 ms. Played sound is buffered twice that.
+        config.buffer_size = cpal::BufferSize::Fixed(config.sample_rate / 100);
+    }
+    config
+}
+
 /// A running voice session: capturing, encoding and playing until dropped.
 pub struct Engine {
     stop: Arc<AtomicBool>,
@@ -29,11 +113,13 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// Opens the default microphone and speakers. `on_packet` gets each Opus packet to send;
+    /// Opens the chosen microphone and speakers (the default ones for a choice that is not
+    /// there any more). `on_packet` gets each Opus packet to send;
     /// `mixer` is what gets played. A missing device is reported through `on_error` and the
     /// other direction carries on, so someone without a microphone can still listen.
     pub fn start<K>(
         mixer: Arc<Mutex<Mixer<K>>>,
+        choice: Choice,
         on_packet: impl FnMut(&[u8]) + Send + 'static,
         on_error: impl Fn(String) + Send + Sync + 'static,
     ) -> Self
@@ -50,12 +136,20 @@ impl Engine {
                 .name("tincan-audio".into())
                 .spawn(move || {
                     let on_error = Arc::new(on_error);
-                    let input = capture(on_packet, started, last_loud, on_error.clone())
-                        .map_err(|e| on_error(format!("Microphone unavailable: {e:#}")))
-                        .ok();
-                    let output = playback(mixer, on_error.clone())
+                    // Speakers first: a microphone that was asleep can take a second or two
+                    // to start, and there is no reason to miss what others say meanwhile.
+                    let output = playback(choice.output.as_deref(), mixer, on_error.clone())
                         .map_err(|e| on_error(format!("Speakers unavailable: {e:#}")))
                         .ok();
+                    let input = capture(
+                        choice.input.as_deref(),
+                        on_packet,
+                        started,
+                        last_loud,
+                        on_error.clone(),
+                    )
+                    .map_err(|e| on_error(format!("Microphone unavailable: {e:#}")))
+                    .ok();
                     while !stop.load(Ordering::Relaxed) {
                         std::thread::sleep(Duration::from_millis(50));
                     }
@@ -103,17 +197,16 @@ fn report(on_error: &OnError, what: &'static str) -> impl FnMut(cpal::Error) + S
 }
 
 fn capture(
+    want: Option<&str>,
     mut on_packet: impl FnMut(&[u8]) + Send + 'static,
     started: Instant,
     last_loud: Arc<AtomicU64>,
     on_error: OnError,
 ) -> Result<Stream> {
-    let device = cpal::default_host()
-        .default_input_device()
-        .context("no microphone found")?;
+    let device = pick(want, true).context("no microphone found")?;
     let supported = device.default_input_config()?;
     let format = supported.sample_format();
-    let config: StreamConfig = supported.into();
+    let config = low_latency(&device, supported);
     let channels = config.channels.max(1) as usize;
 
     // Encoding happens off the sound card's thread, which must never be kept waiting.
@@ -178,16 +271,18 @@ fn capture(
     Ok(stream)
 }
 
-fn playback<K>(mixer: Arc<Mutex<Mixer<K>>>, on_error: OnError) -> Result<Stream>
+fn playback<K>(
+    want: Option<&str>,
+    mixer: Arc<Mutex<Mixer<K>>>,
+    on_error: OnError,
+) -> Result<Stream>
 where
     K: Eq + Hash + Copy + Send + 'static,
 {
-    let device = cpal::default_host()
-        .default_output_device()
-        .context("no speakers found")?;
+    let device = pick(want, false).context("no speakers found")?;
     let supported = device.default_output_config()?;
     let format = supported.sample_format();
-    let config: StreamConfig = supported.into();
+    let config = low_latency(&device, supported);
     let channels = config.channels.max(1) as usize;
 
     // Pulls mixed audio at 48 kHz in half-frame steps and hands it out at the card's rate.

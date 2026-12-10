@@ -6,7 +6,7 @@ import { Dialogs } from "./dialogs";
 import { Members } from "./Members";
 import { Sidebar } from "./Sidebar";
 import { roomUnread, run, selectRoom, setPane, useStore } from "./store";
-import { hueOf, Icon, initials } from "./ui";
+import { hueOf, Icon, initials, Tips } from "./ui";
 
 export type Dialog =
   | { kind: "add" }
@@ -52,6 +52,7 @@ export function App() {
     <DialogContext.Provider value={setDialog}>
       {body}
       {ready && name && <Dialogs dialog={dialog} />}
+      <Tips />
       <div className="toasts" role="status">
         {toasts.map((t) => (
           <div key={t.id} className={`toast ${t.kind}`}>
@@ -172,7 +173,7 @@ function Shell() {
         <button
           className="rail-btn add"
           onClick={() => openDialog({ kind: "add" })}
-          title="Add a chatroom"
+          data-tip="Add a chatroom"
           aria-label="Add a chatroom"
         >
           <Icon name="plus" size={22} />
@@ -194,7 +195,7 @@ function RailButton({ room, active }: { room: Room; active: boolean }) {
       className={`rail-btn${active ? " active" : ""}${waiting ? " waiting" : ""}`}
       style={{ "--hue": hueOf(room.id) } as React.CSSProperties}
       onClick={() => selectRoom(room.id)}
-      title={room.name}
+      data-tip={room.name}
       aria-label={room.name}
       aria-current={active}
     >

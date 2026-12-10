@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 const paths: Record<string, ReactNode> = {
@@ -25,6 +25,7 @@ const paths: Record<string, ReactNode> = {
     <path d="M3.5 14.5c0-1 .3-2 1-2.6C6.3 10.3 9 9.5 12 9.5s5.7.8 7.5 2.4c.7.6 1 1.6 1 2.6v.7c0 .6-.5 1-1.1.9l-2.9-.5a1 1 0 0 1-.8-1v-1.7a11 11 0 0 0-7.4 0v1.7a1 1 0 0 1-.8 1l-2.9.5c-.6.1-1.1-.3-1.1-.9v-.7Z" />
   ),
   plus: <path d="M12 5v14M5 12h14" />,
+  sliders: <path d="M4 8h9M17 8h3M4 16h3M11 16h9M15 5.5v5M9 13.5v5" />,
   copy: (
     <>
       <rect x="9" y="9" width="11" height="11" rx="2" />
@@ -294,6 +295,125 @@ export function Modal({
         </header>
         {children}
       </div>
+    </div>
+  );
+}
+
+/// Hints for anything with a `data-tip`. Drawn inside the page, never with `title`: the
+/// system's own tooltip is a separate little window, and Steam's game mode (gamescope)
+/// treats that as the app's new window and rearranges the screen around it.
+export function Tips() {
+  const [tip, setTip] = useState<{ text: string; rect: DOMRect } | null>(null);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    let over: Element | null = null;
+    let timer: number | undefined;
+    const hide = () => {
+      window.clearTimeout(timer);
+      over = null;
+      setTip(null);
+    };
+    const onOver = (e: MouseEvent) => {
+      const el = e.target instanceof Element ? e.target.closest("[data-tip]") : null;
+      if (el === over) return;
+      hide();
+      over = el;
+      if (!el) return;
+      timer = window.setTimeout(() => {
+        const text = el.getAttribute("data-tip");
+        if (text && el.isConnected) setTip({ text, rect: el.getBoundingClientRect() });
+      }, 450);
+    };
+    document.addEventListener("mouseover", onOver);
+    document.addEventListener("mouseleave", hide);
+    window.addEventListener("pointerdown", hide, true);
+    window.addEventListener("keydown", hide, true);
+    window.addEventListener("scroll", hide, true);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("mouseover", onOver);
+      document.removeEventListener("mouseleave", hide);
+      window.removeEventListener("pointerdown", hide, true);
+      window.removeEventListener("keydown", hide, true);
+      window.removeEventListener("scroll", hide, true);
+    };
+  }, []);
+  // Below what it describes, or above when there is no room, and never off the edge.
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || !tip) return;
+    const { rect } = tip;
+    const [w, h] = [el.offsetWidth, el.offsetHeight];
+    const left = rect.left + rect.width / 2 - w / 2;
+    const below = rect.bottom + 6 + h <= window.innerHeight - 4;
+    el.style.left = `${Math.max(6, Math.min(left, window.innerWidth - w - 6))}px`;
+    el.style.top = `${below ? rect.bottom + 6 : Math.max(4, rect.top - h - 6)}px`;
+    el.style.visibility = "visible";
+  }, [tip]);
+  if (!tip) return null;
+  return createPortal(
+    <div className="tip" ref={ref} role="tooltip">
+      {tip.text}
+    </div>,
+    document.body,
+  );
+}
+
+/// A drop-down list drawn inside the page. (A `<select>` opens a window of the system's
+/// own, with the same trouble as its tooltips.)
+export function Picker<T extends string | number>({
+  label,
+  value,
+  options,
+  onChange,
+  disabled,
+}: {
+  label: string;
+  value: T;
+  options: [T, string][];
+  onChange: (value: T) => void;
+  disabled?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  useDismiss(open, ref, () => setOpen(false));
+  useEffect(() => {
+    if (open) list.current?.scrollIntoView({ block: "nearest" });
+  }, [open]);
+  const current = options.find(([v]) => v === value)?.[1] ?? "Custom";
+  return (
+    <div className="picker" ref={ref}>
+      <button
+        type="button"
+        className="picker-button"
+        aria-label={`${label}: ${current}`}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        disabled={disabled}
+        onClick={() => setOpen(!open)}
+      >
+        <span>{current}</span>
+        <Icon name="chevron" size={15} />
+      </button>
+      {open && (
+        <div className="picker-list" role="listbox" aria-label={label} ref={list}>
+          {options.map(([v, text]) => (
+            <button
+              type="button"
+              key={v}
+              role="option"
+              aria-selected={v === value}
+              onClick={() => {
+                setOpen(false);
+                if (v !== value) onChange(v);
+              }}
+            >
+              {text}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

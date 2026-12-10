@@ -16,6 +16,11 @@ opus = "0.3"
 cpal = { version = "0.18", optional = true }
 anyhow = "1"
 
+# Lists the real outputs and inputs of PipeWire or PulseAudio, which ALSA alone only shows
+# as one "default". Pure Rust; without a sound server running cpal falls back to ALSA.
+[target.'cfg(target_os = "linux")'.dependencies]
+cpal = { version = "0.18", optional = true, features = ["pulseaudio"] }
+
 [[example]]
 name = "mic-check"
 required-features = ["device"]

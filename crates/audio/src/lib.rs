@@ -12,7 +12,7 @@ use anyhow::{anyhow, Result};
 #[cfg(feature = "device")]
 mod device;
 #[cfg(feature = "device")]
-pub use device::Engine;
+pub use device::{devices, Choice, DeviceInfo, DeviceList, Engine};
 
 pub const RATE: u32 = 48_000;
 /// Samples in one 20 ms frame.

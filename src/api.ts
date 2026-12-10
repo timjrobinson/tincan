@@ -70,6 +70,9 @@ export type Settings = {
   muted_rooms: string[];
   /// Voice volume per person, in percent, where it is not 100.
   volumes: Record<string, number>;
+  /// The chosen output and microphone, as `audioDevices` names them. Empty: the default.
+  audio_out: string;
+  audio_in: string;
 };
 /// `id` is the person, the same on all of their devices; `device` is this one.
 export type Profile = { id: string; device: string; name: string | null; devices: number };
@@ -163,6 +166,11 @@ async function shell<T>(cmd: string): Promise<T> {
     throw new Error(String(err));
   }
 }
+
+export type AudioDevice = { id: string; name: string };
+/// What voice can be played on and recorded from. Only the desktop app has sound.
+export const audioDevices = () =>
+  shell<{ inputs: AudioDevice[]; outputs: AudioDevice[] }>("audio_devices");
 
 export const appInfo = () =>
   inTauri ? shell<AppInfo>("app_info") : Promise.resolve<AppInfo | null>(null);

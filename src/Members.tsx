@@ -45,13 +45,13 @@ export function Members({ room }: { room: Room }) {
         {shared && (
           <span
             className="same-name"
-            title="Someone else here uses this name. Their key pictures tell them apart."
+            data-tip="Someone else here uses this name. Their key pictures tell them apart."
           >
             <Icon name="alert" size={14} />
           </span>
         )}
         {m.is_owner && (
-          <span className="owner" title="Owner">
+          <span className="owner" data-tip="Owner">
             <Icon name="crown" size={14} />
           </span>
         )}
@@ -80,7 +80,7 @@ export function Members({ room }: { room: Room }) {
                 </button>
                 <button
                   className="small"
-                  title="They will not be able to ask again"
+                  data-tip="They will not be able to ask again"
                   onClick={() => run("deny_join", { room: room.id, requester: r.id })}
                 >
                   Decline
@@ -102,13 +102,49 @@ export function Members({ room }: { room: Room }) {
   );
 }
 
+/// How loud one person is in voice, on this device only.
+export function Volume({ person }: { person: string }) {
+  const saved = useStore((s) => s.settings.volumes[person] ?? 100);
+  const [volume, setLocal] = useState(saved);
+  return (
+    <label className="volume">
+      <span>
+        Voice volume <output>{volume}%</output>
+      </span>
+      <input
+        type="range"
+        min={0}
+        max={200}
+        step={10}
+        value={volume}
+        onChange={(e) => {
+          const next = Number(e.target.value);
+          setLocal(next);
+          void setVolume(person, next);
+        }}
+      />
+      {volume !== 100 && (
+        <button
+          type="button"
+          className="small"
+          onClick={() => {
+            setLocal(100);
+            void setVolume(person, 100);
+          }}
+        >
+          Back to normal
+        </button>
+      )}
+    </label>
+  );
+}
+
 /// What one person can do about another without the owner: stop hearing from them, or turn
 /// them up or down in voice. The owner can also remove them.
 function MemberMenu({ room, member, ignored }: { room: Room; member: Member; ignored: boolean }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const openDialog = useDialog();
-  const volume = useStore((s) => s.settings.volumes[member.id] ?? 100);
   useDismiss(open, ref, () => setOpen(false));
   return (
     <div className="member-menu" ref={ref}>
@@ -117,7 +153,7 @@ function MemberMenu({ room, member, ignored }: { room: Room; member: Member; ign
         onClick={() => setOpen(!open)}
         aria-expanded={open}
         aria-label={`Options for ${member.name}`}
-        title="Options"
+        data-tip="Options"
       >
         <Icon name="more" size={16} />
       </button>
@@ -137,19 +173,7 @@ function MemberMenu({ room, member, ignored }: { room: Room; member: Member; ign
               ? "Nothing of theirs reaches this device."
               : "Hides their messages and pictures and silences them in voice, on this device only."}
           </p>
-          {inTauri && !ignored && (
-            <label className="volume">
-              Voice volume
-              <input
-                type="range"
-                min={0}
-                max={200}
-                step={10}
-                defaultValue={volume}
-                onChange={(e) => void setVolume(member.id, Number(e.target.value))}
-              />
-            </label>
-          )}
+          {inTauri && !ignored && <Volume person={member.id} />}
           {room.is_owner && (
             <button
               role="menuitem"

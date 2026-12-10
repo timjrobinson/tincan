@@ -24,7 +24,8 @@ TINCAN_DATA_DIR=/tmp/tincan-bob npm run tauri dev
 # Same core + UI in a browser tab, no audio (run `npm run build` first)
 cargo run -p tincan-dev -- --data-dir /tmp/alice --port 4711
 
-# Open the default mic and speakers for 3 s and report packet counts
+# List the sound devices, open the default mic and speakers for 3 s and report packet counts
+# (pass an output ID and an input ID from its list to open those instead)
 cargo run -p tincan-audio --features device --example mic-check
 
 # Debug logs from the end-to-end test
@@ -237,6 +238,15 @@ jitter buffer (60 ms cushion, 240 ms cap) and mixes with a soft limiter. `src-ta
 starts the audio `Engine` when the core reports we are in a voice channel and stops it when we
 leave, and emits who is speaking every 100 ms on change. There is no echo cancellation.
 
+The output and microphone can be chosen in Settings (`Settings.audio_out`, `audio_in`: device
+IDs as `tincan_audio::devices()` lists them, empty for the system default; the core only
+stores them). Changing one mid-call restarts the engine; a chosen device that is gone falls
+back to the default. On Linux cpal is built with its `pulseaudio` feature (pure Rust, no
+system package) and prefers that host whenever a PipeWire or PulseAudio socket exists,
+because ALSA alone shows a sound server as a single "default" device. Through that host
+`low_latency` asks for a 10 ms buffer: the server's own default is a second or two. Speakers
+are opened before the microphone, which can take two seconds to wake.
+
 ### UI contract
 
 The UI calls `invoke(cmd, args)` and listens for events. In Tauri that is the `api` command and
@@ -304,6 +314,15 @@ the mixer; the mixer plays the 8 most recent speakers at most.
 - `.github/workflows/check.yml` tests the core and compiles the desktop app on Linux, Windows
   and macOS on every push. The desktop crate cannot be compiled without the GTK packages, so
   on a machine without them this is where a change to `src-tauri` first gets checked.
+- **No `title` attributes and no `<select>`.** WebKitGTK draws both as separate system
+  windows, and Steam's game mode (gamescope) treats a new window as the app's window and
+  rearranges the screen. Use `data-tip` (shown by `Tips` in `ui.tsx`) and `Picker`.
+- In Steam's game mode (`tv.rs`, detected by `GAMESCOPE_WAYLAND_DISPLAY` or
+  `XDG_CURRENT_DESKTOP=gamescope`) the window goes fullscreen, the webview is zoomed so the
+  layout is always about 800 px tall whatever the screen's resolution, and there is no tray:
+  closing quits. Written from friends' reports; never run on a Steam Machine by us.
+- "Add a chatroom" asks create or join first and then shows one field. An invite code typed
+  as the name of a new chatroom is joined instead (people did this).
 - Don't use `pkill -f` with a pattern that also appears in the command line running it.
 - The key picture (`KeyArt` in `ui.tsx`) is drawn from the person's ID alone: 64 bits pick
   the mirrored 8×8 pattern, four more bytes the colours. Changing how it is drawn changes
@@ -342,7 +361,8 @@ the mixer; the mixer plays the 8 most recent speakers at most.
   after start and every 6 hours, downloads and verifies in the background, emits
   `update_ready`, and installs only when the user clicks *Restart to update* (on Windows
   installing ends the app, so it must not happen unprompted). Commands: `app_info`,
-  `check_update`, `install_update`. These are Tauri-only, not part of `api.rs`.
+  `check_update`, `install_update`. These are Tauri-only, not part of `api.rs`. So is
+  `audio_devices` (in `voice.rs`), which lists inputs and outputs for Settings.
 - Updates are signed with a minisign key. The public key is in `tauri.conf.json`
   (`plugins.updater.pubkey`); the private key is kept outside the repository and must be the
   `TAURI_SIGNING_PRIVATE_KEY` repository secret. Never commit it, and never regenerate it:
@@ -416,7 +436,9 @@ the mixer; the mixer plays the 8 most recent speakers at most.
 - Telling members the current invite code after the owner replaces it.
 - Detecting a metered connection: data saver is a switch, on by default on phones.
 - Notifications, message editing and deletion, typing indicators.
-- Audio device selection, push to talk, echo cancellation, deafen.
+- Push to talk, echo cancellation, deafen.
+- Controller support. In Steam's game mode a friend's Steam Controller moved the pointer but
+  its clicks did nothing; cause unknown (the tooltip windows may have been taking focus).
 - Moving room ownership to another device: owner actions (approving, channels, removing)
   only work on the device that created the room.
 - Removal is not retroactive for the person removed: they keep what they already received,
