@@ -3,7 +3,7 @@
   "private": true,
   "license": "MIT",
   "repository": "github:timjrobinson/tincan",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
