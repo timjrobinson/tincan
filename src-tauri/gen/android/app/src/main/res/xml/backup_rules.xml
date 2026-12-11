@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 11 and earlier: the same as the cloud part of data_extraction_rules.xml. -->
+<full-backup-content>
+    <include domain="root" path="tincan.db" requireFlags="clientSideEncryption" />
+    <include domain="root" path="tincan.db-wal" requireFlags="clientSideEncryption" />
+</full-backup-content>

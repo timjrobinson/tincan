@@ -424,6 +424,14 @@ the mixer; the mixer plays the 8 most recent speakers at most.
   native audio code cannot. `src-tauri/tauri.android.conf.json` gives it its own identifier
   (`chat.tincan.app`) and a minimum of Android 8 (API 26), which cpal's AAudio backend needs
   to link.
+- Backup: the manifest lets Android back up `tincan.db` (keys and history, not `images/`)
+  to the person's Google account, only where the backup is encrypted with the screen lock
+  (`res/xml/data_extraction_rules.xml`, and `backup_rules.xml` for Android 11 and
+  earlier). Phone-to-phone transfer is excluded: an old phone that still works should link
+  the new one instead. Never seen to back up or restore. Two things a restore can do that
+  nothing guards against: bring back a device whose original is still in use (two devices
+  with one key), and bring back a log older than what peers hold of it, so that anything
+  written before the first sync reuses sequence numbers and is ignored by everyone else.
 - `tauri-plugin-updater` is a desktop-only dependency. On mobile `update_mobile.rs` stands in
   for `update.rs` with the same three commands, so the window's code does not differ.
 - Build with the Android SDK, an NDK and a JDK installed, and the Rust Android targets added:

@@ -1,12 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12 and later. -->
 <data-extraction-rules>
-    <cloud-backup>
-        <exclude domain="root" />
-        <exclude domain="file" />
-        <exclude domain="database" />
-        <exclude domain="sharedpref" />
-        <exclude domain="external" />
+    <!-- Only the database, which sits in the app's data directory next to images/ (not
+         backed up: they come back from the other members). And only if the backup is
+         encrypted with the screen lock, so that the keys in it are readable by nobody else. -->
+    <cloud-backup disableIfNoEncryptionCapabilities="true">
+        <include domain="root" path="tincan.db" />
+        <include domain="root" path="tincan.db-wal" />
     </cloud-backup>
+    <!-- Nothing straight from an old phone that still works: link the new one instead. -->
     <device-transfer>
         <exclude domain="root" />
         <exclude domain="file" />
