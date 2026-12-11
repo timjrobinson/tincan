@@ -43,6 +43,7 @@ const BLOB_RETRY: Duration = Duration::from_secs(60);
 const BLOB_TIMEOUT: Duration = Duration::from_secs(300);
 const LINK_CODE_TTL: Duration = Duration::from_secs(600);
 const MAX_SIBLINGS: usize = 16;
+const MAX_SIBLING_HINTS: usize = 32;
 /// How long another of our devices gets to do what it was asked and say so.
 const RELAY_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long the device a chatroom was made on has to be out of reach before another of the
@@ -189,6 +190,9 @@ struct Inner {
     name_ts: AtomicU64,
     /// The person's other devices: all we know of, and those connected now.
     known_siblings: Mutex<HashSet<PublicKey>>,
+    /// Devices a room says are this person's. Worth dialing, but a room's owner can say
+    /// anything: they count as ours only once they have shown a certificate.
+    sibling_hints: Mutex<HashSet<PublicKey>>,
     siblings: Mutex<HashMap<PublicKey, Sibling>>,
     sibling_dialing: Mutex<HashSet<PublicKey>>,
     sibling_backoff: Mutex<HashMap<PublicKey, (u32, Instant)>>,
@@ -517,6 +521,7 @@ impl Node {
             blob_dir,
             name_ts: AtomicU64::new(name_ts),
             known_siblings: Mutex::new(known_siblings),
+            sibling_hints: Mutex::new(HashSet::new()),
             siblings: Mutex::new(HashMap::new()),
             sibling_dialing: Mutex::new(HashSet::new()),
             sibling_backoff: Mutex::new(HashMap::new()),
@@ -1494,7 +1499,7 @@ impl Inner {
         // A room is one of the places a device finds the person's other devices.
         let person = self.person();
         for device in lock(&room.state).devices_of(&person) {
-            self.learn_sibling(device);
+            self.hint_sibling(device);
         }
 
         if room.secret.is_some() {
@@ -2083,7 +2088,7 @@ impl Inner {
                         let (inner, r) = (self.clone(), room.clone());
                         tokio::spawn(async move { inner.publish_name(&r) });
                     } else if lock(&room.state).person_of(&member) == self.person() {
-                        self.learn_sibling(member);
+                        self.hint_sibling(member);
                     }
                     self.settle_admitted(room, &member);
                 }
@@ -3308,6 +3313,18 @@ impl Inner {
         }
     }
 
+    /// Notes a device that a room claims is this person's, to be tried. It is remembered as
+    /// one of ours (`learn_sibling`) only when a connection to it has proved that.
+    fn hint_sibling(&self, device: PublicKey) {
+        if device == self.me || lock(&self.known_siblings).contains(&device) {
+            return;
+        }
+        let mut hints = lock(&self.sibling_hints);
+        if hints.len() < MAX_SIBLING_HINTS && hints.insert(device) {
+            self.profile_poke.notify_one();
+        }
+    }
+
     /// Remembers another device of this person. True if it was new.
     fn learn_sibling(&self, device: PublicKey) -> bool {
         if device == self.me {
@@ -3331,6 +3348,7 @@ impl Inner {
     async fn profile_loop(self: Arc<Self>) {
         loop {
             let mut targets = lock(&self.known_siblings).clone();
+            targets.extend(lock(&self.sibling_hints).iter().copied());
             for id in lock(&self.siblings).keys() {
                 targets.remove(id);
             }
@@ -3486,6 +3504,7 @@ impl Inner {
             );
         }
         self.learn_sibling(peer);
+        lock(&self.sibling_hints).remove(&peer);
         lock(&self.sibling_backoff).remove(&peer);
         debug!(me = %self.me.fmt_short(), peer = %peer.fmt_short(), "own device connected");
         let _ = tx.send(LinkMsg::State(self.profile_state()));
