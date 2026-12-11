@@ -38,7 +38,7 @@ pub enum ChannelKind {
 }
 
 /// What an event says. New variants must only ever be appended: the encoding is positional.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum EventBody {
     /// Room key only. Names the room and its owner.
     RoomMeta { name: String, owner: PublicKey },
@@ -85,6 +85,11 @@ pub enum EventBody {
         text: String,
         thumb: Vec<u8>,
     },
+    /// Members only. A device's proof that it belongs to the person its admission names,
+    /// signed by that person's key. Until a device has posted it, what it writes counts as
+    /// its own and nobody else's: the room's owner could otherwise admit a device of their
+    /// own under someone's name and speak as them.
+    Cert { cert: DeviceCert },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -162,7 +167,7 @@ impl SignedEvent {
                     "bad message length"
                 )
             }
-            EventBody::Remove { .. } => {}
+            EventBody::Remove { .. } | EventBody::Cert { .. } => {}
         }
         Ok(event)
     }
@@ -183,7 +188,7 @@ impl SignedEvent {
 
 /// A person's statement that `device` is one of theirs, signed with their profile key. All of
 /// a person's devices hold that key, so any of them can link another.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DeviceCert {
     pub person: PublicKey,
     pub device: PublicKey,

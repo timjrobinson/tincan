@@ -1606,6 +1606,8 @@ impl Inner {
     }
 
     fn start_dialing(self: &Arc<Self>, room: &Arc<Room>) {
+        // For a device admitted before certificates were posted.
+        self.publish_cert(room);
         let (inner, r) = (self.clone(), room.clone());
         let task = tokio::spawn(async move { inner.dial_loop(r).await });
         lock(&room.tasks).push(task.abort_handle());
@@ -1660,6 +1662,25 @@ impl Inner {
             self.publish_name(&room);
         }
         Ok(())
+    }
+
+    /// Posts this device's certificate to a room that only has the owner's word for whose
+    /// device it is.
+    fn publish_cert(self: &Arc<Self>, room: &Arc<Room>) {
+        if let Some(cert) = self.owed_cert(room) {
+            if let Err(err) = self.append_own(room, EventBody::Cert { cert }) {
+                debug!("could not post the device certificate yet: {err:#}");
+            }
+        }
+    }
+
+    /// The certificate this device still has to post in a room, if any.
+    fn owed_cert(&self, room: &Room) -> Option<DeviceCert> {
+        let cert = lock(&self.identity).cert.clone()?;
+        let st = lock(&room.state);
+        st.member(&self.me)
+            .is_some_and(|m| m.active && !m.proven && m.person == cert.person)
+            .then_some(cert)
     }
 
     /// Posts our name to a room that shows a different one for us.
@@ -1978,6 +1999,22 @@ impl Inner {
 
     fn append_own_at(self: &Arc<Self>, room: &Arc<Room>, body: EventBody, ts: u64) -> Result<()> {
         let _guard = lock(&room.append);
+        // Whose device this is comes before anything it says.
+        if !matches!(body, EventBody::Cert { .. }) {
+            if let Some(cert) = self.owed_cert(room) {
+                self.append_own_locked(room, EventBody::Cert { cert }, now_ms())?;
+            }
+        }
+        self.append_own_locked(room, body, ts)
+    }
+
+    /// The caller holds `room.append`.
+    fn append_own_locked(
+        self: &Arc<Self>,
+        room: &Arc<Room>,
+        body: EventBody,
+        ts: u64,
+    ) -> Result<()> {
         let seq = {
             let st = lock(&room.state);
             ensure!(st.status == Status::Joined, "not a member of this chatroom");
@@ -2009,8 +2046,14 @@ impl Inner {
         if source.is_some() && ev.author != room.id {
             // Nothing is taken in from someone the person has chosen to ignore. Their log
             // is picked up where it was left if that changes.
-            let person = lock(&room.state).person_of(&ev.author);
-            if lock(&self.ignored).contains(&person) {
+            // By what the device proved or what it is said to be: not proving it is no way
+            // round being ignored.
+            let (person, claimed) = {
+                let st = lock(&room.state);
+                (st.person_of(&ev.author), st.claimed_of(&ev.author))
+            };
+            let ignored = lock(&self.ignored);
+            if ignored.contains(&person) || ignored.contains(&claimed) {
                 return Ok(Applied::Dup);
             }
         }
@@ -2086,7 +2129,10 @@ impl Inner {
                         // The room may know us by an older name. Not from in here: the
                         // caller can be in the middle of a write of its own.
                         let (inner, r) = (self.clone(), room.clone());
-                        tokio::spawn(async move { inner.publish_name(&r) });
+                        tokio::spawn(async move {
+                            inner.publish_cert(&r);
+                            inner.publish_name(&r)
+                        });
                     } else if lock(&room.state).person_of(&member) == self.person() {
                         self.hint_sibling(member);
                     }
@@ -2808,9 +2854,15 @@ impl Inner {
         if !wanted {
             return;
         }
-        let person = lock(&room.state).person_of(&peer);
-        if lock(&self.ignored).contains(&person) {
-            return;
+        let (person, claimed) = {
+            let st = lock(&room.state);
+            (st.person_of(&peer), st.claimed_of(&peer))
+        };
+        {
+            let ignored = lock(&self.ignored);
+            if ignored.contains(&person) || ignored.contains(&claimed) {
+                return;
+            }
         }
         let gain = lock(&self.volumes).get(&person).copied().unwrap_or(1.0);
         if gain <= 0.0 {

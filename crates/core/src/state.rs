@@ -47,8 +47,12 @@ impl Status {
 /// and what the interface shows are per person.
 #[derive(Debug, Clone)]
 pub struct Member {
-    /// Who the device belongs to. For a person's first device, itself.
+    /// Who the device belongs to, by its admission. For a person's first device, itself.
     pub person: PublicKey,
+    /// Whether the device has shown that: it is the person's own key, or has posted a
+    /// certificate signed with it (`EventBody::Cert`). The admission alone is only the
+    /// owner's word.
+    pub proven: bool,
     pub active: bool,
     /// While removed: the first sequence number of theirs that no longer counts.
     pub cutoff: Option<u64>,
@@ -137,8 +141,17 @@ impl RoomState {
         self.member(id).is_some_and(|m| m.active)
     }
 
-    /// Who a device belongs to. A device we have no admission for is taken as its own person.
+    /// Whose words a device's are: the person it has proved it belongs to. A device that
+    /// has not, or that we have no admission for, speaks only for itself.
     pub fn person_of(&self, device: &PublicKey) -> PublicKey {
+        self.member(device)
+            .filter(|m| m.proven)
+            .map_or(*device, |m| m.person)
+    }
+
+    /// Who the device's admission says it belongs to, proved or not. For grouping, counting
+    /// and removing devices, and for ignoring: never for whose name goes on a message.
+    pub fn claimed_of(&self, device: &PublicKey) -> PublicKey {
         self.member(device).map_or(*device, |m| m.person)
     }
 
@@ -174,6 +187,7 @@ impl RoomState {
         match self.member_mut(device) {
             Some(m) => {
                 m.active = true;
+                m.proven = device == person || (m.proven && m.person == *person);
                 m.person = *person;
                 if let Some(cutoff) = m.cutoff.take() {
                     m.min_seq = cutoff;
@@ -183,6 +197,7 @@ impl RoomState {
                 *device,
                 Member {
                     person: *person,
+                    proven: device == person,
                     active: true,
                     cutoff: None,
                     min_seq: 0,
@@ -307,7 +322,7 @@ impl RoomState {
                             });
                         }
                         // Said once, when the last of the person's devices goes.
-                        let person = self.person_of(member);
+                        let person = self.claimed_of(member);
                         let gone = !self.person_active(&person);
                         if let Some(channel) = self.notice_channel().filter(|_| gone) {
                             out.push(Effect::Message(MessageView {
@@ -386,6 +401,14 @@ impl RoomState {
                     }));
                 }
             }
+            EventBody::Cert { cert } => {
+                if let Some(m) = self.member_mut(&ev.author) {
+                    if !m.proven && cert.person == m.person && cert.verify(&ev.author).is_ok() {
+                        m.proven = true;
+                        out.push(Effect::Changed);
+                    }
+                }
+            }
             EventBody::Profile { name } => {
                 if self.member(&ev.author).is_some() {
                     let person = self.person_of(&ev.author);
@@ -412,5 +435,83 @@ impl RoomState {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use iroh::SecretKey;
+
+    use super::*;
+    use crate::types::DeviceCert;
+
+    /// Folds events in as a peer would, and returns the authors of the messages they made.
+    fn feed(st: &mut RoomState, room: &SecretKey, events: &[(&SecretKey, EventBody)]) -> Vec<String> {
+        let id = room.public();
+        let mut authors = Vec::new();
+        for (key, body) in events {
+            let event = Event {
+                ts: 1,
+                body: body.clone(),
+            };
+            let seq = st.head(&key.public());
+            let ev = SignedEvent::create(&id, key, seq, &event).unwrap();
+            let Check::New(event) = st.check(&id, &ev).unwrap() else {
+                panic!("not accepted");
+            };
+            for effect in st.reduce(&ev, &event, u64::MAX) {
+                if let Effect::Message(m) = effect {
+                    if m.kind == "text" {
+                        authors.push(m.author);
+                    }
+                }
+            }
+        }
+        authors
+    }
+
+    #[test]
+    fn an_owner_cannot_speak_as_a_member() {
+        let room = SecretKey::generate();
+        let (owner, victim, fake, phone) = (
+            SecretKey::generate(),
+            SecretKey::generate(),
+            SecretKey::generate(),
+            SecretKey::generate(),
+        );
+        let mut st = RoomState::new(Status::Joined, "r".into(), None);
+        let say = |text: &str| EventBody::Message {
+            channel: 7,
+            text: text.into(),
+        };
+        let device = |key: &SecretKey| EventBody::AdmitDevice {
+            device: key.public(),
+            person: victim.public(),
+            name: "Victim".into(),
+        };
+        let authors = feed(
+            &mut st,
+            &room,
+            &[
+                (&room, EventBody::RoomMeta { name: "r".into(), owner: owner.public() }),
+                (&room, EventBody::Channel { id: 7, kind: ChannelKind::Text, name: "general".into() }),
+                (&room, EventBody::Admit { member: victim.public(), name: "Victim".into() }),
+                // The owner's own device, passed off as the victim's. It cannot show a
+                // certificate, or only one it signed itself.
+                (&room, device(&fake)),
+                (&fake, EventBody::Cert { cert: DeviceCert::create(&fake, fake.public()) }),
+                (&fake, say("as the victim?")),
+                (&fake, EventBody::Profile { name: "Renamed".into() }),
+                // A real second device of the victim says nothing before its certificate.
+                (&room, device(&phone)),
+                (&phone, EventBody::Cert { cert: DeviceCert::create(&victim, phone.public()) }),
+                (&phone, say("really me")),
+            ],
+        );
+        assert_eq!(authors, [fake.public().to_string(), victim.public().to_string()]);
+        assert_eq!(st.names[&victim.public()].name, "Victim");
+        // Still counted and removed with the person it was admitted as.
+        assert_eq!(st.devices_of(&victim.public()).len(), 3);
+        assert_eq!(st.claimed_of(&fake.public()), victim.public());
     }
 }
