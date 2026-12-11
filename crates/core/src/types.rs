@@ -495,12 +495,23 @@ pub struct ProfileState {
     /// The keys of the person's own chatrooms, so that any of their devices can act as the
     /// owner. Each is checked against the room ID it comes with.
     pub keys: Vec<(RoomId, [u8; 32])>,
-    /// Who is waiting to be let into the chatrooms made on the sending device.
+    /// Who has asked the sending device to be let into the person's chatrooms.
     pub requests: Vec<(RoomId, Vec<JoinAsk>)>,
+    /// From the device a chatroom was made on: the replaceable part of its invite code, and
+    /// whether it is taking requests.
+    pub gates: Vec<(RoomId, Option<InviteToken>, bool)>,
+    /// Who has been turned away: when the list was last emptied, and who since, with when.
+    pub declined: Vec<(RoomId, u64, Declined)>,
+    /// Chatrooms whose join requests the sending device is taking in place of the device
+    /// they were made on.
+    pub hosting: Vec<RoomId>,
     /// Not sent: set when this was read from a device still on version 0.3.
     #[serde(skip)]
     pub old: bool,
 }
+
+/// People turned away from a chatroom, each with when.
+pub type Declined = Vec<(PublicKey, u64)>;
 
 /// A join request as the device that received it describes it to the person's others.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

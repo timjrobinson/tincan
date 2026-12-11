@@ -88,10 +88,12 @@ UI files: `api.ts` (transport + types), `store.ts` (state, event handling, unrea
   only know the code they came in with.
 - The owner's other devices are given a copy of the room key over the link protocol
   (`Room.key_copy`, `kv` key `roomkey:<room>`). `Room.secret` stays what it was: set only on
-  the device the room was made on, which is the one that takes join requests, holds the
-  invite token and the declined list, and ignores a "left" marker for the room.
+  the device the room was made on, which is the one that decides the invite token and
+  whether requests are taken, and ignores a "left" marker for the room.
 - The owner's app runs a second iroh endpoint per owned room, under the room key, accepting
-  only the join protocol. So people can only ask to join while the owner is online.
+  only the join protocol. So people can only ask to join while a device of the owner is
+  online: normally the one the room was made on, and another holding the key while that one
+  cannot be reached (`standby_loop`).
 
 ### Events
 
@@ -193,17 +195,28 @@ Two ALPNs, both length-prefixed postcard frames on one bidirectional stream.
   device is joined (with its certificate); a tombstone makes it leave. A device that holds a
   room's key ignores tombstones for it and re-asserts the room, so leaving on a phone cannot
   delete a chatroom its PC owns. Devices also learn of each other from room state.
-- Owner actions from any device: `State` also carries the keys of the person's own rooms
-  and the join requests waiting on the sending device, which the others show. Approving,
-  declining, removing and adding a channel go through `owner_do`. Room events are one
-  numbered sequence with nothing to detect two different events at one number, so two
-  devices signing at once would leave members with different rooms, silently. `owner_route`
-  therefore picks one signer among the devices that can see each other: the device the room
-  was made on, else the smallest ID holding the key; the others send it `Do` and wait for
-  `Done`. A device signs with its copy only when it sees nobody better placed. Two devices
-  out of touch that both act can still split the log: accepted, not handled. Declining
-  always needs the device the room was made on. A request approved elsewhere is settled
-  there when the admission arrives (`settle_admitted`).
+- Owner actions from any device: approving, declining, removing and adding a channel go
+  through `owner_do`. Room events are one numbered sequence with nothing to detect two
+  different events at one number, so two devices signing at once would leave members with
+  different rooms, silently. `owner_route` therefore picks one signer among the devices
+  that can see each other: the device the room was made on, else the smallest ID holding
+  the key; the others send it `Do` and wait for `Done`. A device signs with its copy only
+  when it sees nobody better placed. Two devices out of touch that both act can still split
+  the log: accepted, not handled.
+- For that, `State` also carries: the keys of the person's own rooms; the join requests
+  each device has been asked (`Room.remote_requests`; a view shows its own and the others',
+  `Room.waiting`); from the device a room was made on, its invite token and whether it takes
+  requests (`gates`); who was turned away, with when, and when that list was last emptied
+  (`declined`), so every device turns the same people away; and the rooms a device is
+  `hosting`. A request answered on one device is settled on the one holding it when the
+  admission arrives in the log (`settle_admitted`) or the refusal in a `State`.
+- Standing in: a device with a key copy opens the room's join endpoint when, by the same
+  order as for signing, it is the best placed device it can see, the room is awake (data
+  saver), and that has held for `STANDBY_GRACE`. It closes it when a better one shows up.
+  Two endpoints under one key for a moment are unavoidable then, and the room's address
+  was last announced by the stand-in, so the device the room was made on reopens its
+  endpoint once no connected device reports `hosting` it (`Room.stood_in`). With n0's
+  address lookup how fast joiners follow such a handover is untested.
 - 0.3 reads the longer `State` (postcard ignores trailing bytes) and `LinkMsg::decode`
   reads 0.3's. `Do` and `Done` would make 0.3 drop the connection, so they are only sent to
   a device whose `State` came in the new form (`Sibling.modern`).
@@ -291,7 +304,8 @@ the device to approve and `person` who it belongs to; a voice participant's `id`
 (which is what `speaking` reports) and `member` the person. `RoomView.is_owner` means the
 room was made on this device; `mine` means the person owns it, perhaps from another device.
 Approving, declining, removing and adding channels are offered on `mine`; the invite
-controls and deleting on `is_owner`.
+controls and deleting on `is_owner`. `join_requests` and `invite` are the same on all the
+owner's devices.
 
 IDs are hex strings in JSON. Channel IDs are `u32` so they survive as JS numbers. Message IDs
 are `author:seq`; messages are ordered by `(ts, id)`, with `ts` clamped to the time of receipt
@@ -434,7 +448,8 @@ the mixer; the mixer plays the 8 most recent speakers at most.
   rename and room list sync between devices, and removing a person with two devices; the
   posting limit, ignoring and un-ignoring, remove-and-delete, declined and paused requests,
   a replaced invite code; owner actions from a linked device, with the device the room was made
-  on both running and gone; held images and previews; seven data-saver devices as a partial
+  on both running and gone, the linked device taking join requests meanwhile and handing
+  them back; held images and previews; seven data-saver devices as a partial
   mesh, with voice presence and audio across it. Add to it when changing the protocol or
   the reducer.
 - `crates/audio` unit tests cover the codec round trip with packet loss, DTX, mixing range and
@@ -460,10 +475,8 @@ the mixer; the mixer plays the 8 most recent speakers at most.
 - Push to talk, echo cancellation, deafen.
 - Controller support. In Steam's game mode a friend's Steam Controller moved the pointer but
   its clicks did nothing; cause unknown (the tooltip windows may have been taking focus).
-- Taking join requests on another device than the one the room was made on: with that
-  device off nobody can ask to join, and someone approved from another device meanwhile
-  gets in when it is back. Replacing the invite code, pausing requests, declining and
-  deleting the room are also only done there.
+- Replacing the invite code, pausing requests, letting declined people ask again and
+  deleting the room from another device than the one the room was made on.
 - Detecting or repairing a room log that two of the owner's devices both wrote to while
   out of touch with each other.
 - Removal is not retroactive for the person removed: they keep what they already received,

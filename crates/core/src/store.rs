@@ -182,7 +182,7 @@ impl Store {
                 [room.as_bytes()],
             )?;
         }
-        for key in ["invite", "closed", "roomkey"] {
+        for key in ["invite", "closed", "roomkey", "declined_cleared"] {
             self.kv_delete(&format!("{key}:{room}"))?;
         }
         self.orphans(hashes)
@@ -425,6 +425,26 @@ impl Store {
     pub fn clear_declined(&self, room: &RoomId) -> Result<()> {
         self.db
             .execute("DELETE FROM join_declined WHERE room_id = ?", [room.as_bytes()])?;
+        Ok(())
+    }
+
+    /// Everyone turned away from a room, with when.
+    pub fn declined_since(&self, room: &RoomId) -> Result<Vec<(PublicKey, u64)>> {
+        let mut stmt = self
+            .db
+            .prepare("SELECT who, ts FROM join_declined WHERE room_id = ?")?;
+        let rows = stmt.query_map([room.as_bytes()], |r| {
+            Ok((key(r.get(0)?)?, r.get::<_, i64>(1)? as u64))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Forgets those turned away at or before `upto`.
+    pub fn clear_declined_upto(&self, room: &RoomId, upto: u64) -> Result<()> {
+        self.db.execute(
+            "DELETE FROM join_declined WHERE room_id = ? AND ts <= ?",
+            params![room.as_bytes(), upto as i64],
+        )?;
         Ok(())
     }
 

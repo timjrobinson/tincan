@@ -45,6 +45,10 @@ const LINK_CODE_TTL: Duration = Duration::from_secs(600);
 const MAX_SIBLINGS: usize = 16;
 /// How long another of our devices gets to do what it was asked and say so.
 const RELAY_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long the device a chatroom was made on has to be out of reach before another of the
+/// owner's devices takes its join requests, and how often that is looked at.
+const STANDBY_GRACE: Duration = Duration::from_secs(20);
+const STANDBY_TICK: Duration = Duration::from_secs(5);
 /// A join request nobody answered is dropped after a week.
 const JOIN_REQUEST_TTL: u64 = 7 * 24 * 60 * 60 * 1000;
 /// Join requests kept open, waiting for the owner, per room and per requester.
@@ -249,6 +253,8 @@ struct Sibling {
     /// key of. Both from its last `State`.
     modern: bool,
     keys: HashSet<RoomId>,
+    /// The chatrooms it is taking join requests for in place of the device they were made on.
+    hosting: HashSet<RoomId>,
 }
 
 /// Where an owner's action gets signed.
@@ -271,8 +277,11 @@ struct Room {
     secret: Option<SecretKey>,
     /// The same key, handed over by another device of the owner.
     key_copy: OnceLock<SecretKey>,
-    /// Join requests waiting on the device the room was made on, as it last described them.
-    remote_requests: Mutex<Vec<JoinAsk>>,
+    /// Join requests waiting on the owner's other devices, as each last described them.
+    remote_requests: Mutex<HashMap<PublicKey, Vec<JoinAsk>>>,
+    /// On the device the room was made on: another device took its join requests for a
+    /// while, so the room's address may be pointing there.
+    stood_in: AtomicBool,
     state: Mutex<RoomState>,
     peers: Mutex<HashMap<PublicKey, Peer>>,
     dialing: Mutex<HashSet<PublicKey>>,
@@ -280,7 +289,8 @@ struct Room {
     /// Open join requests still connected and waiting for the owner's decision.
     waiters: Mutex<HashMap<PublicKey, Vec<mpsc::UnboundedSender<JoinReply>>>>,
     tasks: Mutex<Vec<AbortHandle>>,
-    /// The room's own endpoint, which takes join requests. Owner only.
+    /// The room's own endpoint, which takes join requests: on the device the room was made
+    /// on, or on another of the owner's while that one cannot be reached.
     router: Mutex<Option<Router>>,
     poke: Notify,
     /// Wakes the task that fetches missing images.
@@ -304,6 +314,23 @@ impl Room {
     /// The room key, if this device has it by either route.
     fn signing_key(&self) -> Option<&SecretKey> {
         self.secret.as_ref().or_else(|| self.key_copy.get())
+    }
+
+    /// Everyone waiting to be let in: who asked this device, then who asked the owner's
+    /// others.
+    fn waiting(&self, st: &RoomState) -> Vec<JoinAsk> {
+        let mut all: Vec<JoinAsk> = st.join_requests.iter().map(ask).collect();
+        let remote = lock(&self.remote_requests);
+        let mut devices: Vec<_> = remote.keys().collect();
+        devices.sort();
+        for device in devices {
+            for r in &remote[device] {
+                if !all.iter().any(|known| known.requester == r.requester) {
+                    all.push(r.clone());
+                }
+            }
+        }
+        all
     }
 }
 
@@ -531,6 +558,8 @@ impl Node {
             }
         }
         let task = tokio::spawn(inner.clone().profile_loop());
+        lock(&inner.tasks).push(task.abort_handle());
+        let task = tokio::spawn(inner.clone().standby_loop());
         lock(&inner.tasks).push(task.abort_handle());
         Ok(Node(inner))
     }
@@ -785,9 +814,18 @@ impl Node {
     pub fn forget_declined(&self, room: &str) -> Result<()> {
         let room = self.0.room(room)?;
         ensure!(room.secret.is_some(), "only the owner can do that");
-        lock(&self.0.store).clear_declined(&room.id)?;
+        {
+            let store = lock(&self.0.store);
+            store.clear_declined(&room.id)?;
+            // For the person's other devices, which keep the list too.
+            store.kv_set(
+                &format!("declined_cleared:{}", room.id),
+                &now_ms().to_le_bytes(),
+            )?;
+        }
         lock(&room.declined).clear();
         self.0.emit_room(&room);
+        self.0.broadcast_profile();
         Ok(())
     }
 
@@ -806,6 +844,7 @@ impl Node {
         }
         room.accepting.store(accepting, Ordering::Relaxed);
         self.0.emit_room(&room);
+        self.0.broadcast_profile();
         Ok(())
     }
 
@@ -816,6 +855,7 @@ impl Node {
         ensure!(room.secret.is_some(), "only the owner can change the invite code");
         self.0.set_invite(&room, Some(rand::random()))?;
         self.0.emit_room(&room);
+        self.0.broadcast_profile();
         Ok(self.0.room_view(&room))
     }
 
@@ -1340,19 +1380,16 @@ impl Inner {
                 || st.owner.is_some_and(|owner| st.person_of(&owner) == person),
             channels: st.channels.clone(),
             members: members.into_iter().map(|(_, view)| view).collect(),
-            join_requests: match room.secret.is_some() {
-                true => st.join_requests.iter().map(ask).collect::<Vec<_>>(),
-                // Not ours to answer, but ours to show if the room is this person's.
-                false => lock(&room.remote_requests).clone(),
-            }
-            .into_iter()
-            .map(|r| JoinRequestView {
-                id: r.requester.to_string(),
-                person: r.person.to_string(),
-                name: r.name,
-                ts: r.ts,
-            })
-            .collect(),
+            join_requests: room
+                .waiting(&st)
+                .into_iter()
+                .map(|r| JoinRequestView {
+                    id: r.requester.to_string(),
+                    person: r.person.to_string(),
+                    name: r.name,
+                    ts: r.ts,
+                })
+                .collect(),
             voice: in_voice
                 .into_iter()
                 .filter(|(id, ..)| joined && (*id == self.me || st.is_active(id)))
@@ -1434,7 +1471,8 @@ impl Inner {
             id: row.id,
             secret: row.secret.map(|s| SecretKey::from_bytes(&s)),
             key_copy: key_copy.map(OnceLock::from).unwrap_or_default(),
-            remote_requests: Mutex::new(Vec::new()),
+            remote_requests: Mutex::new(HashMap::new()),
+            stood_in: AtomicBool::new(false),
             state: Mutex::new(st),
             peers: Mutex::new(HashMap::new()),
             dialing: Mutex::new(HashSet::new()),
@@ -1459,18 +1497,8 @@ impl Inner {
             self.learn_sibling(device);
         }
 
-        if let Some(secret) = &room.secret {
-            let endpoint = bind_endpoint(&self.net, secret.clone()).await?;
-            let router = Router::builder(endpoint)
-                .accept(
-                    ALPN_JOIN,
-                    JoinProto {
-                        inner: Arc::downgrade(self),
-                        room: Arc::downgrade(&room),
-                    },
-                )
-                .spawn();
-            *lock(&room.router) = Some(router);
+        if room.secret.is_some() {
+            self.host_joins(&room).await?;
         }
         match status {
             Status::Joined => self.start_dialing(&room),
@@ -1482,6 +1510,94 @@ impl Inner {
             Status::Denied | Status::Removed => {}
         }
         Ok(room)
+    }
+
+    /// Opens the room's own endpoint, where people ask to join.
+    async fn host_joins(self: &Arc<Self>, room: &Arc<Room>) -> Result<()> {
+        let key = room.signing_key().context("not the owner")?;
+        let endpoint = bind_endpoint(&self.net, key.clone()).await?;
+        let router = Router::builder(endpoint)
+            .accept(
+                ALPN_JOIN,
+                JoinProto {
+                    inner: Arc::downgrade(self),
+                    room: Arc::downgrade(room),
+                },
+            )
+            .spawn();
+        let old = lock(&room.router).replace(router);
+        if let Some(old) = old {
+            let _ = old.shutdown().await;
+        }
+        Ok(())
+    }
+
+    /// Whether this device should be taking a room's join requests although the room was
+    /// not made on it: when it has the key and can see none of the owner's devices that is
+    /// better placed, by the same order as for signing (`owner_route`).
+    fn should_stand_in(&self, room: &Room) -> bool {
+        let made_on = {
+            let st = lock(&room.state);
+            if st.status != Status::Joined || !st.is_active(&self.me) {
+                return false;
+            }
+            st.owner
+        };
+        // Data saver: a room's address is kept up only while the room is.
+        self.awake(room)
+            && !lock(&self.siblings).iter().any(|(id, s)| {
+                s.modern
+                    && (Some(*id) == made_on || s.keys.contains(&room.id) && *id < self.me)
+            })
+    }
+
+    /// Hands the taking of join requests between the owner's devices as they come and go.
+    async fn standby_loop(self: Arc<Self>) {
+        // Nothing to wait out between test clients on loopback.
+        let grace = match self.net {
+            NetMode::Local(_) => Duration::from_secs(1),
+            NetMode::Default => STANDBY_GRACE,
+        };
+        let mut since: HashMap<RoomId, Instant> = HashMap::new();
+        loop {
+            tokio::time::sleep(STANDBY_TICK.min(grace)).await;
+            let rooms: Vec<Arc<Room>> = lock(&self.rooms).values().cloned().collect();
+            since.retain(|id, _| rooms.iter().any(|r| r.id == *id));
+            for room in rooms {
+                if room.secret.is_some() {
+                    // Ours again once nobody is standing in. Opened afresh, because the
+                    // room's address was last announced by the device that was.
+                    let away = lock(&self.siblings)
+                        .values()
+                        .any(|s| s.hosting.contains(&room.id));
+                    if !away && room.stood_in.swap(false, Ordering::Relaxed) {
+                        if let Err(err) = self.host_joins(&room).await {
+                            warn!("could not reopen a chatroom to requests: {err:#}");
+                        }
+                    }
+                    continue;
+                }
+                if room.key_copy.get().is_none() {
+                    continue;
+                }
+                let hosting = lock(&room.router).is_some();
+                if !self.should_stand_in(&room) {
+                    since.remove(&room.id);
+                    let router = lock(&room.router).take();
+                    if let Some(router) = router {
+                        let _ = router.shutdown().await;
+                        self.broadcast_profile();
+                    }
+                } else if !hosting
+                    && since.entry(room.id).or_insert_with(Instant::now).elapsed() >= grace
+                {
+                    match self.host_joins(&room).await {
+                        Ok(()) => self.broadcast_profile(),
+                        Err(err) => debug!("could not stand in for a chatroom: {err:#}"),
+                    }
+                }
+            }
+        }
     }
 
     fn start_dialing(self: &Arc<Self>, room: &Arc<Room>) {
@@ -1629,7 +1745,7 @@ impl Inner {
     /// Carries out an owner's action: here, or by asking another of this person's devices.
     async fn owner_do(self: &Arc<Self>, room: &str, cmd: OwnerCmd) -> Result<()> {
         let room = self.room(room)?;
-        match self.owner_route(&room, &cmd)? {
+        match self.owner_route(&room)? {
             Route::Here => self.owner_local(&room, cmd),
             Route::Via(device) => self.relay(device, room.id, cmd).await,
         }
@@ -1640,7 +1756,7 @@ impl Inner {
     /// owner's devices can reach each other they therefore agree on one: the device the
     /// room was made on, or failing that the smallest ID among those holding the key. A
     /// device signs with its copy of the key only when it can see nobody better placed.
-    fn owner_route(&self, room: &Room, cmd: &OwnerCmd) -> Result<Route> {
+    fn owner_route(&self, room: &Room) -> Result<Route> {
         if room.secret.is_some() {
             return Ok(Route::Here);
         }
@@ -1653,11 +1769,6 @@ impl Inner {
         if siblings.get(&made_on).is_some_and(|s| s.modern) {
             return Ok(Route::Via(made_on));
         }
-        // Turning someone away is remembered where the requests arrive, and nowhere else.
-        ensure!(
-            !matches!(cmd, OwnerCmd::Deny { .. }),
-            "the device this chatroom was made on has to be running Tincan for that"
-        );
         let holder = siblings
             .iter()
             .filter(|(_, s)| s.modern && s.keys.contains(&room.id))
@@ -1710,12 +1821,7 @@ impl Inner {
     fn approve_local(self: &Arc<Self>, room: &Arc<Room>, requester: PublicKey) -> Result<()> {
         let requests = {
             let st = lock(&room.state);
-            // Where the requests arrive they are in the room's state. Another device of
-            // the owner goes by what that one last told it.
-            let waiting = match room.secret.is_some() {
-                true => st.join_requests.iter().map(ask).collect(),
-                false => lock(&room.remote_requests).clone(),
-            };
+            let waiting = room.waiting(&st);
             let req = waiting
                 .iter()
                 .find(|r| r.requester == requester)
@@ -1756,13 +1862,7 @@ impl Inner {
     /// An admission has taken effect, signed here or by another device of the owner: the
     /// request that led to it is done with.
     fn settle_admitted(&self, room: &Room, member: &PublicKey) {
-        let changed = {
-            let mut remote = lock(&room.remote_requests);
-            let before = remote.len();
-            remote.retain(|r| r.requester != *member);
-            remote.len() != before
-        };
-        if changed {
+        if self.drop_remote_request(room, member) {
             self.emit_room(room);
         }
         let reply = {
@@ -1784,21 +1884,34 @@ impl Inner {
         }
     }
 
+    /// Forgets what another device said of a request that has now been answered. True if
+    /// there was something to forget.
+    fn drop_remote_request(&self, room: &Room, requester: &PublicKey) -> bool {
+        let mut changed = false;
+        for list in lock(&room.remote_requests).values_mut() {
+            let before = list.len();
+            list.retain(|r| r.requester != *requester);
+            changed |= list.len() != before;
+        }
+        changed
+    }
+
     fn deny_local(&self, room: &Room, requester: PublicKey) -> Result<()> {
-        ensure!(
-            room.secret.is_some(),
-            "only the device this chatroom was made on can turn a request away"
-        );
-        // Remembered, so that asking again and again does not reach the owner again and again.
-        let person = lock(&room.state)
-            .join_requests
-            .iter()
-            .find(|r| r.requester == requester)
-            .map(|r| r.person);
+        // Remembered, so that asking again and again does not reach the owner again and
+        // again; and by all the owner's devices, whichever of them is asked.
+        let person = {
+            let st = lock(&room.state);
+            let waiting = room.waiting(&st);
+            waiting
+                .iter()
+                .find(|r| r.requester == requester)
+                .map(|r| r.person)
+        };
         for who in [Some(requester), person].into_iter().flatten() {
             lock(&self.store).add_declined(&room.id, &who, now_ms())?;
             lock(&room.declined).insert(who);
         }
+        self.drop_remote_request(room, &requester);
         self.close_request(room, &requester, JoinReply::Denied)
     }
 
@@ -3127,11 +3240,13 @@ impl Inner {
         let mut devices: Vec<PublicKey> = lock(&self.known_siblings).iter().copied().collect();
         devices.push(self.me);
         let rooms: Vec<Arc<Room>> = lock(&self.rooms).values().cloned().collect();
+        // Each lock let go before the next is taken: a guard made inside the struct below
+        // would be held to the end of it.
+        let name = lock(&self.name).clone();
+        let joined = lock(&self.store).profile_rooms().unwrap_or_default();
         ProfileState {
-            name: lock(&self.name)
-                .clone()
-                .map(|name| (name, self.name_ts.load(Ordering::Relaxed))),
-            rooms: lock(&self.store).profile_rooms().unwrap_or_default(),
+            name: name.map(|name| (name, self.name_ts.load(Ordering::Relaxed))),
+            rooms: joined,
             devices,
             keys: rooms
                 .iter()
@@ -3139,15 +3254,46 @@ impl Inner {
                 .collect(),
             requests: rooms
                 .iter()
-                .filter(|r| r.secret.is_some())
+                .filter(|r| r.signing_key().is_some())
                 .map(|r| {
                     let st = lock(&r.state);
                     (r.id, st.join_requests.iter().map(ask).collect::<Vec<_>>())
                 })
                 .filter(|(_, list)| !list.is_empty())
                 .collect(),
+            gates: rooms
+                .iter()
+                .filter(|r| r.secret.is_some())
+                .map(|r| (r.id, *lock(&r.invite), r.accepting.load(Ordering::Relaxed)))
+                .collect(),
+            declined: rooms
+                .iter()
+                .filter(|r| r.signing_key().is_some())
+                .map(|r| {
+                    let (cleared, who) = self.declined_state(&r.id);
+                    (r.id, cleared, who)
+                })
+                .filter(|(_, cleared, who)| *cleared > 0 || !who.is_empty())
+                .collect(),
+            hosting: rooms
+                .iter()
+                .filter(|r| r.key_copy.get().is_some() && lock(&r.router).is_some())
+                .map(|r| r.id)
+                .collect(),
             old: false,
         }
+    }
+
+    /// When a room's list of people turned away was last emptied, and who is on it since.
+    fn declined_state(&self, room: &RoomId) -> (u64, Declined) {
+        let store = lock(&self.store);
+        let cleared = store
+            .kv_get(&format!("declined_cleared:{room}"))
+            .ok()
+            .flatten()
+            .and_then(|b| <[u8; 8]>::try_from(b).ok())
+            .map_or(0, u64::from_le_bytes);
+        (cleared, store.declined_since(room).unwrap_or_default())
     }
 
     /// Tells the person's other devices how things stand here.
@@ -3335,6 +3481,7 @@ impl Inner {
                     we_dialed,
                     modern: false,
                     keys: HashSet::new(),
+                    hosting: HashSet::new(),
                 },
             );
         }
@@ -3358,6 +3505,12 @@ impl Inner {
                     {
                         sibling.modern = !state.old;
                         sibling.keys = state.keys.iter().map(|(room, _)| *room).collect();
+                        sibling.hosting = state.hosting.iter().copied().collect();
+                    }
+                    for id in &state.hosting {
+                        if let Some(room) = lock(&self.rooms).get(id) {
+                            room.stood_in.store(true, Ordering::Relaxed);
+                        }
                     }
                     if let Err(err) = self.merge_profile(peer, state).await {
                         warn!("failed to take on changes from another device: {err:#}");
@@ -3451,12 +3604,9 @@ impl Inner {
             // Now the others can count on this device to sign.
             changed = true;
         }
-        // Who is waiting to get into the chatrooms that were made on the sending device.
+        // Who is waiting to get in, as far as the sending device has been asked.
         let rooms: Vec<Arc<Room>> = lock(&self.rooms).values().cloned().collect();
-        for room in rooms {
-            if room.secret.is_some() || lock(&room.state).owner != Some(from) {
-                continue;
-            }
+        for room in &rooms {
             let waiting: Vec<JoinAsk> = theirs
                 .requests
                 .iter()
@@ -3465,12 +3615,84 @@ impl Inner {
                 .unwrap_or_default();
             let differs = {
                 let mut remote = lock(&room.remote_requests);
-                let differs = *remote != waiting;
-                *remote = waiting;
+                let differs = remote.get(&from).map_or(&[][..], |l| &l[..]) != &waiting[..];
+                match waiting.is_empty() {
+                    true => remote.remove(&from),
+                    false => remote.insert(from, waiting),
+                };
                 differs
             };
             if differs {
-                self.emit_room(&room);
+                self.emit_room(room);
+            }
+        }
+        // The invite code and whether requests are taken, from the device the room was
+        // made on to those that may stand in for it.
+        for (id, token, accepting) in theirs.gates.into_iter().take(1024) {
+            let Some(room) = rooms.iter().find(|r| r.id == id) else {
+                continue;
+            };
+            if room.secret.is_some() || room.signing_key().is_none() {
+                continue;
+            }
+            let was = (*lock(&room.invite), room.accepting.load(Ordering::Relaxed));
+            if was == (token, accepting) {
+                continue;
+            }
+            self.set_invite(room, token)?;
+            {
+                let store = lock(&self.store);
+                let key = format!("closed:{id}");
+                match accepting {
+                    true => store.kv_delete(&key)?,
+                    false => store.kv_set(&key, &[1])?,
+                }
+            }
+            room.accepting.store(accepting, Ordering::Relaxed);
+            self.emit_room(room);
+        }
+        // Who has been turned away, so that every device of the owner turns them away.
+        for (id, cleared, who) in theirs.declined.into_iter().take(1024) {
+            let Some(room) = rooms.iter().find(|r| r.id == id) else {
+                continue;
+            };
+            if room.signing_key().is_none() {
+                continue;
+            }
+            let (mine, _) = self.declined_state(&id);
+            let cleared = cleared.max(mine);
+            let mut differs = false;
+            if cleared > mine {
+                let left: HashSet<PublicKey> = {
+                    let store = lock(&self.store);
+                    store.clear_declined_upto(&id, cleared)?;
+                    store.kv_set(&format!("declined_cleared:{id}"), &cleared.to_le_bytes())?;
+                    store.declined(&id)?.into_iter().collect()
+                };
+                *lock(&room.declined) = left;
+                differs = true;
+            }
+            for (person, ts) in who.into_iter().take(4096) {
+                if ts <= cleared || lock(&room.declined).contains(&person) {
+                    continue;
+                }
+                lock(&self.store).add_declined(&id, &person, ts)?;
+                lock(&room.declined).insert(person);
+                differs = true;
+                // Anyone of theirs waiting here has their answer.
+                let waiting: Vec<PublicKey> = lock(&room.state)
+                    .join_requests
+                    .iter()
+                    .filter(|r| r.requester == person || r.person == person)
+                    .map(|r| r.requester)
+                    .collect();
+                for requester in waiting {
+                    self.close_request(room, &requester, JoinReply::Denied)?;
+                }
+            }
+            if differs {
+                self.emit_room(room);
+                changed = true;
             }
         }
         if changed {

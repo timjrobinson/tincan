@@ -782,7 +782,9 @@ async fn a_big_room_is_not_a_full_mesh() {
 #[tokio::test(flavor = "multi_thread")]
 async fn owner_from_any_device() {
     let lookup = MemoryLookup::new();
-    let dirs: Vec<_> = (0..6).map(|_| tempfile::tempdir().unwrap()).collect();
+    let dirs: Vec<_> = (0..8).map(|_| tempfile::tempdir().unwrap()).collect();
+    let frank = node(dirs[6].path(), &lookup, "Frank").await;
+    let gail = node(dirs[7].path(), &lookup, "Gail").await;
     let pc = node(dirs[0].path(), &lookup, "Alice").await;
     let bob = node(dirs[1].path(), &lookup, "Bob").await;
     let carol = node(dirs[2].path(), &lookup, "Carol").await;
@@ -841,6 +843,13 @@ async fn owner_from_any_device() {
     })
     .await;
 
+    // The phone learns the invite code when the PC replaces it.
+    let invite = pc.reset_invite(&code).unwrap().invite;
+    eventually("the new code to reach the phone", || async {
+        room(&phone, &code).invite == invite
+    })
+    .await;
+
     // With the PC gone, the phone signs with its copy of the key.
     pc.shutdown().await;
     drop(pc);
@@ -854,20 +863,54 @@ async fn owner_from_any_device() {
             && room(&carol, &code).channels.iter().any(|c| c.name == "pc-off")
     })
     .await;
-    // Turning someone away needs the device that holds the requests. Letting them in does
-    // not: Erin gets her answer when the PC is back.
-    assert!(phone.deny_join(&code, &erin_id).await.is_err());
-    phone.approve_join(&code, &erin_id).await.unwrap();
-    assert!(room(&phone, &code).join_requests.is_empty());
+    // It also takes the join requests now, and holds people to the current code.
+    let frank_id = frank.id().to_string();
+    // Once it has seen the PC stay away for a moment. Asking sooner works too, but the first
+    // try then goes to where the PC was and takes a while to give up.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    frank.join_room(&code).await.unwrap();
+    eventually("the old code to be refused by the phone", || async {
+        room(&frank, &code).status == "denied"
+    })
+    .await;
+    frank.join_room(&invite).await.unwrap();
+    eventually("Frank's request to reach the phone", || async {
+        room(&phone, &code).join_requests.iter().any(|r| r.id == frank_id)
+    })
+    .await;
+    phone.approve_join(&code, &frank_id).await.unwrap();
+    // Erin asked the PC. She gets her answer from the phone.
+    phone.deny_join(&code, &erin_id).await.unwrap();
+    eventually("Frank to be in and Erin turned away, with the PC off", || async {
+        room(&frank, &code).status == "joined"
+            && room(&erin, &code).status == "denied"
+            && room(&phone, &code).join_requests.is_empty()
+    })
+    .await;
 
+    // The PC takes over again, knowing what the phone decided.
     let pc = node(dirs[0].path(), &lookup, "unused").await;
-    eventually("the PC to catch up and Erin to get in", || async {
+    eventually("the PC to catch up", || async {
         let r = room(&pc, &code);
         r.channels.iter().any(|c| c.name == "pc-off")
             && r.join_requests.is_empty()
-            && room(&erin, &code).status == "joined"
+            && r.declined == 2
+            && r.members.iter().filter(|m| m.active).count() == 3
     })
     .await;
+    erin.join_room(&invite).await.unwrap();
+    eventually("Erin to be turned away by the PC too", || async {
+        room(&erin, &code).status == "denied"
+    })
+    .await;
+    assert!(room(&pc, &code).join_requests.is_empty());
+    eventually("people to reach the PC again", || async {
+        gail.join_room(&invite).await.is_ok()
+            && room(&pc, &code).join_requests.iter().any(|r| r.id == gail.id().to_string())
+    })
+    .await;
+    pc.approve_join(&code, &gail.id().to_string()).await.unwrap();
+    eventually("Gail to be in", || async { room(&gail, &code).status == "joined" }).await;
     // One log still: what the PC signs next follows what the phone signed.
     pc.create_channel(&code, ChannelKind::Text, "back").await.unwrap();
     eventually("everyone to have the same channels", || async {
@@ -875,8 +918,8 @@ async fn owner_from_any_device() {
             room(n, &code).channels.iter().map(|c| c.name.clone()).collect()
         };
         let want = names(&pc);
-        want.len() == 5 && names(&phone) == want && names(&carol) == want && names(&erin) == want
+        want.len() == 5 && names(&phone) == want && names(&carol) == want && names(&gail) == want
     })
     .await;
-    assert_eq!(room(&pc, &code).members.iter().filter(|m| m.active).count(), 3);
+    assert_eq!(room(&pc, &code).members.iter().filter(|m| m.active).count(), 4);
 }
