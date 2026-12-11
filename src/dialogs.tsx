@@ -547,6 +547,50 @@ const STORAGE: [number, string][] = [
   [10240, "10 GB"],
 ];
 
+/// How this computer shows its screen. Only where it can.
+function ScreenSettings() {
+  const settings = useStore((s) => s.settings);
+  const supported = useStore((s) => s.screens.supported);
+  if (!supported) return null;
+  return (
+    <section>
+      <h3>Showing your screen</h3>
+      <div className="row">
+        <span>Picture size</span>
+        <Picker
+          label="Picture size"
+          value={settings.stream_height}
+          options={[
+            [720, "Up to 720p"],
+            [1080, "Up to 1080p"],
+            [1440, "Up to 1440p"],
+            [2160, "Up to 4K"],
+          ]}
+          onChange={(stream_height) => updateSettings({ stream_height })}
+        />
+      </div>
+      <div className="row">
+        <span>Frames a second</span>
+        <Picker
+          label="Frames a second"
+          value={settings.stream_fps}
+          options={[
+            [30, "30"],
+            [60, "60"],
+          ]}
+          onChange={(stream_fps) => updateSettings({ stream_fps })}
+        />
+      </div>
+      <p className="note">
+        Your screen is sent at its own size unless it is larger than this. A larger picture and
+        more frames take more of your processor while you play, and more of your connection:
+        about 6 Mbit/s for 1080p at 60, 9 for 1440p, to each person watching. Nothing is sent
+        while nobody watches. Changes apply the next time you start.
+      </p>
+    </section>
+  );
+}
+
 /// What voice is played on and which microphone it uses. Asked of the system each time
 /// Settings opens, so a headset plugged in since then is there.
 function SoundSettings() {
@@ -842,6 +886,7 @@ function Settings({ onClose }: { onClose: () => void }) {
         </section>
         <Security />
         {inTauri && <SoundSettings />}
+        <ScreenSettings />
         <DataSettings />
         {app && (
           <section>

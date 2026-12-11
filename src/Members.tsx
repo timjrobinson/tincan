@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { inTauri, type Member, type Room } from "./api";
 import { useDialog } from "./App";
-import { run, setVolume, toggleIgnored, useStore } from "./store";
+import { run, setVolume, toggleIgnored, useStore, watchStream } from "./store";
 import { Avatar, Icon, useDismiss, Who } from "./ui";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -145,6 +145,15 @@ function MemberMenu({ room, member, ignored }: { room: Room; member: Member; ign
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const openDialog = useDialog();
+  // What they are showing of their screen, if it is to the voice channel we are in.
+  const voice = useStore((s) => s.voice);
+  const watching = useStore((s) => s.watching?.device);
+  const stream = inTauri
+    ? room.voice.find(
+        (v) =>
+          v.member === member.id && v.stream !== null && voice?.room === room.id && voice.channel === v.channel,
+      )
+    : undefined;
   useDismiss(open, ref, () => setOpen(false));
   return (
     <div className="member-menu" ref={ref}>
@@ -159,6 +168,17 @@ function MemberMenu({ room, member, ignored }: { room: Room; member: Member; ign
       </button>
       {open && (
         <div className="menu" role="menu">
+          {stream && stream.id !== watching && (
+            <button
+              role="menuitem"
+              onClick={() => {
+                setOpen(false);
+                watchStream(room.id, stream.id);
+              }}
+            >
+              Watch stream
+            </button>
+          )}
           <button
             role="menuitem"
             onClick={() => {

@@ -17,7 +17,13 @@ mod update;
 mod tray;
 #[cfg(desktop)]
 mod tv;
+#[cfg(desktop)]
+mod stream;
+#[cfg(mobile)]
+#[path = "stream_mobile.rs"]
+mod stream;
 mod voice;
+mod watch;
 
 const EVENT: &str = "tincan-event";
 
@@ -62,6 +68,7 @@ async fn start(app: &AppHandle, password: Option<String>) -> anyhow::Result<()> 
         return Ok(());
     }
     forward_events(&node, app.clone());
+    stream::spawn(node.clone(), app.clone());
     voice::spawn(node, app.clone());
     Ok(())
 }
@@ -115,6 +122,8 @@ pub fn run() {
         .on_window_event(tray::on_window_event);
     let app = builder
         .manage(update::Pending::default())
+        .manage(std::sync::Arc::new(stream::Showing::default()))
+        .manage(watch::Watching::default())
         .setup(|app| {
             // Set TINCAN_DATA_DIR to run a second, separate identity on the same computer.
             let data_dir = match std::env::var_os("TINCAN_DATA_DIR") {
@@ -139,6 +148,11 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             api,
             voice::audio_devices,
+            stream::stream_info,
+            stream::stream_start,
+            stream::stream_stop,
+            watch::stream_watch,
+            watch::stream_unwatch,
             update::app_info,
             update::check_update,
             update::install_update

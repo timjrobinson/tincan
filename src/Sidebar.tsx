@@ -1,7 +1,19 @@
 import { useRef, useState } from "react";
-import { copyText, installUpdate, inTauri, type Room } from "./api";
+import { copyText, installUpdate, inTauri, type Room, type VoiceParticipant } from "./api";
 import { useDialog } from "./App";
-import { currentChannel, isUnread, run, selectChannel, toast, toggleRoomMuted, useStore } from "./store";
+import {
+  currentChannel,
+  isUnread,
+  run,
+  selectChannel,
+  showScreen,
+  stopShowing,
+  stopWatching,
+  toast,
+  toggleRoomMuted,
+  useStore,
+  watchStream,
+} from "./store";
 import { Volume } from "./Members";
 import { Avatar, Icon, shortId, useDismiss, Who } from "./ui";
 
@@ -148,17 +160,29 @@ function Channels({ room }: { room: Room }) {
                 <ul className="voice-people">
                   {people.map((p) => {
                     const name = names.get(p.member) ?? shortId(p.member);
+                    const who = (
+                      <>
+                        <Avatar
+                          id={p.member}
+                          name={name}
+                          size={22}
+                          speaking={!!speaking[p.id] && !p.muted}
+                        />
+                        <span>{name}</span>
+                      </>
+                    );
                     return (
                       <li key={p.id}>
-                        <Who id={p.member} name={name} className="voice-who">
-                          <Avatar
-                            id={p.member}
-                            name={name}
-                            size={22}
-                            speaking={!!speaking[p.id] && !p.muted}
-                          />
-                          <span>{name}</span>
-                        </Who>
+                        {p.stream !== null ? (
+                          // No key picture on resting here: it would cover the menu.
+                          <LiveMenu room={room.id} person={p} name={name} here={here}>
+                            {who}
+                          </LiveMenu>
+                        ) : (
+                          <Who id={p.member} name={name} className="voice-who">
+                            {who}
+                          </Who>
+                        )}
                         {p.muted && <Icon name="mic-off" size={14} />}
                         {inTauri && p.member !== me && !ignored.includes(p.member) && (
                           <VoiceVolume person={p.member} name={name} />
@@ -172,6 +196,69 @@ function Channels({ room }: { room: Room }) {
           );
         })}
     </>
+  );
+}
+
+/// Someone in a voice channel who is showing their screen: their name opens what can be
+/// done about it.
+function LiveMenu({
+  room,
+  person,
+  name,
+  here,
+  children,
+}: {
+  room: string;
+  person: VoiceParticipant;
+  name: string;
+  here: boolean;
+  children: React.ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  const mine = useStore((s) => s.me.device === person.id);
+  const watching = useStore((s) => s.watching?.device === person.id);
+  useDismiss(open, ref, () => setOpen(false));
+  const pick = (fn: () => void) => () => {
+    setOpen(false);
+    fn();
+  };
+  return (
+    <div className="live-menu" ref={ref}>
+      <button
+        className="live-name"
+        onClick={() => setOpen(!open)}
+        aria-expanded={open}
+        aria-label={`${name} is showing their screen`}
+      >
+        {children}
+        <span className="live-badge">Live</span>
+      </button>
+      {open && (
+        <div className="menu" role="menu">
+          {person.stream && <p className="menu-note">{person.stream}</p>}
+          {mine ? (
+            <button role="menuitem" onClick={pick(() => void stopShowing())}>
+              Stop showing your screen
+            </button>
+          ) : watching ? (
+            <button role="menuitem" onClick={pick(stopWatching)}>
+              Stop watching
+            </button>
+          ) : here && inTauri ? (
+            <button role="menuitem" onClick={pick(() => watchStream(room, person.id))}>
+              Watch stream
+            </button>
+          ) : (
+            <p className="menu-note">
+              {inTauri
+                ? "Join this voice channel to watch."
+                : "Streams only play in the Tincan app."}
+            </p>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -204,9 +291,58 @@ function VoiceVolume({ person, name }: { person: string; name: string }) {
 function VoiceBar() {
   const voice = useStore((s) => s.voice);
   const room = useStore((s) => (s.voice ? s.rooms[s.voice.room] : undefined));
+  const screens = useStore((s) => s.screens);
+  const [picking, setPicking] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useDismiss(picking, ref, () => setPicking(false));
   if (!voice || !room) return null;
   const channel = room.channels.find((c) => c.id === voice.channel);
+  const showing = voice.stream !== null;
+  const game = screens.supported && !showing ? screens.game : null;
+  const watchers = voice.viewers.map((id) => room.members.find((m) => m.id === id)?.name ?? shortId(id));
+  const screenButton = () => {
+    if (showing) void stopShowing();
+    else if (screens.sources.length > 1) setPicking(!picking);
+    else void showScreen();
+  };
   return (
+    <div className="voice-dock" ref={ref}>
+      {game && (
+        <button
+          className="primary small game-offer"
+          onClick={() => showScreen(game.source, game.title)}
+          data-tip="Shows the screen it is on to this voice channel"
+        >
+          <Icon name="screen" size={16} />
+          <span>Stream {game.title}</span>
+        </button>
+      )}
+      {showing && (
+        <div className="showing" data-tip={watchers.length ? `Watching: ${watchers.join(", ")}` : undefined}>
+          <span className="live-badge">Live</span>
+          <span className="showing-title">{voice.stream || "Your screen"}</span>
+          <span className="showing-count">
+            {watchers.length === 0 ? "Nobody watching" : `${watchers.length} watching`}
+          </span>
+        </div>
+      )}
+      {picking && (
+        <div className="menu screens" role="menu">
+          {screens.sources.map((s) => (
+            <button
+              key={s.id}
+              role="menuitem"
+              onClick={() => {
+                setPicking(false);
+                void showScreen(s.id);
+              }}
+            >
+              {s.name} · {s.width}×{s.height}
+              {s.primary ? " · main" : ""}
+            </button>
+          ))}
+        </div>
+      )}
     <div className="voice-bar">
       <div className="voice-info">
         <strong>Voice connected</strong>
@@ -215,6 +351,17 @@ function VoiceBar() {
         </span>
         {!inTauri && <span className="hint">Presence only: no audio in the browser dev client</span>}
       </div>
+      {screens.supported && (
+        <button
+          className={`ghost icon-btn${showing ? " live" : ""}`}
+          onClick={screenButton}
+          aria-label={showing ? "Stop showing your screen" : "Show your screen"}
+          aria-pressed={showing}
+          data-tip={showing ? "Stop showing your screen" : "Show your screen"}
+        >
+          <Icon name="screen" />
+        </button>
+      )}
       <button
         className={`ghost icon-btn${voice.muted ? " on" : ""}`}
         onClick={() => run("voice_set_muted", { muted: !voice.muted })}
@@ -232,6 +379,7 @@ function VoiceBar() {
       >
         <Icon name="hangup" />
       </button>
+    </div>
     </div>
   );
 }

@@ -2,6 +2,9 @@ import { useSyncExternalStore } from "react";
 import {
   appInfo,
   invoke,
+  streamInfo,
+  streamStart,
+  streamStop,
   subscribe,
   type AppInfo,
   type AppState,
@@ -11,6 +14,7 @@ import {
   type Profile,
   type Room,
   type Settings,
+  type StreamInfo,
 } from "./api";
 
 const PAGE = 80;
@@ -50,6 +54,10 @@ export type State = {
   /// Version and update status. Null in the browser dev client.
   app: AppInfo | null;
   settings: Settings;
+  /// What this computer can show of its screen, and the game it has noticed.
+  screens: StreamInfo;
+  /// The stream on screen: whose device, in which chatroom.
+  watching: { room: string; device: string } | null;
 };
 
 let state: State = {
@@ -77,7 +85,11 @@ let state: State = {
     volumes: {},
     audio_out: "",
     audio_in: "",
+    stream_height: 1440,
+    stream_fps: 60,
   },
+  screens: { supported: false, sources: [], game: null },
+  watching: null,
 };
 
 function applyTheme(theme: Theme) {
@@ -314,8 +326,41 @@ async function probeLatest(room: Room) {
   }
 }
 
+async function loadScreens() {
+  try {
+    set({ screens: await streamInfo() });
+  } catch {
+    // Nothing to show with, then.
+  }
+}
+
+/// Shows a screen to the voice channel: the one a game is on under its name, or the one
+/// picked, or the main one.
+export async function showScreen(source?: string, title?: string) {
+  try {
+    await streamStart(source, title);
+  } catch (err) {
+    toast(err instanceof Error ? err.message : String(err));
+  }
+}
+
+export const stopShowing = () => streamStop().catch(() => {});
+
+export function watchStream(room: string, device: string) {
+  set({ watching: { room, device }, pane: null });
+}
+
+export function stopWatching() {
+  if (state.watching) set({ watching: null });
+}
+
 function putRoom(room: Room) {
   set({ rooms: { ...state.rooms, [room.id]: room } });
+  // What we were watching is over once they stop showing or leave the channel.
+  const w = state.watching;
+  if (w?.room === room.id && !room.voice.some((v) => v.id === w.device && v.stream !== null)) {
+    stopWatching();
+  }
   void probeLatest(room);
   if (!state.roomId || !state.rooms[state.roomId]) selectRoom(room.id);
   else if (room.id === state.roomId) ensureThread();
@@ -362,7 +407,22 @@ function onEvent(event: CoreEvent) {
       set({ settings: event.settings });
       break;
     case "my_voice":
+      // Screens may have been plugged in since we last looked.
+      if (event.voice && !state.voice) void loadScreens();
+      if (!event.voice) stopWatching();
       set({ voice: event.voice, speaking: event.voice ? state.speaking : {} });
+      break;
+    case "game":
+      set({ screens: { ...state.screens, game: event.game } });
+      break;
+    case "stream_error":
+      toast(`Showing your screen stopped: ${event.message}`);
+      break;
+    case "stream_ended":
+      if (state.watching?.device === event.device) {
+        stopWatching();
+        toast("The stream ended", "info");
+      }
       break;
     case "speaking":
       set({ speaking: Object.fromEntries(event.ids.map((id) => [id, true as const])) });
@@ -406,6 +466,7 @@ export async function start() {
     await subscribe(onEvent);
     await refresh();
     set({ app: await appInfo().catch(() => null) });
+    void loadScreens();
   } catch (err) {
     set({ failed: err instanceof Error ? err.message : String(err) });
   }

@@ -28,6 +28,10 @@ cargo run -p tincan-dev -- --data-dir /tmp/alice --port 4711
 # (pass an output ID and an input ID from its list to open those instead)
 cargo run -p tincan-audio --features device --example mic-check
 
+# List the screens, say what is in full screen, then capture and encode the main screen for
+# 3 s and report frames and bit rate (arguments: a file for the H.264, lines, frames a second)
+cargo run --release -p tincan-video --features device --example screen-check
+
 # Debug logs from the end-to-end test
 TINCAN_TEST_LOG=1 cargo test -p tincan-core chat_between -- --nocapture
 ```
@@ -41,7 +45,9 @@ sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev
 
 `src-tauri` is a workspace member but not a default member, so plain `cargo build`/`cargo test`
 skip it and work without those packages. Use `-p tincan` to build it directly. Opus is built
-from bundled source by `audiopus_sys` (needs `cmake`).
+from bundled source by `audiopus_sys` (needs `cmake`), and OpenH264 by `openh264-sys2` (needs
+a C++ compiler; with `nasm` on the path it gets its assembly, without it the encoder still
+builds and is several times slower, so install `nasm` before judging speed).
 
 ## Layout
 
@@ -49,7 +55,8 @@ from bundled source by `audiopus_sys` (needs `cmake`).
 | --- | --- | --- |
 | `crates/core` | `tincan-core` | Identity, rooms, signed event log, sync, join approval, voice transport, storage. No UI, no audio devices. |
 | `crates/audio` | `tincan-audio` | Opus encode/decode, jitter buffer, mixer, resampler. Microphone and speakers (cpal) behind the `device` feature. |
-| `src-tauri` | `tincan` | Desktop shell (Tauri 2). One command, one event, plus the glue between core voice and audio devices. |
+| `crates/video` | `tincan-video` | Showing a screen: BGRA to YUV with scaling, H.264 encoding (OpenH264). Screen capture and full-screen game detection behind the `device` feature (X11, Windows). |
+| `src-tauri` | `tincan` | Desktop shell (Tauri 2). One command, one event, plus the glue between core voice and audio devices, and between screen capture and the core. |
 | `crates/devserver` | `tincan-dev` | Development shell: serves `dist/` and the same API over HTTP + server-sent events on localhost. No audio. |
 | `src` | | The interface: React 19 + TypeScript + Vite. Hand-written CSS, no component library. |
 | `site` | | The website: one static page, published to GitHub Pages by `.github/workflows/pages.yml`. |
@@ -186,7 +193,21 @@ Two ALPNs, both length-prefixed postcard frames on one bidirectional stream.
    Version 0.2 ignores them. This is the way to add anything to the peer protocol without
    breaking old clients: a new `PeerMsg` variant makes them drop the connection.
 
-7. Images: the log holds only `Image { hash, size, .. }` (BLAKE3). To get the bytes a peer
+7. Showing a screen. `PeerMsg::Voice` carries a third field, `stream`: the title of what
+   the sender is showing to its voice channel, or nothing. 0.4 reads the longer message
+   (it ignores the tail) and `PeerMsg::decode` reads 0.4's. To watch, a peer in the same
+   voice channel opens another bidirectional stream on the connection and sends one frame
+   holding `WATCH_REQUEST` (told apart from a `BlobRequest` by not being 32 bytes; this
+   stream does not take one of the image slots). The answer is `WatchReply`, then encoded
+   video until either side closes: `[len u32][flags u8][ts u64, microseconds][bytes]` a
+   frame, H.264 in Annex B form, flag 1 on key frames. It is a reliable stream on purpose:
+   a lost frame would spoil every one after it anyway. Each viewer has a queue of
+   `VIEWER_QUEUE` frames (`ViewerQueue`); one who falls behind has it emptied and is sent
+   nothing until the next key frame, which `StreamDemand.key` going up asks the shell for.
+   `StreamDemand.viewers` tells the shell whether to capture at all. Up to `MAX_VIEWERS`,
+   each sent its own copy. Leaving or changing the voice channel ends the stream.
+
+8. Images: the log holds only `Image { hash, size, .. }` (BLAKE3). To get the bytes a peer
    opens another bidirectional stream on the same connection, sends `BlobRequest`, and reads
    a `BlobReply` frame followed by the raw bytes to the end of the stream. `blob_loop` (one
    task per joined room) fetches whatever `room_blobs` lists as missing, from any connected
@@ -299,6 +320,38 @@ because ALSA alone shows a sound server as a single "default" device. Through th
 `low_latency` asks for a 10 ms buffer: the server's own default is a second or two. Speakers
 are opened before the microphone, which can take two seconds to wake.
 
+### Showing a screen
+
+`Node::stream_start(title)` only announces; the shell (`src-tauri/src/stream.rs`) runs a
+`tincan_video::Stream`, a thread that reads the screen (`Capturer`), converts and scales
+(`Converter`: BT.709 limited range; halving, then bilinear), encodes (`codec::Encoder`) and
+hands each frame to `Node::stream_send`. It holds the screen only while `StreamDemand.viewers`
+is above zero, and makes a key frame when `key` changes, at most one every `KEY_GAP`.
+
+- H.264 through OpenH264 in software: constrained baseline, bit-rate mode with frame
+  skipping, no periodic key frames. The crate only offers one slice a picture, which makes
+  the encoder single-threaded, so `Encoder::slice` sets `SM_FIXEDSLCNUM_SLICE` through the
+  raw API after the first (thrown away) frame; that halves the time a frame takes.
+  `bitrate_for` gives about 6 Mbit/s for 1080p at 60. Measured here (Ryzen 5700X3D): a 1080p
+  screen in full motion at 60 a second costs a bit over half a core; a 4K screen sent as
+  1440p reaches about 53 a second. There is no hardware encoder.
+- `Settings.stream_height` (720, 1080, 1440 default, 2160) caps the picture, never enlarges
+  it; `stream_fps` is 30 or 60. Read when a stream starts.
+- Capture is a whole screen, never one window. X11: `XShmGetImage` on the root, with the
+  pointer drawn on from XFixes. Windows: the `windows-capture` crate (Graphics Capture API).
+  `supported()` is false on Wayland, in Steam's game mode, on macOS and on phones, and the
+  interface then offers nothing.
+- `Detector` (polled every 2 s by the shell while in a voice channel) reports the window in
+  front if it is in full screen (`_NET_WM_STATE_FULLSCREEN`; on Windows, covering its
+  monitor), is not ours and is not in `NOT_GAMES` (browsers, players, terminals). There is
+  no list of games: it is a guess. It goes on reporting that window while it exists, since
+  pressing the button means leaving the game. The stream is of the screen the game is on.
+- Watching: `watch.rs` hands the frames `Node::stream_watch` receives to the window over a
+  Tauri `Channel` as raw bytes, and `Stream.tsx` decodes them with WebCodecs
+  (`VideoDecoder`, codec string read from the SPS) onto a canvas. No `VideoDecoder`, no
+  stream: the stage says so. If decoding falls behind or fails it starts watching again,
+  which brings a fresh key frame. Measured on one machine: about three frames behind.
+
 ### UI contract
 
 The UI calls `invoke(cmd, args)` and listens for events. In Tauri that is the `api` command and
@@ -318,7 +371,15 @@ Events (`UiEvent`, tagged by `type`): `profile`, `room` (a full `RoomView` snaps
 non-message change), `room_removed`, `message`, `my_voice`, `image` (a missing image arrived), `settings`, `resync`
 (sent by the core when messages were deleted).
 The shells add `speaking`,
-`audio_error`, `update_ready` and `resync` (events were dropped: refetch everything).
+`audio_error`, `update_ready` and `resync` (events were dropped: refetch everything), and for
+streams `game` (what is in full screen, or null), `stream_error` and `stream_ended`.
+
+Streams are Tauri-only commands like the updater's, not part of `api.rs`: `stream_info`
+(whether this computer can show its screen, its screens, the game noticed), `stream_start`
+(`source`, `title`, both optional), `stream_stop`, `stream_watch` (`room`, `device`, a
+`Channel` for the frames) and `stream_unwatch`. One stream is watched at a time. A
+`VoiceParticipant` has `stream` (a title) while its device is showing; `MyVoiceView` has
+`stream` and `viewers` (people). The dev server shows who is live but cannot show or watch.
 
 In views, member and message-author IDs are **person** IDs, and `me.id` is the person
 (`me.device` is this device). Where a device matters it is separate: a join request's `id` is
@@ -379,6 +440,17 @@ the mixer; the mixer plays the 8 most recent speakers at most.
   `locked` and `unlock` themselves, and the UI shows `Lock.tsx` and reloads once unlocked.
   It is asked for at start only: there is no locking again while running, no biometric
   unlock, and no recovery if it is forgotten.
+- The Windows half of `crates/video` (`screen/windows.rs`) was written on Linux and only
+  type-checked: `cargo clippy -p tincan-video --no-default-features --features device
+  --target x86_64-pc-windows-msvc` (leaving the codec out, which needs a C++ compiler for
+  the target). It has never run.
+- To try streaming without a second machine or windows popping up: run two copies of
+  `target/debug/tincan` (with vite on :1420) on an `Xvfb` display with different
+  `TINCAN_DATA_DIR`s, with `XDG_RUNTIME_DIR` pointed at an empty directory and
+  `PULSE_SERVER=unix:/nonexistent` so they cannot open the real microphone and speakers
+  and howl at each other. Seed the two identities and their chatroom first with
+  `tincan-dev` and `curl`. `xdotool` clicks and `ffmpeg -f x11grab` screenshots do the rest;
+  a window marked `_NET_WM_STATE_FULLSCREEN` with `xprop` stands in for a game.
 - **No `title` attributes and no `<select>`.** WebKitGTK draws both as separate system
   windows, and Steam's game mode (gamescope) treats a new window as the app's window and
   rearranges the screen. Use `data-tip` (shown by `Tips` in `ui.tsx`) and `Picker`.
@@ -493,9 +565,16 @@ the mixer; the mixer plays the 8 most recent speakers at most.
   the reducer.
 - `crates/audio` unit tests cover the codec round trip with packet loss, DTX, mixing range and
   the resampler.
+- `crates/video` unit tests cover the colours and scaling of the conversion and an encode
+  and decode round trip, with and without slices. `showing_a_screen` in `e2e.rs` covers the
+  transport: who may watch, key frames first, a viewer who falls behind, stopping.
+- Streaming was run once end to end on Linux/X11 (two copies of the app on a virtual
+  display): start from the button and from a detected full-screen window, watch, full
+  window, stop, leave voice.
 - UI changes can be checked in a browser against two `tincan-dev` instances on different ports
   and data dirs (they talk over the real iroh network).
-- Not covered by anything automated: actual audio between two machines.
+- Not covered by anything automated: actual audio between two machines, and anything of
+  streaming between two machines or on Windows.
 
 ## Not built yet
 
@@ -512,6 +591,13 @@ the mixer; the mixer plays the 8 most recent speakers at most.
 - Detecting a metered connection: data saver is a switch, on by default on phones.
 - Notifications, message editing and deletion, typing indicators.
 - Push to talk, echo cancellation, deafen.
+- For streams: the game's sound (viewers hear only the voice channel); a hardware encoder
+  (NVENC, VAAPI, Media Foundation, VideoToolbox), which is what would make 4K at 60 and a
+  smaller cost while playing possible; showing the screen on Wayland (needs the
+  ScreenCast portal and PipeWire), in Steam's game mode and on macOS; one window rather
+  than a whole screen; lowering the bit rate for a viewer with a slow connection (they
+  skip to key frames instead); watching more than one stream at once, or in the browser
+  dev client. A room's member with an old version shows as in voice but never as live.
 - Controller support. In Steam's game mode a friend's Steam Controller moved the pointer but
   its clicks did nothing; cause unknown (the tooltip windows may have been taking focus).
 - Replacing the invite code, pausing requests, letting declined people ask again and

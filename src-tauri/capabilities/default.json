@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "What the main window may do",
   "windows": ["main"],
-  "permissions": ["core:default", "opener:allow-open-url"]
+  "permissions": ["core:default", "opener:allow-open-url", "core:window:allow-set-fullscreen"]
 }

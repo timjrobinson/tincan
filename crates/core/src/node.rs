@@ -2,7 +2,7 @@
 //! direct connection to every other online member of each room.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -21,7 +21,7 @@ use iroh::{
 };
 use serde::{de::DeserializeOwned, Serialize};
 use tokio::{
-    sync::{broadcast, mpsc, oneshot, Notify, Semaphore},
+    sync::{broadcast, mpsc, oneshot, watch, Notify, Semaphore},
     task::{AbortHandle, JoinHandle},
     time::timeout,
 };
@@ -178,6 +178,72 @@ pub enum NetMode {
     Local(MemoryLookup),
 }
 
+/// One encoded picture of a screen being shown: ours on its way out, or one we are watching.
+#[derive(Debug, Clone)]
+pub struct VideoFrame {
+    /// Can be decoded without the frames before it.
+    pub key: bool,
+    /// When it was captured, in microseconds on the sender's own clock.
+    pub ts: u64,
+    pub data: Bytes,
+}
+
+/// What the device showing its screen needs to know about those watching.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct StreamDemand {
+    /// How many are watching. With nobody there is nothing to capture or encode.
+    pub viewers: usize,
+    /// Goes up whenever someone needs a frame that stands on its own: they have just
+    /// started watching, or fell behind and had frames dropped.
+    pub key: u64,
+}
+
+/// Someone watching our screen.
+struct Viewer {
+    conn_id: u64,
+    queue: Arc<ViewerQueue>,
+    /// Nothing is of use to them before the next key frame.
+    need_key: bool,
+}
+
+/// Frames on their way to one viewer. Emptied from the sending side when they fall behind,
+/// which a channel could not do.
+#[derive(Default)]
+struct ViewerQueue {
+    frames: Mutex<VecDeque<VideoFrame>>,
+    wake: Notify,
+    closed: AtomicBool,
+}
+
+impl ViewerQueue {
+    /// The next frame, or `None` once we have stopped sending to them.
+    async fn next(&self) -> Option<VideoFrame> {
+        loop {
+            let waiting = self.wake.notified();
+            if let Some(frame) = lock(&self.frames).pop_front() {
+                return Some(frame);
+            }
+            if self.closed.load(Ordering::Relaxed) {
+                return None;
+            }
+            waiting.await;
+        }
+    }
+}
+
+impl Drop for Viewer {
+    fn drop(&mut self) {
+        self.queue.closed.store(true, Ordering::Relaxed);
+        self.queue.wake.notify_one();
+    }
+}
+
+/// Frames waiting to be written to one viewer: about a second. One who falls further
+/// behind than that skips ahead to the next key frame.
+const VIEWER_QUEUE: usize = 60;
+/// How long one frame may take to reach a viewer before they are given up on.
+const VIDEO_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// An opus frame from someone in our voice channel.
 #[derive(Debug, Clone)]
 pub struct VoicePacket {
@@ -224,6 +290,9 @@ struct Inner {
     voice: Mutex<MyVoice>,
     voice_tx: mpsc::Sender<VoicePacket>,
     voice_rx: Mutex<Option<mpsc::Receiver<VoicePacket>>>,
+    /// Who is watching our screen, by device.
+    viewers: Mutex<HashMap<PublicKey, Viewer>>,
+    demand: watch::Sender<StreamDemand>,
     conn_ids: AtomicU64,
     settings: Mutex<Settings>,
     /// From the settings, in the form the hot paths want: who is ignored, and how loud
@@ -284,6 +353,8 @@ struct MyVoice {
     at: Option<(RoomId, ChannelId)>,
     muted: bool,
     seq: u32,
+    /// What we are showing of our screen to the channel: its title.
+    stream: Option<String>,
 }
 
 struct Room {
@@ -382,6 +453,8 @@ struct Peer {
     we_dialed: bool,
     voice: Option<ChannelId>,
     muted: bool,
+    /// What it says it is showing of its screen.
+    stream: Option<String>,
     /// Voice frames taken from this peer: a little over the 50 a second there should be.
     voice_rate: Bucket,
     since: Instant,
@@ -557,6 +630,8 @@ impl Node {
             voice: Mutex::new(MyVoice::default()),
             voice_tx,
             voice_rx: Mutex::new(Some(voice_rx)),
+            viewers: Mutex::new(HashMap::new()),
+            demand: watch::channel(StreamDemand::default()).0,
             conn_ids: AtomicU64::new(1),
             settings: Mutex::new(settings),
             ignored: Mutex::new(ignored),
@@ -1140,8 +1215,15 @@ impl Node {
             let mut v = lock(&inner.voice);
             let previous = v.at.replace((room.id, channel));
             v.seq = 0;
+            // What was being shown was for the channel we were in.
+            if previous != v.at {
+                v.stream = None;
+            }
             previous
         };
+        if previous != Some((room.id, channel)) {
+            inner.drop_viewers();
+        }
         if let Some((old, _)) = previous.filter(|(old, _)| *old != room.id) {
             if let Some(old) = lock(&inner.rooms).get(&old).cloned() {
                 inner.announce_voice(&old);
@@ -1154,7 +1236,12 @@ impl Node {
 
     pub fn voice_leave(&self) {
         let inner = &self.0;
-        let previous = lock(&inner.voice).at.take();
+        let previous = {
+            let mut v = lock(&inner.voice);
+            v.stream = None;
+            v.at.take()
+        };
+        inner.drop_viewers();
         if let Some((room, _)) = previous {
             if let Some(room) = lock(&inner.rooms).get(&room).cloned() {
                 inner.announce_voice(&room);
@@ -1203,6 +1290,139 @@ impl Node {
                 let _ = peer.conn.send_datagram(buf.clone());
             }
         }
+    }
+
+    /// Starts showing our screen to the voice channel we are in, under this title. Says
+    /// only that there is something to watch: frames go out with `stream_send`, to those
+    /// who ask.
+    pub fn stream_start(&self, title: &str) -> Result<()> {
+        let inner = &self.0;
+        let title: String = title
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(MAX_STREAM_TITLE)
+            .collect();
+        let room = {
+            let mut v = lock(&inner.voice);
+            let Some((room, _)) = v.at else {
+                bail!("join a voice channel first");
+            };
+            v.stream = Some(title.trim().to_string());
+            room
+        };
+        if let Some(room) = lock(&inner.rooms).get(&room).cloned() {
+            inner.announce_voice(&room);
+        }
+        inner.emit_my_voice();
+        Ok(())
+    }
+
+    pub fn stream_stop(&self) {
+        let inner = &self.0;
+        let at = {
+            let mut v = lock(&inner.voice);
+            if v.stream.take().is_none() {
+                return;
+            }
+            v.at
+        };
+        inner.drop_viewers();
+        if let Some((room, _)) = at {
+            if let Some(room) = lock(&inner.rooms).get(&room).cloned() {
+                inner.announce_voice(&room);
+            }
+        }
+        inner.emit_my_voice();
+    }
+
+    /// How many are watching, and whether any of them needs a key frame.
+    pub fn stream_demand(&self) -> watch::Receiver<StreamDemand> {
+        self.0.demand.subscribe()
+    }
+
+    /// Hands one encoded frame to everyone watching.
+    pub fn stream_send(&self, frame: VideoFrame) {
+        let inner = &self.0;
+        let mut behind = false;
+        for viewer in lock(&inner.viewers).values_mut() {
+            if viewer.need_key && !frame.key {
+                continue;
+            }
+            viewer.need_key = false;
+            let mut frames = lock(&viewer.queue.frames);
+            if frames.len() >= VIEWER_QUEUE {
+                // Too slow for this: what is waiting for them is let go, and they pick up
+                // again at the next frame that stands on its own.
+                frames.clear();
+                viewer.need_key = !frame.key;
+                behind |= viewer.need_key;
+            }
+            if !viewer.need_key {
+                frames.push_back(frame.clone());
+                viewer.queue.wake.notify_one();
+            }
+        }
+        if behind {
+            inner.demand.send_modify(|d| d.key += 1);
+        }
+    }
+
+    /// Starts watching what a device in our voice channel is showing. The frames come out
+    /// of the receiver, beginning with a key frame; dropping it stops watching, and it
+    /// ends by itself when they stop showing or cannot be reached.
+    pub async fn stream_watch(&self, room: &str, device: &str) -> Result<mpsc::Receiver<VideoFrame>> {
+        let inner = &self.0;
+        let room = inner.room(room)?;
+        let device: PublicKey = device.parse().map_err(|_| anyhow!("bad device id"))?;
+        let conn = lock(&room.peers)
+            .get(&device)
+            .filter(|p| p.stream.is_some())
+            .map(|p| p.conn.clone())
+            .context("they are not showing their screen")?;
+        let (mut send, mut recv) = timeout(HANDSHAKE_TIMEOUT, async {
+            let (mut send, mut recv) = conn.open_bi().await?;
+            send.write_all(&(WATCH_REQUEST.len() as u32).to_le_bytes()).await?;
+            send.write_all(WATCH_REQUEST).await?;
+            let reply: WatchReply = read_frame(&mut recv).await?;
+            match reply {
+                WatchReply::Ok { codec } if codec == "h264" => anyhow::Ok((send, recv)),
+                WatchReply::Ok { .. } => bail!("their stream is in a form this version cannot show"),
+                WatchReply::No => bail!("their stream is not open to you: join their voice channel"),
+            }
+        })
+        .await
+        .context("they did not answer")??;
+        let (tx, rx) = mpsc::channel(VIEWER_QUEUE);
+        tokio::spawn(async move {
+            let read = async {
+                loop {
+                    let mut head = [0u8; 13];
+                    recv.read_exact(&mut head).await?;
+                    let len = u32::from_le_bytes([head[0], head[1], head[2], head[3]]) as usize;
+                    ensure!(len <= MAX_VIDEO_FRAME, "frame too large");
+                    let mut data = vec![0u8; len];
+                    recv.read_exact(&mut data).await?;
+                    let frame = VideoFrame {
+                        key: head[4] & VIDEO_KEY != 0,
+                        ts: u64::from_le_bytes(head[5..13].try_into().expect("8 bytes")),
+                        data: data.into(),
+                    };
+                    // Waits if the frames are not being taken, which the sender notices.
+                    if tx.send(frame).await.is_err() {
+                        break;
+                    }
+                }
+                anyhow::Ok(())
+            };
+            tokio::select! {
+                _ = read => {}
+                _ = tx.closed() => {}
+            }
+            // Tells the other end we are no longer watching.
+            let _ = send.finish();
+            let _ = recv.stop(0u32.into());
+        });
+        Ok(rx)
     }
 }
 
@@ -1326,12 +1546,38 @@ impl Inner {
     }
 
     fn my_voice_view(&self) -> Option<MyVoiceView> {
-        let v = lock(&self.voice);
-        v.at.map(|(room, channel)| MyVoiceView {
+        let (at, muted, stream) = {
+            let v = lock(&self.voice);
+            (v.at, v.muted, v.stream.clone())
+        };
+        let (room, channel) = at?;
+        let mut viewers: Vec<String> = Vec::new();
+        if stream.is_some() {
+            let watching: Vec<PublicKey> = lock(&self.viewers).keys().copied().collect();
+            if let Some(room) = lock(&self.rooms).get(&room).cloned() {
+                let st = lock(&room.state);
+                for device in watching {
+                    let person = st.person_of(&device).to_string();
+                    if !viewers.contains(&person) {
+                        viewers.push(person);
+                    }
+                }
+            }
+            viewers.sort();
+        }
+        Some(MyVoiceView {
             room: room.to_string(),
             channel,
-            muted: v.muted,
+            muted,
+            stream,
+            viewers,
         })
+    }
+
+    /// Stops sending our screen to everyone watching it.
+    fn drop_viewers(&self) {
+        lock(&self.viewers).clear();
+        self.demand.send_modify(|d| d.viewers = 0);
     }
 
     fn emit_my_voice(&self) {
@@ -1348,21 +1594,23 @@ impl Inner {
                 peers.keys().copied().collect(),
                 peers
                     .iter()
-                    .filter_map(|(id, p)| p.voice.map(|channel| (*id, channel, p.muted)))
+                    .filter_map(|(id, p)| {
+                        p.voice.map(|channel| (*id, channel, p.muted, p.stream.clone()))
+                    })
                     .collect(),
             )
         };
         {
             let v = lock(&self.voice);
             if let Some((_, channel)) = v.at.filter(|(r, _)| *r == room.id) {
-                in_voice.push((self.me, channel, v.muted));
+                in_voice.push((self.me, channel, v.muted, v.stream.clone()));
             }
         }
         // And those we only hear about through others, in a room too big for a full mesh.
         for (id, seen) in lock(&room.voice_seen).iter() {
             if let Some(channel) = seen.live() {
                 if *id != self.me && !online.contains(id) {
-                    in_voice.push((*id, channel, seen.muted));
+                    in_voice.push((*id, channel, seen.muted, None));
                 }
             }
         }
@@ -1429,11 +1677,12 @@ impl Inner {
             voice: in_voice
                 .into_iter()
                 .filter(|(id, ..)| joined && (*id == self.me || st.is_active(id)))
-                .map(|(id, channel, muted)| VoiceParticipant {
+                .map(|(id, channel, muted, stream)| VoiceParticipant {
                     id: id.to_string(),
                     member: st.person_of(&id).to_string(),
                     channel,
                     muted,
+                    stream,
                 })
                 .collect(),
         }
@@ -1797,12 +2046,14 @@ impl Inner {
             let mut v = lock(&self.voice);
             if v.at.is_some_and(|(r, _)| r == room.id) {
                 v.at = None;
+                v.stream = None;
                 true
             } else {
                 false
             }
         };
         if was_here {
+            self.drop_viewers();
             self.emit_my_voice();
         }
     }
@@ -2752,6 +3003,7 @@ impl Inner {
                     we_dialed,
                     voice: None,
                     muted: false,
+                    stream: None,
                     voice_rate: Bucket::new(100.0, 75.0),
                     since: Instant::now(),
                 },
@@ -2811,7 +3063,21 @@ impl Inner {
                     };
                     let (inner, r, upload) = (inner.clone(), r.clone(), upload.clone());
                     tokio::spawn(async move {
-                        if let Err(err) = inner.serve_blob(&r, send, recv, &upload).await {
+                        let mut recv = recv;
+                        let Ok(Ok(request)) =
+                            timeout(HANDSHAKE_TIMEOUT, read_frame_bytes(&mut recv)).await
+                        else {
+                            return;
+                        };
+                        if request == WATCH_REQUEST {
+                            // Lasts as long as they watch: not one of the image slots.
+                            drop(slot);
+                            if let Err(err) = inner.serve_watch(&r, peer, conn_id, send, recv).await {
+                                debug!("stopped sending video: {err:#}");
+                            }
+                            return;
+                        }
+                        if let Err(err) = inner.serve_blob(&r, &request, send, &upload).await {
                             debug!("image request failed: {err:#}");
                         }
                         drop(slot);
@@ -2834,9 +3100,8 @@ impl Inner {
         let mut sync: Option<JoinHandle<()>> = None;
         let mut last_gap_request: Option<Instant> = None;
         loop {
-            let msg: PeerMsg = match read_frame(&mut recv).await {
-                Ok(msg) => msg,
-                Err(_) => break,
+            let Ok(msg) = read_frame_bytes(&mut recv).await.and_then(|b| PeerMsg::decode(&b)) else {
+                break;
             };
             match msg {
                 PeerMsg::Hello { .. } => break,
@@ -2884,7 +3149,7 @@ impl Inner {
                         tokio::time::sleep(wait.min(Duration::from_secs(30))).await;
                     }
                 }
-                PeerMsg::Voice { channel, muted } => {
+                PeerMsg::Voice { channel, muted, stream } => {
                     let wait = voice_changes.take(1.0);
                     if !wait.is_zero() {
                         tokio::time::sleep(wait).await;
@@ -2893,7 +3158,15 @@ impl Inner {
                         if p.conn_id == conn_id {
                             p.voice = channel;
                             p.muted = muted;
+                            p.stream = stream
+                                .filter(|_| channel.is_some())
+                                .map(|title| title.chars().take(MAX_STREAM_TITLE).collect());
                         }
+                    }
+                    // Our screen is for those in the channel with us.
+                    let ours = lock(&self.voice).at.filter(|(r, _)| *r == room.id);
+                    if ours.map(|(_, c)| c) != channel {
+                        self.drop_viewer(peer, conn_id);
                     }
                     self.emit_room(room);
                 }
@@ -2918,6 +3191,7 @@ impl Inner {
             }
         };
         if removed {
+            self.drop_viewer(peer, conn_id);
             self.emit_room(room);
         }
     }
@@ -2931,6 +3205,7 @@ impl Inner {
             .map(|(_, channel)| PeerMsg::Voice {
                 channel: Some(channel),
                 muted: v.muted,
+                stream: v.stream.clone(),
             })
     }
 
@@ -2939,6 +3214,7 @@ impl Inner {
         let msg = self.voice_msg(room).unwrap_or(PeerMsg::Voice {
             channel: None,
             muted: false,
+            stream: None,
         });
         for peer in lock(&room.peers).values() {
             peer.send(msg.clone());
@@ -3446,13 +3722,11 @@ impl Inner {
     async fn serve_blob(
         &self,
         room: &Room,
+        request: &[u8],
         mut send: SendStream,
-        mut recv: RecvStream,
         upload: &Mutex<Bucket>,
     ) -> Result<()> {
-        let req: BlobRequest = timeout(HANDSHAKE_TIMEOUT, read_frame(&mut recv))
-            .await
-            .context("timed out")??;
+        let req: BlobRequest = postcard::from_bytes(request)?;
         let have = lock(&self.store)
             .blob_ref(&room.id, &req.hash)?
             .is_some_and(|(_, have)| have);
@@ -3477,6 +3751,107 @@ impl Inner {
         // Until the other end has it all: dropping the stream first would cut it short.
         let _ = timeout(BLOB_TIMEOUT, send.stopped()).await;
         Ok(())
+    }
+
+    /// Sends what we are showing of our screen to a member who asked, for as long as they
+    /// keep the stream open and we keep showing.
+    async fn serve_watch(
+        &self,
+        room: &Room,
+        peer: PublicKey,
+        conn_id: u64,
+        mut send: SendStream,
+        mut recv: RecvStream,
+    ) -> Result<()> {
+        // To those in the channel with us, and no more of them than we can send to.
+        let showing = {
+            let v = lock(&self.voice);
+            v.at.filter(|(r, _)| *r == room.id && v.stream.is_some())
+                .map(|(_, channel)| channel)
+        };
+        let allowed = showing.is_some()
+            && lock(&room.peers)
+                .get(&peer)
+                .is_some_and(|p| p.conn_id == conn_id && p.voice == showing);
+        let queue = Arc::new(ViewerQueue::default());
+        let admitted = allowed && {
+            let mut viewers = lock(&self.viewers);
+            let room_for_one = viewers.len() < MAX_VIEWERS || viewers.contains_key(&peer);
+            if room_for_one {
+                // Asking again replaces what they were being sent before.
+                viewers.insert(
+                    peer,
+                    Viewer {
+                        conn_id,
+                        queue: queue.clone(),
+                        need_key: true,
+                    },
+                );
+            }
+            room_for_one
+        };
+        if !admitted {
+            write_frame(&mut send, &WatchReply::No).await?;
+            send.finish()?;
+            return Ok(());
+        }
+        let viewers = lock(&self.viewers).len();
+        self.demand.send_modify(|d| {
+            d.viewers = viewers;
+            d.key += 1;
+        });
+        self.emit_my_voice();
+
+        let sending = async {
+            write_frame(&mut send, &WatchReply::Ok { codec: "h264".into() }).await?;
+            while let Some(frame) = queue.next().await {
+                let mut head = [0u8; 13];
+                head[..4].copy_from_slice(&(frame.data.len() as u32).to_le_bytes());
+                head[4] = if frame.key { VIDEO_KEY } else { 0 };
+                head[5..].copy_from_slice(&frame.ts.to_le_bytes());
+                timeout(VIDEO_WRITE_TIMEOUT, async {
+                    send.write_all(&head).await?;
+                    send.write_all(&frame.data).await
+                })
+                .await
+                .context("timed out")??;
+            }
+            anyhow::Ok(())
+        };
+        let result = tokio::select! {
+            result = sending => result,
+            // They closed their side: no longer watching.
+            _ = recv.read_to_end(64) => Ok(()),
+        };
+        let _ = send.finish();
+        // Unless they have asked again since and this is no longer their place.
+        let gone = {
+            let mut viewers = lock(&self.viewers);
+            let ours = viewers.get(&peer).is_some_and(|v| Arc::ptr_eq(&v.queue, &queue));
+            if ours {
+                viewers.remove(&peer);
+            }
+            ours.then(|| viewers.len())
+        };
+        if let Some(left) = gone {
+            self.demand.send_modify(|d| d.viewers = left);
+            self.emit_my_voice();
+        }
+        result
+    }
+
+    /// Stops sending our screen to one device, if that is its connection.
+    fn drop_viewer(&self, peer: PublicKey, conn_id: u64) {
+        let left = {
+            let mut viewers = lock(&self.viewers);
+            if viewers.get(&peer).is_none_or(|v| v.conn_id != conn_id) {
+                return;
+            }
+            viewers.remove(&peer);
+            viewers.len()
+        };
+        self.demand.send_modify(|d| d.viewers = left);
+        self.emit_my_voice();
     }
 
     // -----------------------------------------------------------------------------------

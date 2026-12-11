@@ -18,7 +18,14 @@ export type Member = {
 /// `id` is the device asking, which is what to approve or deny; `person` is who it belongs to.
 export type JoinRequest = { id: string; person: string; name: string; ts: number };
 /// `id` is the device in the channel, `member` the person it belongs to.
-export type VoiceParticipant = { id: string; member: string; channel: number; muted: boolean };
+/// `stream` is set while the device is showing its screen to the channel: what it calls it.
+export type VoiceParticipant = {
+  id: string;
+  member: string;
+  channel: number;
+  muted: boolean;
+  stream: string | null;
+};
 export type RoomStatus = "joined" | "pending" | "denied" | "removed";
 export type Room = {
   id: string;
@@ -73,10 +80,26 @@ export type Settings = {
   /// The chosen output and microphone, as `audioDevices` names them. Empty: the default.
   audio_out: string;
   audio_in: string;
+  /// How this device shows its screen: lines at most (720, 1080, 1440, 2160) and frames a
+  /// second (30, 60).
+  stream_height: number;
+  stream_fps: number;
 };
 /// `id` is the person, the same on all of their devices; `device` is this one.
 export type Profile = { id: string; device: string; name: string | null; devices: number };
-export type MyVoice = { room: string; channel: number; muted: boolean };
+/// `stream` is set while this device shows its screen; `viewers` are the people watching.
+export type MyVoice = {
+  room: string;
+  channel: number;
+  muted: boolean;
+  stream: string | null;
+  viewers: string[];
+};
+/// A screen of this computer that can be shown.
+export type Screen = { id: string; name: string; width: number; height: number; primary: boolean };
+/// Something in full screen that looks worth showing, and the screen it is on.
+export type Game = { title: string; source: string };
+export type StreamInfo = { supported: boolean; sources: Screen[]; game: Game | null };
 export type AppState = { me: Profile; rooms: Room[]; voice: MyVoice | null; settings: Settings };
 
 export type CoreEvent =
@@ -90,6 +113,9 @@ export type CoreEvent =
   | { type: "speaking"; ids: string[] }
   | { type: "audio_error"; message: string }
   | { type: "update_ready"; version: string }
+  | { type: "game"; game: Game | null }
+  | { type: "stream_error"; message: string }
+  | { type: "stream_ended"; device: string }
   | { type: "resync" };
 
 export const inTauri = "__TAURI_INTERNALS__" in window;
@@ -158,10 +184,10 @@ export async function copyText(text: string) {
 export type AppInfo = { version: string; updates: boolean; update_ready: string | null };
 
 // The desktop app's own commands. The browser dev client has no installer to update.
-async function shell<T>(cmd: string): Promise<T> {
+async function shell<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   const { invoke } = await import("@tauri-apps/api/core");
   try {
-    return await invoke<T>(cmd);
+    return await invoke<T>(cmd, args);
   } catch (err) {
     throw new Error(String(err));
   }
@@ -178,3 +204,33 @@ export const appInfo = () =>
 export const checkUpdate = () => shell<string | null>("check_update");
 /// Installs the downloaded update and restarts the app.
 export const installUpdate = () => shell<void>("install_update");
+
+/// Whether this computer can show its screen, and what there is to show. Only the desktop
+/// app can; the browser dev client and phones cannot.
+export const streamInfo = () =>
+  inTauri
+    ? shell<StreamInfo>("stream_info")
+    : Promise.resolve<StreamInfo>({ supported: false, sources: [], game: null });
+/// Starts showing a screen (the main one unless told which) to the voice channel we are in.
+export const streamStart = (source?: string, title?: string) =>
+  shell<void>("stream_start", { source: source ?? null, title: title ?? null });
+export const streamStop = () => shell<void>("stream_stop");
+
+/// Starts watching what a device in our voice channel is showing. Every encoded frame is
+/// handed to `onFrame`: a byte of flags (1: key frame), eight of timestamp (microseconds,
+/// little endian), then H.264. Watching something else, or `streamUnwatch`, ends it.
+export async function streamWatch(room: string, device: string, onFrame: (frame: ArrayBuffer) => void) {
+  const { invoke, Channel } = await import("@tauri-apps/api/core");
+  const frames = new Channel<ArrayBuffer | Uint8Array | number[]>();
+  frames.onmessage = (data) => {
+    if (data instanceof ArrayBuffer) onFrame(data);
+    else if (data instanceof Uint8Array) onFrame(data.slice().buffer);
+    else onFrame(new Uint8Array(data).buffer);
+  };
+  try {
+    await invoke("stream_watch", { room, device, frames });
+  } catch (err) {
+    throw new Error(String(err));
+  }
+}
+export const streamUnwatch = () => shell<void>("stream_unwatch");

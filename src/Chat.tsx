@@ -1,3 +1,4 @@
+import { StreamStage } from "./Stream";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { openExternal, type ImageRef, type Message, type Room } from "./api";
 import { prepareImage, useImage, type Outgoing } from "./images";
@@ -204,6 +205,7 @@ export function Chat({ room }: { room: Room }) {
           <Icon name="people" size={20} />
         </button>
       </header>
+      <StreamStage />
       <div className="messages" ref={scroller} onScroll={onScroll}>
         <div className="messages-inner">
           {thread?.loaded && !thread.more && (

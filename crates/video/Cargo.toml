@@ -1,0 +1,39 @@
+[package]
+name = "tincan-video"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/timjrobinson/tincan"
+publish = false
+description = "Showing a screen in Tincan: capture, scaling and H.264"
+
+[features]
+default = ["codec"]
+# H.264 through OpenH264, built from bundled source (needs a C++ compiler, and `nasm` on
+# x86 or it is built without its assembly and is several times slower).
+codec = ["dep:openh264", "dep:openh264-sys2"]
+# Reading the screen and noticing a game in full screen. X11 on Linux, in pure Rust; the
+# system's capture API on Windows. Nothing elsewhere: `supported()` says so.
+device = ["dep:x11rb", "dep:libc", "dep:windows-capture", "dep:windows"]
+
+[dependencies]
+anyhow = "1"
+openh264 = { version = "0.9", optional = true }
+openh264-sys2 = { version = "0.9", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.14", optional = true, features = ["shm", "xfixes", "randr"] }
+libc = { version = "0.2", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-capture = { version = "2", optional = true }
+windows = { version = "0.62", optional = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[[example]]
+name = "screen-check"
+required-features = ["codec", "device"]

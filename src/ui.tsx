@@ -25,6 +25,14 @@ const paths: Record<string, ReactNode> = {
     <path d="M3.5 14.5c0-1 .3-2 1-2.6C6.3 10.3 9 9.5 12 9.5s5.7.8 7.5 2.4c.7.6 1 1.6 1 2.6v.7c0 .6-.5 1-1.1.9l-2.9-.5a1 1 0 0 1-.8-1v-1.7a11 11 0 0 0-7.4 0v1.7a1 1 0 0 1-.8 1l-2.9.5c-.6.1-1.1-.3-1.1-.9v-.7Z" />
   ),
   plus: <path d="M12 5v14M5 12h14" />,
+  screen: (
+    <>
+      <rect x="3" y="4.5" width="18" height="12" rx="2" />
+      <path d="M8.5 20h7M12 16.5V20" />
+    </>
+  ),
+  expand: <path d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5" />,
+  shrink: <path d="M4 9h5V4M20 9h-5V4M4 15h5v5M20 15h-5v5" />,
   sliders: <path d="M4 8h9M17 8h3M4 16h3M11 16h9M15 5.5v5M9 13.5v5" />,
   copy: (
     <>

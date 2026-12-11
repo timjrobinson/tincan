@@ -14,7 +14,7 @@ mod types;
 pub use api::dispatch;
 pub use iroh::address_lookup::MemoryLookup;
 pub use iroh::PublicKey;
-pub use node::{locked, Config, NetMode, Node, VoicePacket};
+pub use node::{locked, Config, NetMode, Node, StreamDemand, VideoFrame, VoicePacket};
 pub use types::{
     ChannelId, ChannelKind, ChannelView, ImageView, JoinRequestView, MemberView, MessageView, MyVoiceView,
     Policy, ProfileView, RoomView, Settings, StateView, UiEvent, VoiceParticipant,

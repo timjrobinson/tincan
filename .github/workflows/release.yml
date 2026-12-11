@@ -72,7 +72,20 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
             libayatana-appindicator3-dev librsvg2-dev libxdo-dev libasound2-dev \
-            patchelf rpm cmake
+            patchelf rpm cmake nasm
+
+      # The H.264 encoder is built from source and wants an assembler for its fast paths on
+      # x86. Without one it still builds, several times slower.
+      - name: Install nasm (macOS)
+        if: runner.os == 'macOS'
+        run: brew install nasm
+
+      - name: Install nasm (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install nasm -y --no-progress
+          Add-Content $env:GITHUB_PATH "C:\Program Files\NASM"
 
       - uses: actions/setup-node@v7
         with:

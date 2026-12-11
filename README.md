@@ -38,7 +38,10 @@ start Tincan again and the window comes back.
 Linux needs a few system packages first:
 
     sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
-        librsvg2-dev libxdo-dev libasound2-dev
+        librsvg2-dev libxdo-dev libasound2-dev cmake nasm
+
+(`nasm` is optional on every system, but without it the video encoder is built without its
+assembly and showing your screen takes several times the processor.)
 
 Then:
 
@@ -65,6 +68,13 @@ To try two people on one computer, give the second one its own identity:
 - **Voice** is Opus audio sent as QUIC datagrams over those same member connections, to
   everyone in the same voice channel, and mixed on arrival. Fine for the ten or so people this
   is built for.
+- **Showing your screen**: in a voice channel, the screen button sends your screen to whoever
+  in the channel chooses to watch (click the name marked *Live*, then *Watch stream*). When a
+  game is in full screen a *Stream …* button appears above it. It is H.264, encoded in
+  software: about 6 Mbit/s for 1080p at 60 frames a second, to each person watching, and
+  nothing while nobody watches. Sending works on Windows (not yet tried on a real machine)
+  and on Linux under X11; watching works wherever the app runs. The game's sound is not
+  sent.
 
 - **Pictures** are named in the room's log by their hash, and each member's app fetches the
   file from any other member who has it. Big ones, and more than a day's worth from one
@@ -91,6 +101,7 @@ direct connection cannot be made.
 | --- | --- |
 | `crates/core` | Identity, rooms, the event log, sync, join approval, voice transport. No UI. |
 | `crates/audio` | Opus, jitter buffer, mixer; microphone and speakers behind the `device` feature. |
+| `crates/video` | Showing a screen: scaling, H.264; screen capture and noticing a game behind the `device` feature. |
 | `src-tauri` | The desktop app. |
 | `src` | The interface (React). |
 | `crates/devserver` | The same core and interface in a browser tab, without audio, for development. |

@@ -357,7 +357,58 @@ pub enum PeerMsg {
     Voice {
         channel: Option<ChannelId>,
         muted: bool,
+        /// What the sender is showing of its screen to the channel, if anything: a title.
+        /// Version 0.4 neither sends nor reads this.
+        stream: Option<String>,
     },
+}
+
+impl PeerMsg {
+    /// Also reads the `Voice` of version 0.4, which stops after `muted`. (0.4 in turn reads
+    /// ours: it does not mind the bytes after what it knows.)
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        if let Ok(msg) = postcard::from_bytes::<PeerMsg>(bytes) {
+            return Ok(msg);
+        }
+        let PeerMsgV4::Voice { channel, muted } = postcard::from_bytes(bytes)? else {
+            bail!("bad peer message");
+        };
+        Ok(Self::Voice {
+            channel,
+            muted,
+            stream: None,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[allow(dead_code)]
+enum PeerMsgV4 {
+    Hello { room: RoomId, admit: SignedEvent },
+    Have { heads: Vec<(PublicKey, u64)> },
+    Events(Vec<SignedEvent>),
+    Voice { channel: Option<ChannelId>, muted: bool },
+}
+
+/// The one frame that asks to watch what a member is showing of their screen, on a stream
+/// of its own on a member connection like a `BlobRequest` (which is 32 bytes, so the two
+/// cannot be mistaken). The answer is a `WatchReply` frame and then, if it was `Ok`, video
+/// until either side closes: `[len: u32 le][flags: u8][ts: u64 le, microseconds][len bytes]`
+/// for each encoded frame, flag 1 marking one that can be decoded without those before it.
+pub const WATCH_REQUEST: &[u8] = b"tincan/watch/1";
+pub const VIDEO_KEY: u8 = 1;
+/// More than any encoded frame should be.
+pub const MAX_VIDEO_FRAME: usize = 8 * 1024 * 1024;
+pub const MAX_STREAM_TITLE: usize = 80;
+/// How many may watch one stream. Each is sent their own copy.
+pub const MAX_VIEWERS: usize = 16;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum WatchReply {
+    /// Video follows, in this encoding. Only `h264` (Annex B) exists.
+    Ok { codec: String },
+    /// Not showing anything, or not to the one asking.
+    No,
 }
 
 /// Asks for an image, on a stream of its own on a member connection. The answer is a
@@ -621,6 +672,11 @@ pub struct Settings {
     /// devices. Empty: the system's default. The core only keeps these.
     pub audio_out: String,
     pub audio_in: String,
+    /// How this device shows its screen: pictures are scaled down to this many lines if
+    /// the screen has more (720, 1080, 1440 or 2160), this many a second (30 or 60). The
+    /// core only keeps these too.
+    pub stream_height: u32,
+    pub stream_fps: u32,
 }
 
 impl Default for Settings {
@@ -634,6 +690,8 @@ impl Default for Settings {
             volumes: HashMap::new(),
             audio_out: String::new(),
             audio_in: String::new(),
+            stream_height: 1440,
+            stream_fps: 60,
         }
     }
 }
@@ -651,6 +709,12 @@ impl Settings {
         self.volumes.retain(|k, v| id(k) && *v != 100);
         for v in self.volumes.values_mut() {
             *v = (*v).min(200);
+        }
+        if ![720, 1080, 1440, 2160].contains(&self.stream_height) {
+            self.stream_height = 1440;
+        }
+        if self.stream_fps != 30 {
+            self.stream_fps = 60;
         }
         for device in [&mut self.audio_out, &mut self.audio_in] {
             if device.len() > 512 {
@@ -777,6 +841,8 @@ pub struct VoiceParticipant {
     pub member: String,
     pub channel: ChannelId,
     pub muted: bool,
+    /// Set while the device is showing its screen to the channel: what it calls it.
+    pub stream: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -844,6 +910,10 @@ pub struct MyVoiceView {
     pub room: String,
     pub channel: ChannelId,
     pub muted: bool,
+    /// Set while this device is showing its screen to the channel.
+    pub stream: Option<String>,
+    /// The people watching it.
+    pub viewers: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -864,6 +934,36 @@ pub enum UiEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn voice_state_reads_across_versions() {
+        #[derive(Serialize, Deserialize)]
+        enum Old {
+            _Hello,
+            _Have,
+            _Events,
+            Voice { channel: Option<ChannelId>, muted: bool },
+        }
+        // What 0.4 sends stops after `muted`.
+        let old = postcard::to_stdvec(&Old::Voice { channel: Some(3), muted: true }).unwrap();
+        let PeerMsg::Voice { channel, muted, stream } = PeerMsg::decode(&old).unwrap() else {
+            panic!("not a voice state");
+        };
+        assert_eq!((channel, muted, stream), (Some(3), true, None));
+        // And 0.4 reads ours, not minding what follows.
+        let new = postcard::to_stdvec(&PeerMsg::Voice {
+            channel: Some(3),
+            muted: false,
+            stream: Some("A game".into()),
+        })
+        .unwrap();
+        let Old::Voice { channel, muted } = postcard::from_bytes(&new).unwrap() else {
+            panic!("not a voice state");
+        };
+        assert_eq!((channel, muted), (Some(3), false));
+        // The request to watch can not be taken for a request for an image.
+        assert!(postcard::from_bytes::<BlobRequest>(WATCH_REQUEST).is_err());
+    }
 
     #[test]
     fn link_state_reads_across_versions() {
