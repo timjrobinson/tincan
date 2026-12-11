@@ -4,7 +4,6 @@
 
   /* ── 1. Interactive Taut String Physics & Signal Pulse ── */
   const stage = document.getElementById('string-stage');
-  const pluckBtn = document.getElementById('pluck-btn');
   const stringPath = document.getElementById('tincan-string');
   const twistPath = document.getElementById('tincan-string-twist');
   const shadowPath = document.getElementById('tincan-string-shadow');
@@ -106,10 +105,6 @@
       const rect = stage.getBoundingClientRect();
       const ratio = (e.clientX - rect.left) / rect.width;
       triggerPluck(22, ratio * 1040, true);
-    });
-
-    pluckBtn.addEventListener('click', function () {
-      triggerPluck(24, 520, true);
     });
 
     // Gentle automatic demonstration pulse shortly after load

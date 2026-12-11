@@ -5,6 +5,8 @@ pictures go straight between the people in the room, over [iroh](https://iroh.co
 
 Website: <https://timjrobinson.github.io/tincan/>
 
+![The Tincan window: chatrooms down the left, a conversation with a picture in the middle, members on the right.](site/screenshot.png)
+
 ## Installing
 
 Download the latest release from the [Releases page](https://github.com/timjrobinson/tincan/releases/latest).
