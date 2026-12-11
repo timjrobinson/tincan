@@ -2,8 +2,11 @@
 
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{anyhow, bail, ensure, Context, Result};
+use argon2::Argon2;
+use chacha20poly1305::{aead::Aead, KeyInit, XChaCha20Poly1305};
 use iroh::PublicKey;
+use serde::{Deserialize, Serialize};
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::types::{
@@ -12,6 +15,49 @@ use crate::types::{
 
 pub struct Store {
     db: Connection,
+    /// The key the secret keys are stored under, while a password is set and has been given.
+    vault: Option<[u8; 32]>,
+}
+
+/// What is kept of a password: enough to turn it back into the key that wraps the vault key.
+/// The vault key itself never changes, so changing the password rewrites only this.
+#[derive(Serialize, Deserialize)]
+struct VaultRow {
+    salt: [u8; 16],
+    /// Argon2id cost: memory in KiB, and passes.
+    memory: u32,
+    passes: u32,
+    nonce: [u8; 24],
+    wrapped: Vec<u8>,
+}
+
+/// A sealed secret is this byte, a nonce and the ciphertext. One stored bare is 32 bytes.
+const SEALED: u8 = 1;
+const VAULT_MEMORY: u32 = 32 * 1024;
+const VAULT_PASSES: u32 = 3;
+
+fn password_key(password: &str, row: &VaultRow) -> Result<[u8; 32]> {
+    let params = argon2::Params::new(row.memory, row.passes, 1, Some(32))
+        .map_err(|err| anyhow!("bad password settings: {err}"))?;
+    let mut key = [0u8; 32];
+    Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params)
+        .hash_password_into(password.as_bytes(), &row.salt, &mut key)
+        .map_err(|err| anyhow!("could not use that password: {err}"))?;
+    Ok(key)
+}
+
+fn encrypt(key: &[u8; 32], plain: &[u8]) -> Result<([u8; 24], Vec<u8>)> {
+    let nonce: [u8; 24] = rand::random();
+    let sealed = XChaCha20Poly1305::new(key.into())
+        .encrypt((&nonce).into(), plain)
+        .map_err(|_| anyhow!("encryption failed"))?;
+    Ok((nonce, sealed))
+}
+
+fn decrypt(key: &[u8; 32], nonce: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
+    XChaCha20Poly1305::new(key.into())
+        .decrypt(nonce.into(), sealed)
+        .ok()
 }
 
 #[derive(Debug, Clone)]
@@ -46,6 +92,8 @@ impl Store {
         let db = Connection::open(path)?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
+        // So that a key stored bare does not linger in freed pages once it is sealed.
+        db.pragma_update(None, "secure_delete", "ON")?;
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value BLOB NOT NULL);
              CREATE TABLE IF NOT EXISTS rooms (
@@ -74,7 +122,7 @@ impl Store {
                  room_id BLOB NOT NULL, who BLOB NOT NULL, ts INTEGER NOT NULL,
                  PRIMARY KEY (room_id, who)) WITHOUT ROWID;",
         )?;
-        let store = Self { db };
+        let store = Self { db, vault: None };
         // Columns added after the first release.
         for (table, column, kind) in [
             ("messages", "img_hash", "BLOB"),
@@ -98,6 +146,120 @@ impl Store {
             }
         }
         Ok(store)
+    }
+
+    // The password. With one set, the secret keys (this device's, the profile's and the
+    // chatrooms') are stored encrypted, and nothing can start until it is given. The rest
+    // of the database is not encrypted.
+
+    pub fn has_password(&self) -> Result<bool> {
+        Ok(self.kv_get("vault")?.is_some())
+    }
+
+    /// Takes the password for a database that has one. Fails if it is wrong.
+    pub fn unlock(&mut self, password: &str) -> Result<()> {
+        let row = self.kv_get("vault")?.context("no password is set")?;
+        let row: VaultRow = postcard::from_bytes(&row).context("password record is corrupt")?;
+        let key = password_key(password, &row)?;
+        let vault = decrypt(&key, &row.nonce, &row.wrapped)
+            .and_then(|v| <[u8; 32]>::try_from(v).ok())
+            .context("wrong password")?;
+        self.vault = Some(vault);
+        Ok(())
+    }
+
+    /// Sets, changes or (with `None`) removes the password, and stores every secret key
+    /// accordingly. A database that has one must have been unlocked first.
+    pub fn set_password(&mut self, password: Option<&str>) -> Result<()> {
+        ensure!(
+            !self.has_password()? || self.vault.is_some(),
+            "locked: the current password is needed first"
+        );
+        // Everything that is a secret key, read while the old state can still read it.
+        let mut kv: Vec<(String, [u8; 32])> = Vec::new();
+        {
+            let mut stmt = self.db.prepare(
+                "SELECT key, value FROM kv
+                 WHERE key IN ('secret', 'profile') OR key LIKE 'roomkey:%'",
+            )?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)))?;
+            for row in rows {
+                let (key, value) = row?;
+                kv.push((key, self.unseal(&value)?));
+            }
+        }
+        let rooms: Vec<(RoomId, [u8; 32])> = self
+            .rooms()?
+            .into_iter()
+            .filter_map(|r| Some((r.id, r.secret?)))
+            .collect();
+
+        let vault = match password {
+            Some(password) => {
+                ensure!(!password.is_empty(), "the password is empty");
+                let vault = self.vault.unwrap_or_else(rand::random);
+                let mut row = VaultRow {
+                    salt: rand::random(),
+                    memory: VAULT_MEMORY,
+                    passes: VAULT_PASSES,
+                    nonce: [0; 24],
+                    wrapped: Vec::new(),
+                };
+                let key = password_key(password, &row)?;
+                (row.nonce, row.wrapped) = encrypt(&key, &vault)?;
+                Some((vault, postcard::to_stdvec(&row)?))
+            }
+            None => None,
+        };
+        let tx = self.db.unchecked_transaction()?;
+        match &vault {
+            Some((_, row)) => self.kv_set("vault", row)?,
+            None => self.kv_delete("vault")?,
+        }
+        self.vault = vault.map(|(key, _)| key);
+        for (key, secret) in &kv {
+            self.kv_set(key, &self.seal(secret)?)?;
+        }
+        for (room, secret) in &rooms {
+            self.db.execute(
+                "UPDATE rooms SET secret = ? WHERE room_id = ?",
+                params![self.seal(secret)?, room.as_bytes()],
+            )?;
+        }
+        tx.commit()?;
+        // The pages that held the old form, in the file and in the write-ahead log.
+        let _ = self.db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA wal_checkpoint(TRUNCATE);");
+        Ok(())
+    }
+
+    fn seal(&self, secret: &[u8; 32]) -> Result<Vec<u8>> {
+        let Some(vault) = &self.vault else {
+            return Ok(secret.to_vec());
+        };
+        let (nonce, sealed) = encrypt(vault, secret)?;
+        Ok([&[SEALED][..], &nonce, &sealed].concat())
+    }
+
+    fn unseal(&self, stored: &[u8]) -> Result<[u8; 32]> {
+        if let Ok(bare) = <[u8; 32]>::try_from(stored) {
+            return Ok(bare);
+        }
+        let vault = self.vault.as_ref().context("locked: the password is needed")?;
+        if stored.len() < 25 || stored[0] != SEALED {
+            bail!("a stored key is corrupt");
+        }
+        decrypt(vault, &stored[1..25], &stored[25..])
+            .and_then(|v| <[u8; 32]>::try_from(v).ok())
+            .context("a stored key could not be read")
+    }
+
+    /// A secret key kept in the key-value table.
+    pub fn secret_get(&self, k: &str) -> Result<Option<[u8; 32]>> {
+        self.kv_get(k)?.map(|v| self.unseal(&v)).transpose()
+    }
+
+    pub fn secret_set(&self, k: &str, secret: &[u8; 32]) -> Result<()> {
+        self.kv_set(k, &self.seal(secret)?)
     }
 
     pub fn kv_get(&self, k: &str) -> Result<Option<Vec<u8>>> {
@@ -131,7 +293,11 @@ impl Store {
             let admit: Option<Vec<u8>> = r.get(5)?;
             Ok(RoomRow {
                 id: key(r.get(0)?)?,
-                secret: secret.and_then(|s| s.try_into().ok()),
+                // Never dropped quietly: saving the room again would lose its key for good.
+                secret: secret
+                    .map(|s| self.unseal(&s))
+                    .transpose()
+                    .map_err(|_| rusqlite::Error::InvalidQuery)?,
                 name: r.get(2)?,
                 status: r.get(3)?,
                 owner: owner.map(key).transpose()?,
@@ -150,7 +316,7 @@ impl Store {
                  status = excluded.status, owner = excluded.owner, my_admit = excluded.my_admit",
             params![
                 row.id.as_bytes(),
-                row.secret.as_ref().map(|s| s.as_slice()),
+                row.secret.as_ref().map(|s| self.seal(s)).transpose()?,
                 row.name,
                 row.status,
                 row.owner.as_ref().map(|o| o.as_bytes().as_slice()),
@@ -619,5 +785,65 @@ impl Store {
             [device.as_bytes()],
         )?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_password_seals_the_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let (device, room_key) = ([7u8; 32], [9u8; 32]);
+        let room = iroh::SecretKey::from_bytes(&room_key).public();
+        let row = RoomRow {
+            id: room,
+            secret: Some(room_key),
+            name: "r".into(),
+            status: "joined".into(),
+            owner: None,
+            my_admit: None,
+        };
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.secret_set("secret", &device).unwrap();
+            store.put_room(&row, 1).unwrap();
+            assert_eq!(store.kv_get("secret").unwrap().unwrap(), device);
+            store.set_password(Some("first")).unwrap();
+            // Stored in another form now, and read back as before.
+            assert_ne!(store.kv_get("secret").unwrap().unwrap().len(), 32);
+            assert_eq!(store.secret_get("secret").unwrap(), Some(device));
+            // Written under the password from here on.
+            store.secret_set("roomkey:x", &room_key).unwrap();
+            assert_ne!(store.kv_get("roomkey:x").unwrap().unwrap().len(), 32);
+        }
+        // The bare keys are nowhere in the file.
+        let file = std::fs::read(&path).unwrap();
+        assert!(!file.windows(32).any(|w| w == device || w == room_key));
+        {
+            let mut store = Store::open(&path).unwrap();
+            assert!(store.has_password().unwrap());
+            assert!(store.secret_get("secret").is_err());
+            assert!(store.rooms().is_err());
+            assert!(store.unlock("wrong").is_err());
+            assert!(store.set_password(Some("second")).is_err());
+            store.unlock("first").unwrap();
+            assert_eq!(store.rooms().unwrap()[0].secret, Some(room_key));
+            store.set_password(Some("second")).unwrap();
+        }
+        {
+            let mut store = Store::open(&path).unwrap();
+            assert!(store.unlock("first").is_err());
+            store.unlock("second").unwrap();
+            assert_eq!(store.secret_get("secret").unwrap(), Some(device));
+            store.set_password(None).unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        assert!(!store.has_password().unwrap());
+        assert_eq!(store.kv_get("secret").unwrap().unwrap(), device);
+        assert_eq!(store.secret_get("roomkey:x").unwrap(), Some(room_key));
+        assert_eq!(store.rooms().unwrap()[0].secret, Some(room_key));
     }
 }

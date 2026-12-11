@@ -86,6 +86,14 @@ pub struct Config {
     /// Whether data saver starts switched on, for a device that has not chosen. True on
     /// phones.
     pub data_saver: bool,
+    /// The password, if one has been set on this data (`locked`).
+    pub password: Option<String>,
+}
+
+/// Whether the data in `data_dir` has a password, which `Config.password` then has to give.
+pub fn locked(data_dir: &std::path::Path) -> Result<bool> {
+    std::fs::create_dir_all(data_dir)?;
+    Store::open(&data_dir.join("tincan.db"))?.has_password()
 }
 
 /// A budget that refills at a steady rate, up to a ceiling.
@@ -476,17 +484,16 @@ async fn bind_endpoint(net: &NetMode, secret: SecretKey) -> Result<Endpoint> {
 impl Node {
     pub async fn spawn(config: Config) -> Result<Node> {
         std::fs::create_dir_all(&config.data_dir)?;
-        let store = Store::open(&config.data_dir.join("tincan.db"))?;
-        let secret = match store.kv_get("secret")? {
-            Some(bytes) => {
-                let arr: [u8; 32] = bytes
-                    .try_into()
-                    .map_err(|_| anyhow!("stored identity key is corrupt"))?;
-                SecretKey::from_bytes(&arr)
-            }
+        let mut store = Store::open(&config.data_dir.join("tincan.db"))?;
+        if store.has_password()? {
+            let password = config.password.as_deref().context("the password is needed")?;
+            store.unlock(password)?;
+        }
+        let secret = match store.secret_get("secret")? {
+            Some(bytes) => SecretKey::from_bytes(&bytes),
             None => {
                 let key = SecretKey::generate();
-                store.kv_set("secret", &key.to_bytes())?;
+                store.secret_set("secret", &key.to_bytes())?;
                 key
             }
         };
@@ -499,13 +506,8 @@ impl Node {
             .map(u64::from_le_bytes)
             // A name from before names carried a time still beats having none.
             .unwrap_or(name.is_some() as u64);
-        let profile = match store.kv_get("profile")? {
-            Some(bytes) => {
-                let arr: [u8; 32] = bytes
-                    .try_into()
-                    .map_err(|_| anyhow!("stored profile key is corrupt"))?;
-                SecretKey::from_bytes(&arr)
-            }
+        let profile = match store.secret_get("profile")? {
+            Some(bytes) => SecretKey::from_bytes(&bytes),
             None => secret.clone(),
         };
         let rows = store.rooms()?;
@@ -718,6 +720,20 @@ impl Node {
         self.0.adopt_name(name, ts)?;
         self.0.broadcast_profile();
         Ok(())
+    }
+
+    pub fn has_password(&self) -> bool {
+        lock(&self.0.store).has_password().unwrap_or(false)
+    }
+
+    /// Sets, changes or removes the password that this device's keys are stored under and
+    /// that Tincan asks for when it starts. `current` has to be right if there is one.
+    pub fn set_password(&self, current: Option<&str>, new: Option<&str>) -> Result<()> {
+        let mut store = lock(&self.0.store);
+        if store.has_password()? {
+            store.unlock(current.unwrap_or_default())?;
+        }
+        store.set_password(new.filter(|p| !p.is_empty()))
     }
 
     pub async fn create_room(&self, name: &str) -> Result<RoomView> {
@@ -1073,7 +1089,7 @@ impl Node {
         };
         {
             let store = lock(&inner.store);
-            store.kv_set("profile", &profile)?;
+            store.secret_set("profile", &profile)?;
             // Whatever this device called itself or once left gives way to the profile.
             store.kv_set("name_ts", &0u64.to_le_bytes())?;
             store.clear_profile_rooms()?;
@@ -1472,8 +1488,7 @@ impl Inner {
                 store.kv_get(&format!("closed:{}", row.id))?.is_some(),
                 store.declined(&row.id)?,
                 store
-                    .kv_get(&format!("roomkey:{}", row.id))?
-                    .and_then(|b| <[u8; 32]>::try_from(b).ok())
+                    .secret_get(&format!("roomkey:{}", row.id))?
                     .map(|b| SecretKey::from_bytes(&b))
                     .filter(|key| key.public() == row.id && row.secret.is_none()),
                 store
@@ -3864,7 +3879,7 @@ impl Inner {
             if key.public() != id || room.signing_key().is_some() {
                 continue;
             }
-            lock(&self.store).kv_set(&format!("roomkey:{id}"), &key.to_bytes())?;
+            lock(&self.store).secret_set(&format!("roomkey:{id}"), &key.to_bytes())?;
             let _ = room.key_copy.set(key);
             // Now the others can count on this device to sign.
             changed = true;

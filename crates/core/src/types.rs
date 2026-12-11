@@ -534,6 +534,7 @@ pub struct JoinAsk {
 }
 
 /// The owner's actions that any of the owner's devices can take.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum OwnerCmd {
     Approve { requester: PublicKey },

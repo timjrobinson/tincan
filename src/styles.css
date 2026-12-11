@@ -1131,6 +1131,15 @@ a:hover {
   color: var(--muted);
 }
 
+.settings form.security {
+  display: grid;
+  gap: 8px;
+}
+
+.lock-error {
+  color: var(--danger);
+}
+
 .segmented {
   display: grid;
   grid-template-columns: 1fr 1fr;

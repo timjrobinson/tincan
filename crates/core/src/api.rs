@@ -50,6 +50,12 @@ struct Focus {
 }
 
 #[derive(Deserialize)]
+struct PasswordArg {
+    current: Option<String>,
+    new: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct SettingsArg {
     settings: Value,
 }
@@ -167,6 +173,15 @@ pub async fn dispatch(node: &Node, cmd: &str, a: Value) -> Result<Value> {
         "fetch_image" => {
             let a: ImageArg = args(a)?;
             node.fetch_image(&a.room, &a.hash)?;
+            Value::Null
+        }
+        "get_security" => json!({ "password": node.has_password() }),
+        "set_password" => {
+            let a: PasswordArg = args(a)?;
+            // Deriving a key from a password is slow on purpose.
+            tokio::task::block_in_place(|| {
+                node.set_password(a.current.as_deref(), a.new.as_deref())
+            })?;
             Value::Null
         }
         "get_settings" => json!(node.settings()),

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use tincan_core::{Config, NetMode, Node};
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
+use tauri::{AppHandle, Emitter, Manager, RunEvent};
 use tokio::sync::broadcast::error::RecvError;
 
 #[cfg(desktop)]
@@ -21,11 +21,49 @@ mod voice;
 
 const EVENT: &str = "tincan-event";
 
+/// Where this copy keeps its data.
+struct DataDir(PathBuf);
+
 #[tauri::command]
-async fn api(node: State<'_, Node>, cmd: String, args: Value) -> Result<Value, String> {
-    tincan_core::dispatch(&node, &cmd, args)
-        .await
-        .map_err(|err| format!("{err:#}"))
+async fn api(app: AppHandle, cmd: String, args: Value) -> Result<Value, String> {
+    // With a password set there is no core until it has been given: these two commands are
+    // answered here, and are all that works before.
+    let node = app.try_state::<Node>();
+    match (cmd.as_str(), node) {
+        ("locked", node) => Ok(json!(node.is_none())),
+        ("unlock", Some(_)) => Ok(Value::Null),
+        ("unlock", None) => {
+            let password = args["password"].as_str().unwrap_or_default().to_string();
+            start(&app, Some(password))
+                .await
+                .map(|()| Value::Null)
+                .map_err(|err| format!("{err:#}"))
+        }
+        (_, None) => Err("Tincan is locked".into()),
+        (_, Some(node)) => tincan_core::dispatch(&node, &cmd, args)
+            .await
+            .map_err(|err| format!("{err:#}")),
+    }
+}
+
+/// Starts the core and everything that hangs off it.
+async fn start(app: &AppHandle, password: Option<String>) -> anyhow::Result<()> {
+    let node = Node::spawn(Config {
+        data_dir: app.state::<DataDir>().0.clone(),
+        net: NetMode::Default,
+        // A phone is likely to be on a metered connection.
+        data_saver: cfg!(mobile),
+        password,
+    })
+    .await?;
+    if !app.manage(node.clone()) {
+        // Unlocked twice at once: the first one stands.
+        node.shutdown().await;
+        return Ok(());
+    }
+    forward_events(&node, app.clone());
+    voice::spawn(node, app.clone());
+    Ok(())
 }
 
 fn forward_events(node: &Node, app: AppHandle) {
@@ -83,16 +121,12 @@ pub fn run() {
                 Some(dir) => PathBuf::from(dir),
                 None => app.path().app_data_dir()?,
             };
-            let node = tauri::async_runtime::block_on(Node::spawn(Config {
-                data_dir,
-                net: NetMode::Default,
-                // A phone is likely to be on a metered connection.
-                data_saver: cfg!(mobile),
-            }))?;
-            forward_events(&node, app.handle().clone());
-            voice::spawn(node.clone(), app.handle().clone());
+            let locked = tincan_core::locked(&data_dir)?;
+            app.manage(DataDir(data_dir));
+            if !locked {
+                tauri::async_runtime::block_on(start(app.handle(), None))?;
+            }
             update::spawn(app.handle().clone());
-            app.manage(node);
             // In Steam's game mode a window hidden to the tray could not be got back.
             #[cfg(desktop)]
             if tv::active() {

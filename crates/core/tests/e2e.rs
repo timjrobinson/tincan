@@ -18,6 +18,7 @@ async fn node_with(dir: &Path, lookup: &MemoryLookup, name: &str, data_saver: bo
         data_dir: dir.to_path_buf(),
         net: NetMode::Local(lookup.clone()),
         data_saver,
+        password: None,
     })
     .await
     .unwrap();
@@ -375,6 +376,7 @@ async fn one_person_several_devices() {
         data_dir: dirs[2].path().to_path_buf(),
         net: NetMode::Local(lookup.clone()),
         data_saver: false,
+        password: None,
     })
     .await
     .unwrap();
@@ -441,6 +443,7 @@ async fn one_person_several_devices() {
         data_dir: dirs[3].path().to_path_buf(),
         net: NetMode::Local(lookup.clone()),
         data_saver: false,
+        password: None,
     })
     .await
     .unwrap();
@@ -797,6 +800,7 @@ async fn owner_from_any_device() {
         data_dir: dirs[5].path().to_path_buf(),
         net: NetMode::Local(lookup.clone()),
         data_saver: false,
+        password: None,
     })
     .await
     .unwrap();
@@ -938,6 +942,7 @@ async fn a_split_room_log_is_repaired() {
         data_dir: dirs[2].path().to_path_buf(),
         net: NetMode::Local(lookup.clone()),
         data_saver: false,
+        password: None,
     })
     .await
     .unwrap();
@@ -994,4 +999,43 @@ async fn a_split_room_log_is_repaired() {
         want.len() == 5 && names(&phone) == want && names(&bob) == want
     })
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_password_is_asked_for_at_start() {
+    let lookup = MemoryLookup::new();
+    let dir = tempfile::tempdir().unwrap();
+    let start = |password: Option<&str>| {
+        Node::spawn(Config {
+            data_dir: dir.path().to_path_buf(),
+            net: NetMode::Local(lookup.clone()),
+            data_saver: false,
+            password: password.map(str::to_string),
+        })
+    };
+    let a = node(dir.path(), &lookup, "Alice").await;
+    let id = a.id();
+    let code = a.create_room("Friends").await.unwrap().id;
+    assert!(!tincan_core::locked(dir.path()).unwrap());
+    a.set_password(None, Some("hunter2")).unwrap();
+    assert!(a.has_password());
+    // Changing it takes the current one.
+    assert!(a.set_password(Some("nope"), Some("other")).is_err());
+    a.shutdown().await;
+    drop(a);
+
+    assert!(tincan_core::locked(dir.path()).unwrap());
+    assert!(start(None).await.is_err());
+    assert!(start(Some("nope")).await.is_err());
+    let a = start(Some("hunter2")).await.unwrap();
+    // The same device, still holding its chatroom's key.
+    assert_eq!(a.id(), id);
+    assert!(room(&a, &code).is_owner);
+    a.create_channel(&code, ChannelKind::Text, "still-mine").await.unwrap();
+    a.set_password(Some("hunter2"), None).unwrap();
+    a.shutdown().await;
+    drop(a);
+    assert!(!tincan_core::locked(dir.path()).unwrap());
+    let a = start(None).await.unwrap();
+    assert_eq!(a.id(), id);
 }

@@ -4,7 +4,7 @@
 //!
 //!     cargo run -p tincan-dev -- --data-dir /tmp/alice --port 4711
 
-use std::{convert::Infallible, net::SocketAddr, path::PathBuf};
+use std::{convert::Infallible, net::SocketAddr, path::PathBuf, sync::Arc};
 
 use anyhow::{Context, Result};
 use axum::{
@@ -21,7 +21,29 @@ use axum::{
 use futures_util::{Stream, StreamExt};
 use tincan_core::{Config, NetMode, Node};
 use serde_json::{json, Value};
+use tokio::sync::OnceCell;
 use tokio_stream::wrappers::BroadcastStream;
+
+/// The core, once it runs: with a password set, not before the page has given it.
+struct Shared {
+    data_dir: PathBuf,
+    node: OnceCell<Node>,
+}
+
+impl Shared {
+    async fn start(&self, password: Option<String>) -> Result<&Node> {
+        self.node
+            .get_or_try_init(|| {
+                Node::spawn(Config {
+                    data_dir: self.data_dir.clone(),
+                    net: NetMode::Default,
+                    data_saver: false,
+                    password,
+                })
+            })
+            .await
+    }
+}
 use tower_http::services::{ServeDir, ServeFile};
 
 #[tokio::main]
@@ -41,12 +63,14 @@ async fn main() -> Result<()> {
         }
     }
 
-    let node = Node::spawn(Config {
+    let locked = tincan_core::locked(&data_dir)?;
+    let shared = Arc::new(Shared {
         data_dir,
-        net: NetMode::Default,
-        data_saver: false,
-    })
-    .await?;
+        node: OnceCell::new(),
+    });
+    if !locked {
+        shared.start(None).await?;
+    }
     let app = Router::new()
         .route("/api/invoke/{cmd}", post(invoke))
         .route("/api/events", get(events))
@@ -54,16 +78,21 @@ async fn main() -> Result<()> {
         // Images are posted as base64 inside the JSON.
         .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
         .layer(middleware::from_fn(local_only))
-        .with_state(node.clone());
+        .with_state(shared.clone());
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    println!("Tincan dev client {} at http://localhost:{port}", node.id().fmt_short());
+    match shared.node.get() {
+        Some(node) => println!("Tincan dev client {} at http://localhost:{port}", node.id().fmt_short()),
+        None => println!("Tincan dev client (locked) at http://localhost:{port}"),
+    }
     axum::serve(listener, app)
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
         })
         .await?;
-    node.shutdown().await;
+    if let Some(node) = shared.node.get() {
+        node.shutdown().await;
+    }
     Ok(())
 }
 
@@ -84,11 +113,21 @@ async fn local_only(req: Request, next: Next) -> Response {
 }
 
 async fn invoke(
-    State(node): State<Node>,
+    State(shared): State<Arc<Shared>>,
     Path(cmd): Path<String>,
     Json(args): Json<Value>,
 ) -> Response {
-    match tincan_core::dispatch(&node, &cmd, args).await {
+    // As in the desktop shell: these two are all that works before the password is given.
+    let done = match (cmd.as_str(), shared.node.get()) {
+        ("locked", node) => Ok(json!(node.is_none())),
+        ("unlock", _) => {
+            let password = args["password"].as_str().unwrap_or_default().to_string();
+            shared.start(Some(password)).await.map(|_| Value::Null)
+        }
+        (_, None) => Err(anyhow::anyhow!("Tincan is locked")),
+        (_, Some(node)) => tincan_core::dispatch(node, &cmd, args).await,
+    };
+    match done {
         Ok(value) => Json(value).into_response(),
         Err(err) => (
             StatusCode::BAD_REQUEST,
@@ -98,7 +137,14 @@ async fn invoke(
     }
 }
 
-async fn events(State(node): State<Node>) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+async fn events(State(shared): State<Arc<Shared>>) -> Response {
+    let Some(node) = shared.node.get() else {
+        return StatusCode::LOCKED.into_response();
+    };
+    sse(node).into_response()
+}
+
+fn sse(node: &Node) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let stream = BroadcastStream::new(node.subscribe()).map(|item| {
         Ok(match item {
             Ok(event) => Event::default().data(serde_json::to_string(&event).unwrap_or_default()),

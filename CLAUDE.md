@@ -107,11 +107,20 @@ Event bodies (`EventBody`, postcard-encoded, **positional: only ever append vari
 - Signed by the **room key** (owner only): `RoomMeta`, `Channel` (create/rename), `Admit`,
   `Remove { member, upto }`, `AdmitDevice { device, person, name }`.
 - Signed by a **member**: `Message`, `Profile` (rename), `Image`, `ImageV2` (an `Image` that
-  carries a preview of at most `MAX_THUMB_BYTES`; sent whenever the UI supplied one).
+  carries a preview of at most `MAX_THUMB_BYTES`; sent whenever the UI supplied one), `Cert`
+  (a linked device's `DeviceCert`, the first thing it writes: `append_own_at` sees to that).
 
 An `Admit` or `AdmitDevice` event is a device's proof of membership: anyone can verify it
 against the room ID. Join/removal notices in the first text channel are derived from them and
 from `Remove`, once per person rather than per device.
+
+`AdmitDevice` is only the owner's word for whose device it is, and an owner could admit a
+device of their own under a member's name. So a device speaks for its person
+(`RoomState.person_of`: message author, renames, `mine`) only once it is `proven`: it is the
+person's own key, or has posted a `Cert` signed with it. Until then what it writes is
+attributed to the device itself. Grouping, counting, removing and ignoring go by the claim
+(`claimed_of`, `Member.person`). A device admitted before 0.4 posts its certificate when it
+next starts; its earlier messages show under the device for anyone who syncs afresh.
 
 Membership, sequence numbers, removal and connections are all **per device**
 (`RoomState.members`). What people see is **per person**: `Member.person` groups devices,
@@ -120,7 +129,8 @@ A `Profile` event from any device renames the person; the greatest `(ts, author,
 the result does not depend on arrival order, and the writer stamps a rename later than the one
 it replaces. Removing a person appends one `Remove` per device.
 
-Version 0.1 cannot decode `Image` and `AdmitDevice`, and 0.2 cannot decode `ImageV2`. Each
+Version 0.1 cannot decode `Image` and `AdmitDevice`, 0.2 cannot decode `ImageV2`, and 0.3
+cannot decode `Cert` (so it stops following linked devices that run 0.4). Each
 rejects those events, which stalls that author's log for it until it updates. Old and new
 still connect.
 
@@ -201,8 +211,19 @@ Two ALPNs, both length-prefixed postcard frames on one bidirectional stream.
   different rooms, silently. `owner_route` therefore picks one signer among the devices
   that can see each other: the device the room was made on, else the smallest ID holding
   the key; the others send it `Do` and wait for `Done`. A device signs with its copy only
-  when it sees nobody better placed. Two devices out of touch that both act can still split
-  the log: accepted, not handled.
+  when it sees nobody better placed.
+- Two devices out of touch that both act still sign two events with one number. Repair
+  (`room_dup`, `heal_local`): a room event arriving under a number we hold a different one
+  for is checked, passed on once, and the one with the smaller signature is kept in the
+  store by everyone (the state is not rebuilt). A device with the key then has the signer
+  append both bodies again as new events (`OwnerCmd::Heal`, kept in `kv` `heal:<room>` until
+  done, skipped for a body already repeated since), so members who acted on either have
+  acted on both, last and in the same order. The owner's devices find such a difference
+  even when nothing new arrives, by comparing a digest of their room logs in `State`
+  (`logs`) and sending each other the log (`RoomLog`) when it differs. Known gaps: a member
+  offline throughout keeps its own event under that number (same effects, different log);
+  a `Remove` said again after the person was let back in removes them again; 0.3 members
+  get the repeats but never swap the event.
 - For that, `State` also carries: the keys of the person's own rooms; the join requests
   each device has been asked (`Room.remote_requests`; a view shows its own and the others',
   `Room.waiting`); from the device a room was made on, its invite token and whether it takes
@@ -288,7 +309,8 @@ Commands: `get_state`, `set_name`, `create_room`, `join_room`, `leave_room`, `ap
 `deny_join`, `remove_member`, `create_channel`, `send_message`, `get_messages`, `voice_join`,
 `voice_leave`, `voice_set_muted`, `send_image` (base64 `data`, `width`, `height`, optional
 `text`), `get_image` (returns `mime` and base64 `data`), `link_start`, `link_cancel`,
-`link_join`, `fetch_image`, `get_settings`, `set_settings` (`settings`: an object with any of
+`link_join`, `fetch_image`, `get_security`, `set_password` (`current`, `new`; null removes),
+`get_settings`, `set_settings` (`settings`: an object with any of
 the fields), `set_focus` (`room` or null), `reset_invite`, `set_accepting`, `forget_declined`.
 `remove_member` takes an optional `purge`, `send_image` an optional base64 `thumb`.
 
@@ -348,6 +370,15 @@ the mixer; the mixer plays the 8 most recent speakers at most.
 - `.github/workflows/check.yml` tests the core and compiles the desktop app on Linux, Windows
   and macOS on every push. The desktop crate cannot be compiled without the GTK packages, so
   on a machine without them this is where a change to `src-tauri` first gets checked.
+- **Password** (optional, Settings › Security; `set_password`, `get_security`): the secret
+  keys (device, profile, room keys and copies) are stored under a random vault key
+  (XChaCha20-Poly1305), itself wrapped with Argon2id of the password (`kv` `vault`,
+  `Store::seal`/`unseal`; a bare key is 32 bytes, a sealed one longer). The rest of the
+  database and the images are not encrypted. With one set, `locked(data_dir)` is true and
+  `Node::spawn` needs `Config.password`; the shells then start without a core, answer only
+  `locked` and `unlock` themselves, and the UI shows `Lock.tsx` and reloads once unlocked.
+  It is asked for at start only: there is no locking again while running, no biometric
+  unlock, and no recovery if it is forgotten.
 - **No `title` attributes and no `<select>`.** WebKitGTK draws both as separate system
   windows, and Steam's game mode (gamescope) treats a new window as the app's window and
   rearranges the screen. Use `data-tip` (shown by `Tips` in `ui.tsx`) and `Picker`.
@@ -457,7 +488,7 @@ the mixer; the mixer plays the 8 most recent speakers at most.
   posting limit, ignoring and un-ignoring, remove-and-delete, declined and paused requests,
   a replaced invite code; owner actions from a linked device, with the device the room was made
   on both running and gone, the linked device taking join requests meanwhile and handing
-  them back; held images and previews; seven data-saver devices as a partial
+  them back; a room log split between two owner devices and repaired; the password; held images and previews; seven data-saver devices as a partial
   mesh, with voice presence and audio across it. Add to it when changing the protocol or
   the reducer.
 - `crates/audio` unit tests cover the codec round trip with packet loss, DTX, mixing range and
@@ -485,7 +516,7 @@ the mixer; the mixer plays the 8 most recent speakers at most.
   its clicks did nothing; cause unknown (the tooltip windows may have been taking focus).
 - Replacing the invite code, pausing requests, letting declined people ask again and
   deleting the room from another device than the one the room was made on.
-- Detecting or repairing a room log that two of the owner's devices both wrote to while
-  out of touch with each other.
+- Fingerprint or face unlock, locking again after a while, and encrypting the message
+  history and images at rest (the password covers the keys only).
 - Removal is not retroactive for the person removed: they keep what they already received,
   and there is no key rotation.
