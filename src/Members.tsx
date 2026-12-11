@@ -174,7 +174,7 @@ function MemberMenu({ room, member, ignored }: { room: Room; member: Member; ign
               : "Hides their messages and pictures and silences them in voice, on this device only."}
           </p>
           {inTauri && !ignored && <Volume person={member.id} />}
-          {room.is_owner && (
+          {room.mine && (
             <button
               role="menuitem"
               className="danger"

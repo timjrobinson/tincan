@@ -81,7 +81,7 @@ async fn join(owner: &Node, joiner: &Node, code: &str) {
         room(owner, code).join_requests.iter().any(|r| r.id == me)
     })
     .await;
-    owner.approve_join(code, &me).unwrap();
+    owner.approve_join(code, &me).await.unwrap();
     eventually("joiner to be admitted and synced", || async {
         let r = room(joiner, code);
         r.status == "joined" && r.members.iter().any(|m| m.id == me) && !r.channels.is_empty()
@@ -214,7 +214,7 @@ async fn chat_between_three_friends() {
     .await;
 
     // Removal: the owner's word is final and reaches everyone, including the one removed.
-    a.remove_member(&code, &c.id().to_string(), false).unwrap();
+    a.remove_member(&code, &c.id().to_string(), false).await.unwrap();
     eventually("Carol to learn she was removed", || async {
         room(&c, &code).status == "removed"
     })
@@ -266,7 +266,7 @@ async fn denied_request_stays_out() {
         room(&a, &code).join_requests.len() == 1
     })
     .await;
-    a.deny_join(&code, &them).unwrap();
+    a.deny_join(&code, &them).await.unwrap();
     eventually("denial to arrive", || async {
         room(&b, &code).status == "denied"
     })
@@ -460,7 +460,7 @@ async fn one_person_several_devices() {
     .await;
 
     // Removing a person removes every device of theirs, with one notice.
-    pc.remove_member(&code, &bob.id().to_string(), false).unwrap();
+    pc.remove_member(&code, &bob.id().to_string(), false).await.unwrap();
     eventually("both of Bob's devices to be out", || async {
         room(&bob, &code).status == "removed" && room(&bob2, &code).status == "removed"
     })
@@ -479,7 +479,7 @@ async fn one_person_several_devices() {
         room(&pc, &code).join_requests.len() == 2
     })
     .await;
-    pc.approve_join(&code, &me).unwrap();
+    pc.approve_join(&code, &me).await.unwrap();
     eventually("both of Bob's devices to be back", || async {
         room(&bob, &code).status == "joined"
             && room(&bob2, &code).status == "joined"
@@ -561,7 +561,7 @@ async fn spam_is_kept_in_check() {
     .await;
 
     // The owner removes her and everything she wrote, for everyone.
-    a.remove_member(&code, &mallory, true).unwrap();
+    a.remove_member(&code, &mallory, true).await.unwrap();
     eventually("her messages to be gone everywhere", || async {
         [&a, &b].iter().all(|n| {
             let all = texts(n, &code);
@@ -594,7 +594,7 @@ async fn spam_is_kept_in_check() {
         room(&a, &code).join_requests.len() == 1
     })
     .await;
-    a.deny_join(&code, &mallory).unwrap();
+    a.deny_join(&code, &mallory).await.unwrap();
     eventually("the answer to reach her", || async {
         room(&c, &code).status == "denied"
     })
@@ -634,7 +634,7 @@ async fn spam_is_kept_in_check() {
         room(&a, &code).join_requests.iter().any(|r| r.id == dave)
     })
     .await;
-    a.approve_join(&code, &dave).unwrap();
+    a.approve_join(&code, &dave).await.unwrap();
     eventually("Dave to be let in", || async {
         room(&d, &code).status == "joined"
     })
@@ -775,4 +775,108 @@ async fn a_big_room_is_not_a_full_mesh() {
     for n in nodes {
         n.shutdown().await;
     }
+}
+
+/// The owner's other devices can do what the owner does: through the device the chatroom was
+/// made on while it is there, and with a copy of its key while it is not.
+#[tokio::test(flavor = "multi_thread")]
+async fn owner_from_any_device() {
+    let lookup = MemoryLookup::new();
+    let dirs: Vec<_> = (0..6).map(|_| tempfile::tempdir().unwrap()).collect();
+    let pc = node(dirs[0].path(), &lookup, "Alice").await;
+    let bob = node(dirs[1].path(), &lookup, "Bob").await;
+    let carol = node(dirs[2].path(), &lookup, "Carol").await;
+    let dave = node(dirs[3].path(), &lookup, "Dave").await;
+    let erin = node(dirs[4].path(), &lookup, "Erin").await;
+    let code = pc.create_room("Friends").await.unwrap().id;
+    join(&pc, &bob, &code).await;
+
+    let phone = Node::spawn(Config {
+        data_dir: dirs[5].path().to_path_buf(),
+        net: NetMode::Local(lookup.clone()),
+        data_saver: false,
+    })
+    .await
+    .unwrap();
+    phone.link_join(&pc.link_start().unwrap()).await.unwrap();
+    eventually("the phone to be in the room", || async {
+        phone.state().rooms.iter().any(|r| r.id == code && r.status == "joined")
+    })
+    .await;
+    let r = room(&phone, &code);
+    assert!(r.mine && !r.is_owner);
+    // Someone else's device is still not the owner.
+    assert!(bob.create_channel(&code, ChannelKind::Text, "nope").await.is_err());
+
+    // With the PC there, the phone asks and the PC signs.
+    eventually("the phone to add a channel", || async {
+        phone.create_channel(&code, ChannelKind::Text, "from-phone").await.is_ok()
+    })
+    .await;
+    eventually("Bob to see the phone's channel", || async {
+        room(&bob, &code).channels.iter().any(|c| c.name == "from-phone")
+    })
+    .await;
+
+    // Requests arrive at the PC and show on the phone, which can answer them.
+    let (carol_id, dave_id, erin_id) = (
+        carol.id().to_string(),
+        dave.id().to_string(),
+        erin.id().to_string(),
+    );
+    carol.join_room(&code).await.unwrap();
+    dave.join_room(&code).await.unwrap();
+    erin.join_room(&code).await.unwrap();
+    eventually("the requests to show on the phone", || async {
+        room(&phone, &code).join_requests.len() == 3
+    })
+    .await;
+    phone.approve_join(&code, &carol_id).await.unwrap();
+    phone.deny_join(&code, &dave_id).await.unwrap();
+    eventually("Carol to be in and Dave turned away", || async {
+        room(&carol, &code).status == "joined"
+            && room(&dave, &code).status == "denied"
+            && room(&pc, &code).join_requests.len() == 1
+            && room(&phone, &code).join_requests.len() == 1
+    })
+    .await;
+
+    // With the PC gone, the phone signs with its copy of the key.
+    pc.shutdown().await;
+    drop(pc);
+    eventually("the phone to add a channel on its own", || async {
+        phone.create_channel(&code, ChannelKind::Voice, "pc-off").await.is_ok()
+    })
+    .await;
+    phone.remove_member(&code, &bob.id().to_string(), false).await.unwrap();
+    eventually("Bob to be removed by the phone", || async {
+        room(&bob, &code).status == "removed"
+            && room(&carol, &code).channels.iter().any(|c| c.name == "pc-off")
+    })
+    .await;
+    // Turning someone away needs the device that holds the requests. Letting them in does
+    // not: Erin gets her answer when the PC is back.
+    assert!(phone.deny_join(&code, &erin_id).await.is_err());
+    phone.approve_join(&code, &erin_id).await.unwrap();
+    assert!(room(&phone, &code).join_requests.is_empty());
+
+    let pc = node(dirs[0].path(), &lookup, "unused").await;
+    eventually("the PC to catch up and Erin to get in", || async {
+        let r = room(&pc, &code);
+        r.channels.iter().any(|c| c.name == "pc-off")
+            && r.join_requests.is_empty()
+            && room(&erin, &code).status == "joined"
+    })
+    .await;
+    // One log still: what the PC signs next follows what the phone signed.
+    pc.create_channel(&code, ChannelKind::Text, "back").await.unwrap();
+    eventually("everyone to have the same channels", || async {
+        let names = |n: &Node| -> Vec<String> {
+            room(n, &code).channels.iter().map(|c| c.name.clone()).collect()
+        };
+        let want = names(&pc);
+        want.len() == 5 && names(&phone) == want && names(&carol) == want && names(&erin) == want
+    })
+    .await;
+    assert_eq!(room(&pc, &code).members.iter().filter(|m| m.active).count(), 3);
 }

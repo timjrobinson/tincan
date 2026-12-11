@@ -182,7 +182,7 @@ impl Store {
                 [room.as_bytes()],
             )?;
         }
-        for key in ["invite", "closed"] {
+        for key in ["invite", "closed", "roomkey"] {
             self.kv_delete(&format!("{key}:{room}"))?;
         }
         self.orphans(hashes)

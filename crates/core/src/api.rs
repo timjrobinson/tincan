@@ -133,22 +133,22 @@ pub async fn dispatch(node: &Node, cmd: &str, a: Value) -> Result<Value> {
         }
         "approve_join" => {
             let a: Requester = args(a)?;
-            node.approve_join(&a.room, &a.requester)?;
+            node.approve_join(&a.room, &a.requester).await?;
             Value::Null
         }
         "deny_join" => {
             let a: Requester = args(a)?;
-            node.deny_join(&a.room, &a.requester)?;
+            node.deny_join(&a.room, &a.requester).await?;
             Value::Null
         }
         "remove_member" => {
             let a: MemberArg = args(a)?;
-            node.remove_member(&a.room, &a.member, a.purge)?;
+            node.remove_member(&a.room, &a.member, a.purge).await?;
             Value::Null
         }
         "create_channel" => {
             let a: NewChannel = args(a)?;
-            node.create_channel(&a.room, a.kind, &a.name)?;
+            node.create_channel(&a.room, a.kind, &a.name).await?;
             Value::Null
         }
         "send_message" => {

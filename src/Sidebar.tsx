@@ -46,7 +46,7 @@ function RoomHeader({ room }: { room: Room }) {
               {muted ? "Show unread messages" : "Stop showing unread messages"}
             </button>
           )}
-          {room.is_owner && (
+          {room.mine && (
             <>
               <button
                 role="menuitem"
@@ -64,7 +64,8 @@ function RoomHeader({ room }: { room: Room }) {
           )}
           {room.mine && !room.is_owner ? (
             <p className="menu-note">
-              You own this chatroom from another of your devices. Manage it there.
+              You made this chatroom on another of your devices. Its invite code is managed there,
+              and deleting it is done there.
             </p>
           ) : (
             <button
@@ -98,7 +99,7 @@ function Channels({ room }: { room: Room }) {
   const section = (kind: "text" | "voice", label: string) => (
     <div className="section-title">
       <span>{label}</span>
-      {room.is_owner && (
+      {room.mine && (
         <button
           className="ghost icon-btn small"
           onClick={() => openDialog({ kind: "channel", room: room.id, channelKind: kind })}

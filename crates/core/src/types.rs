@@ -437,6 +437,52 @@ pub enum LinkMsg {
     /// proof; the others show a certificate.
     Hello { cert: Option<DeviceCert> },
     State(ProfileState),
+    /// Something only a chatroom's owner can do, asked of another of their devices. Answered
+    /// with `Done`. Version 0.3 drops the connection on these two, so they are only sent to
+    /// a device whose `State` came in the current form.
+    Do {
+        id: u64,
+        room: RoomId,
+        cmd: OwnerCmd,
+    },
+    Done { id: u64, error: Option<String> },
+}
+
+impl LinkMsg {
+    /// Also reads the `State` of version 0.3, which stops after `devices`. (0.3 in turn
+    /// reads ours: it does not mind the bytes after what it knows.)
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        if let Ok(msg) = postcard::from_bytes::<LinkMsg>(bytes) {
+            return Ok(msg);
+        }
+        let LinkMsgV3::State(old) = postcard::from_bytes(bytes)? else {
+            bail!("bad link message");
+        };
+        Ok(Self::State(ProfileState {
+            name: old.name,
+            rooms: old.rooms,
+            devices: old.devices,
+            old: true,
+            ..Default::default()
+        }))
+    }
+}
+
+#[derive(Deserialize)]
+#[allow(dead_code)]
+enum LinkMsgV3 {
+    Claim { token: [u8; 16] },
+    Grant { profile: [u8; 32] },
+    Refused,
+    Hello { cert: Option<DeviceCert> },
+    State(ProfileStateV3),
+}
+
+#[derive(Deserialize)]
+struct ProfileStateV3 {
+    name: Option<(String, u64)>,
+    rooms: Vec<(RoomId, bool, u64)>,
+    devices: Vec<PublicKey>,
 }
 
 /// What a person's devices keep the same between them. Each part is last-writer-wins.
@@ -446,6 +492,32 @@ pub struct ProfileState {
     /// Room, whether the person wants to be in it, and when that was decided.
     pub rooms: Vec<(RoomId, bool, u64)>,
     pub devices: Vec<PublicKey>,
+    /// The keys of the person's own chatrooms, so that any of their devices can act as the
+    /// owner. Each is checked against the room ID it comes with.
+    pub keys: Vec<(RoomId, [u8; 32])>,
+    /// Who is waiting to be let into the chatrooms made on the sending device.
+    pub requests: Vec<(RoomId, Vec<JoinAsk>)>,
+    /// Not sent: set when this was read from a device still on version 0.3.
+    #[serde(skip)]
+    pub old: bool,
+}
+
+/// A join request as the device that received it describes it to the person's others.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JoinAsk {
+    pub requester: PublicKey,
+    pub person: PublicKey,
+    pub name: String,
+    pub ts: u64,
+}
+
+/// The owner's actions that any of the owner's devices can take.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum OwnerCmd {
+    Approve { requester: PublicKey },
+    Deny { requester: PublicKey },
+    Remove { member: PublicKey, purge: bool },
+    Channel { kind: ChannelKind, name: String },
 }
 
 /// Voice datagram: `[VOICE_TAG][seq: u32 le][opus frame]`.
@@ -765,6 +837,42 @@ pub enum UiEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn link_state_reads_across_versions() {
+        #[derive(Serialize)]
+        enum Old {
+            _Claim,
+            _Grant,
+            _Refused,
+            _Hello,
+            State(Option<(String, u64)>, Vec<(RoomId, bool, u64)>, Vec<PublicKey>),
+        }
+        let room = SecretKey::generate();
+        let rooms = vec![(room.public(), true, 7)];
+        // What 0.3 sends stops after the devices.
+        let old = postcard::to_stdvec(&Old::State(None, rooms.clone(), vec![])).unwrap();
+        let LinkMsg::State(state) = LinkMsg::decode(&old).unwrap() else {
+            panic!("not a state");
+        };
+        assert!(state.old && state.keys.is_empty());
+        assert_eq!(state.rooms, rooms);
+        // What we send, 0.3 reads as far as it knows.
+        let new = postcard::to_stdvec(&LinkMsg::State(ProfileState {
+            rooms: rooms.clone(),
+            keys: vec![(room.public(), room.to_bytes())],
+            ..Default::default()
+        }))
+        .unwrap();
+        let LinkMsgV3::State(seen) = postcard::from_bytes(&new).unwrap() else {
+            panic!("not a state");
+        };
+        assert_eq!(seen.rooms, rooms);
+        let LinkMsg::State(state) = LinkMsg::decode(&new).unwrap() else {
+            panic!("not a state");
+        };
+        assert!(!state.old && state.keys.len() == 1);
+    }
 
     #[test]
     fn image_sizes_are_read_from_headers() {
