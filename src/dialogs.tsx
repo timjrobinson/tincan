@@ -292,58 +292,63 @@ function Invite({ room, fresh, onClose }: { room: Room; fresh?: boolean; onClose
             People can only ask to join while Tincan is running on this device, because the
             chatroom's address lives here.
           </p>
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={room.accepting}
-              onChange={(e) => run("set_accepting", { room: room.id, accepting: e.target.checked })}
-            />
-            <span>
-              Take requests to join
-              <small>
-                Switch this off and nobody new can ask. Your own and other members' new devices
-                still get in.
-              </small>
-            </span>
-          </label>
-          <div className="row">
-            <span>
-              {resetting
-                ? "The code above stops working, for everyone who has it."
-                : "If the code has got to people it should not have, replace it."}
-            </span>
-            {resetting ? (
-              <span className="pair">
-                <button className="small" onClick={() => setResetting(false)}>
-                  Keep it
-                </button>
-                <button
-                  className="small danger-fill"
-                  onClick={async () => {
-                    await run("reset_invite", { room: room.id });
-                    setResetting(false);
-                  }}
-                >
-                  Replace
-                </button>
-              </span>
-            ) : (
-              <button className="small" onClick={() => setResetting(true)}>
-                New code
-              </button>
-            )}
-          </div>
-          {room.declined > 0 && (
-            <div className="row">
-              <span>
-                {room.declined === 1
-                  ? "One declined device or person is turned away without asking you."
-                  : `${room.declined} declined devices and people are turned away without asking you.`}
-              </span>
-              <button className="small" onClick={() => run("forget_declined", { room: room.id })}>
-                Let them ask again
-              </button>
-            </div>
+          {/* A chatroom made a moment ago has nothing to pause or replace yet. */}
+          {!fresh && (
+            <>
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={room.accepting}
+                  onChange={(e) => run("set_accepting", { room: room.id, accepting: e.target.checked })}
+                />
+                <span>
+                  Take requests to join
+                  <small>
+                    Switch this off and nobody new can ask. Your own and other members' new devices
+                    still get in.
+                  </small>
+                </span>
+              </label>
+              <div className="row">
+                <span>
+                  {resetting
+                    ? "The code above stops working, for everyone who has it."
+                    : "If the code has got to people it should not have, replace it."}
+                </span>
+                {resetting ? (
+                  <span className="pair">
+                    <button className="small" onClick={() => setResetting(false)}>
+                      Keep it
+                    </button>
+                    <button
+                      className="small danger-fill"
+                      onClick={async () => {
+                        await run("reset_invite", { room: room.id });
+                        setResetting(false);
+                      }}
+                    >
+                      Replace
+                    </button>
+                  </span>
+                ) : (
+                  <button className="small" onClick={() => setResetting(true)}>
+                    New code
+                  </button>
+                )}
+              </div>
+              {room.declined > 0 && (
+                <div className="row">
+                  <span>
+                    {room.declined === 1
+                      ? "One declined device or person is turned away without asking you."
+                      : `${room.declined} declined devices and people are turned away without asking you.`}
+                  </span>
+                  <button className="small" onClick={() => run("forget_declined", { room: room.id })}>
+                    Let them ask again
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </>
       ) : (
