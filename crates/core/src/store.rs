@@ -182,7 +182,7 @@ impl Store {
                 [room.as_bytes()],
             )?;
         }
-        for key in ["invite", "closed", "roomkey", "declined_cleared"] {
+        for key in ["invite", "closed", "roomkey", "declined_cleared", "heal"] {
             self.kv_delete(&format!("{key}:{room}"))?;
         }
         self.orphans(hashes)
@@ -221,6 +221,29 @@ impl Store {
     pub fn insert_event(&self, room: &RoomId, ev: &SignedEvent) -> Result<()> {
         self.db.execute(
             "INSERT OR IGNORE INTO events (room_id, author, seq, bytes) VALUES (?, ?, ?, ?)",
+            params![
+                room.as_bytes(),
+                ev.author.as_bytes(),
+                ev.seq as i64,
+                postcard::to_stdvec(ev)?
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn event_at(
+        &self,
+        room: &RoomId,
+        author: &PublicKey,
+        seq: u64,
+    ) -> Result<Option<SignedEvent>> {
+        Ok(self.events_from(room, author, seq, 1)?.into_iter().find(|ev| ev.seq == seq))
+    }
+
+    /// Puts an event in the place of the one stored under its number.
+    pub fn replace_event(&self, room: &RoomId, ev: &SignedEvent) -> Result<()> {
+        self.db.execute(
+            "INSERT OR REPLACE INTO events (room_id, author, seq, bytes) VALUES (?, ?, ?, ?)",
             params![
                 room.as_bytes(),
                 ev.author.as_bytes(),

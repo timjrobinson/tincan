@@ -451,6 +451,9 @@ pub enum LinkMsg {
         cmd: OwnerCmd,
     },
     Done { id: u64, error: Option<String> },
+    /// The room-key events a device holds, sent when its count of them matches another's
+    /// and its digest of them does not: somewhere the two differ.
+    RoomLog { room: RoomId, events: Vec<SignedEvent> },
 }
 
 impl LinkMsg {
@@ -510,6 +513,9 @@ pub struct ProfileState {
     /// Chatrooms whose join requests the sending device is taking in place of the device
     /// they were made on.
     pub hosting: Vec<RoomId>,
+    /// For each chatroom the device holds the key of: how many room-key events it has, and
+    /// a digest of their signatures.
+    pub logs: Vec<(RoomId, u64, [u8; 32])>,
     /// Not sent: set when this was read from a device still on version 0.3.
     #[serde(skip)]
     pub old: bool,
@@ -534,6 +540,10 @@ pub enum OwnerCmd {
     Deny { requester: PublicKey },
     Remove { member: PublicKey, purge: bool },
     Channel { kind: ChannelKind, name: String },
+    /// Two different room events were signed with the same number, by two of the owner's
+    /// devices out of touch with each other. Members hold one or the other, so what both
+    /// say is said again, after everything else, for everyone.
+    Heal { a: SignedEvent, b: SignedEvent },
 }
 
 /// Voice datagram: `[VOICE_TAG][seq: u32 le][opus frame]`.

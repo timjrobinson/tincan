@@ -923,3 +923,75 @@ async fn owner_from_any_device() {
     .await;
     assert_eq!(room(&pc, &code).members.iter().filter(|m| m.active).count(), 4);
 }
+
+/// Two of the owner's devices each sign the next room event while out of touch. Members
+/// then hold different events under one number; what both said is said again for everyone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_split_room_log_is_repaired() {
+    let lookup = MemoryLookup::new();
+    let dirs: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+    let pc = node(dirs[0].path(), &lookup, "Alice").await;
+    let bob = node(dirs[1].path(), &lookup, "Bob").await;
+    let code = pc.create_room("Friends").await.unwrap().id;
+    join(&pc, &bob, &code).await;
+    let phone = Node::spawn(Config {
+        data_dir: dirs[2].path().to_path_buf(),
+        net: NetMode::Local(lookup.clone()),
+        data_saver: false,
+    })
+    .await
+    .unwrap();
+    phone.link_join(&pc.link_start().unwrap()).await.unwrap();
+    eventually("the phone to be in the room", || async {
+        phone.state().rooms.iter().any(|r| r.id == code && r.status == "joined")
+    })
+    .await;
+    let names = |n: &Node| -> Vec<String> {
+        let mut names: Vec<String> =
+            room(n, &code).channels.iter().map(|c| c.name.clone()).collect();
+        names.sort();
+        names
+    };
+
+    // The phone signs one while the PC is off, and Bob hears of it.
+    pc.shutdown().await;
+    drop(pc);
+    eventually("the phone to add a channel on its own", || async {
+        phone.create_channel(&code, ChannelKind::Text, "from-phone").await.is_ok()
+    })
+    .await;
+    eventually("Bob to see the phone's channel", || async {
+        names(&bob).contains(&"from-phone".to_string())
+    })
+    .await;
+    phone.shutdown().await;
+    bob.shutdown().await;
+    drop((phone, bob));
+
+    // The PC, knowing nothing of that, signs another under the same number.
+    let pc = node(dirs[0].path(), &lookup, "unused").await;
+    pc.create_channel(&code, ChannelKind::Text, "from-pc").await.unwrap();
+    assert!(!names(&pc).contains(&"from-phone".to_string()));
+
+    let phone = node(dirs[2].path(), &lookup, "unused").await;
+    let bob = node(dirs[1].path(), &lookup, "unused").await;
+    eventually("everyone to have both channels", || async {
+        let want = names(&pc);
+        want.len() == 4
+            && want.contains(&"from-phone".to_string())
+            && want.contains(&"from-pc".to_string())
+            && names(&phone) == want
+            && names(&bob) == want
+    })
+    .await;
+    // And the room carries on as one: the next event reaches everyone.
+    eventually("the phone to add another channel", || async {
+        phone.create_channel(&code, ChannelKind::Voice, "after").await.is_ok()
+    })
+    .await;
+    eventually("everyone to have it", || async {
+        let want = names(&pc);
+        want.len() == 5 && names(&phone) == want && names(&bob) == want
+    })
+    .await;
+}

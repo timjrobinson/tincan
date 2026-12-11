@@ -50,6 +50,10 @@ const RELAY_TIMEOUT: Duration = Duration::from_secs(15);
 /// owner's devices takes its join requests, and how often that is looked at.
 const STANDBY_GRACE: Duration = Duration::from_secs(20);
 const STANDBY_TICK: Duration = Duration::from_secs(5);
+/// How many conflicting room events are looked into per room and run, and how often a
+/// device sends its room log to another of the owner's that disagrees with it.
+const MAX_CONFLICTS: usize = 256;
+const ROOM_LOG_EVERY: Duration = Duration::from_secs(30);
 /// A join request nobody answered is dropped after a week.
 const JOIN_REQUEST_TTL: u64 = 7 * 24 * 60 * 60 * 1000;
 /// Join requests kept open, waiting for the owner, per room and per requester.
@@ -286,6 +290,17 @@ struct Room {
     /// On the device the room was made on: another device took its join requests for a
     /// while, so the room's address may be pointing there.
     stood_in: AtomicBool,
+    /// Room events seen that differ from the one held under the same number.
+    conflicts_seen: Mutex<HashSet<[u8; 64]>>,
+    /// Pairs of such events whose contents still have to be said again (`OwnerCmd::Heal`).
+    /// Kept on disk too (`heal:<room>`), until an owner's device has done it.
+    heals: Mutex<Vec<(SignedEvent, SignedEvent)>>,
+    /// Serialises the saying again, so that it is not done twice.
+    healing: Mutex<()>,
+    /// How many room-key events there are and a digest of them, while that is known.
+    digest: Mutex<Option<(u64, [u8; 32])>>,
+    /// When the room log was last sent to each of the owner's other devices.
+    log_sent: Mutex<HashMap<PublicKey, Instant>>,
     state: Mutex<RoomState>,
     peers: Mutex<HashMap<PublicKey, Peer>>,
     dialing: Mutex<HashSet<PublicKey>>,
@@ -1448,7 +1463,7 @@ impl Inner {
             }
             st.join_requests.retain(|r| r.ts >= cutoff);
         }
-        let (invite, closed, declined, key_copy) = {
+        let (invite, closed, declined, key_copy, heals) = {
             let store = lock(&self.store);
             (
                 store
@@ -1461,6 +1476,10 @@ impl Inner {
                     .and_then(|b| <[u8; 32]>::try_from(b).ok())
                     .map(|b| SecretKey::from_bytes(&b))
                     .filter(|key| key.public() == row.id && row.secret.is_none()),
+                store
+                    .kv_get(&format!("heal:{}", row.id))?
+                    .and_then(|b| postcard::from_bytes(&b).ok())
+                    .unwrap_or_default(),
             )
         };
         // The log may not have caught up with these yet.
@@ -1478,6 +1497,11 @@ impl Inner {
             key_copy: key_copy.map(OnceLock::from).unwrap_or_default(),
             remote_requests: Mutex::new(HashMap::new()),
             stood_in: AtomicBool::new(false),
+            conflicts_seen: Mutex::new(HashSet::new()),
+            heals: Mutex::new(heals),
+            healing: Mutex::new(()),
+            digest: Mutex::new(None),
+            log_sent: Mutex::new(HashMap::new()),
             state: Mutex::new(st),
             peers: Mutex::new(HashMap::new()),
             dialing: Mutex::new(HashSet::new()),
@@ -1569,6 +1593,9 @@ impl Inner {
             let rooms: Vec<Arc<Room>> = lock(&self.rooms).values().cloned().collect();
             since.retain(|id, _| rooms.iter().any(|r| r.id == *id));
             for room in rooms {
+                if room.signing_key().is_some() && !lock(&room.heals).is_empty() {
+                    self.run_heals(&room).await;
+                }
                 if room.secret.is_some() {
                     // Ours again once nobody is standing in. Opened afresh, because the
                     // room's address was last announced by the device that was.
@@ -1841,7 +1868,140 @@ impl Inner {
             OwnerCmd::Deny { requester } => self.deny_local(room, requester),
             OwnerCmd::Remove { member, purge } => self.remove_local(room, member, purge),
             OwnerCmd::Channel { kind, name } => self.channel_local(room, kind, &name),
+            OwnerCmd::Heal { a, b } => self.heal_local(room, a, b),
         }
+    }
+
+    /// A room event has arrived under a number we hold another event for. If it really is a
+    /// different event signed with the room key, two of the owner's devices each signed
+    /// one while out of touch. Everyone keeps the one with the smaller signature, so logs
+    /// come out the same; and since members acted on one or the other, an owner's device
+    /// says both again (`heal_local`).
+    fn room_dup(self: &Arc<Self>, room: &Arc<Room>, ev: SignedEvent, source: Option<PublicKey>) {
+        let Ok(Some(mine)) = lock(&self.store).event_at(&room.id, &room.id, ev.seq) else {
+            return;
+        };
+        let (ours, theirs) = (mine.sig.to_bytes(), ev.sig.to_bytes());
+        if ours == theirs || ev.verify(&room.id).is_err() {
+            return;
+        }
+        {
+            let mut seen = lock(&room.conflicts_seen);
+            if seen.len() >= MAX_CONFLICTS || !seen.insert(theirs) {
+                return;
+            }
+        }
+        warn!(room = %room.id.fmt_short(), seq = ev.seq, "two different room events with one number");
+        if theirs < ours {
+            if let Err(err) = lock(&self.store).replace_event(&room.id, &ev) {
+                warn!("failed to store a room event: {err:#}");
+            }
+            *lock(&room.digest) = None;
+        }
+        // On to everyone else, so that it reaches all who hold the other one; and ours back
+        // to where this came from.
+        for (id, peer) in lock(&room.peers).iter() {
+            match Some(*id) == source {
+                true => peer.send(PeerMsg::Events(vec![mine.clone()])),
+                false => peer.send(PeerMsg::Events(vec![ev.clone()])),
+            }
+        }
+        if room.signing_key().is_some() {
+            {
+                let mut heals = lock(&room.heals);
+                heals.push((mine, ev));
+                self.save_heals(room, &heals);
+            }
+            self.broadcast_profile();
+            let (inner, room) = (self.clone(), room.clone());
+            tokio::spawn(async move { inner.run_heals(&room).await });
+        }
+    }
+
+    fn save_heals(&self, room: &Room, heals: &[(SignedEvent, SignedEvent)]) {
+        let key = format!("heal:{}", room.id);
+        let store = lock(&self.store);
+        let saved = match heals.is_empty() {
+            true => store.kv_delete(&key),
+            false => postcard::to_stdvec(heals)
+                .map_err(Into::into)
+                .and_then(|bytes| store.kv_set(&key, &bytes)),
+        };
+        if let Err(err) = saved {
+            warn!("failed to save a room repair: {err:#}");
+        }
+    }
+
+    /// Has an owner's device say again what conflicting room events said. Tried until it
+    /// has been done: the device that should do it may be out of reach for now.
+    async fn run_heals(self: &Arc<Self>, room: &Arc<Room>) {
+        loop {
+            let Some((a, b)) = lock(&room.heals).first().cloned() else {
+                return;
+            };
+            let cmd = OwnerCmd::Heal { a: a.clone(), b };
+            let done = match self.owner_route(room) {
+                Ok(Route::Here) => self.owner_local(room, cmd),
+                Ok(Route::Via(device)) => self.relay(device, room.id, cmd).await,
+                Err(err) => Err(err),
+            };
+            if let Err(err) = done {
+                debug!("could not repair the room log yet: {err:#}");
+                return;
+            }
+            let mut heals = lock(&room.heals);
+            heals.retain(|(first, _)| first.sig != a.sig);
+            self.save_heals(room, &heals);
+        }
+    }
+
+    /// Says again, as new room events, what two conflicting ones said. A member holds one
+    /// of the two and has acted on it; after this everyone has acted on both, last and in
+    /// the same order. Anything already said again since is left out, so doing this twice
+    /// adds nothing.
+    fn heal_local(self: &Arc<Self>, room: &Arc<Room>, a: SignedEvent, b: SignedEvent) -> Result<()> {
+        ensure!(
+            a.author == room.id && b.author == room.id && a.seq == b.seq && a.sig != b.sig,
+            "not two room events with one number"
+        );
+        let mut pair = [(a.verify(&room.id)?, a), (b.verify(&room.id)?, b)];
+        pair.sort_by_key(|(_, ev)| ev.sig.to_bytes());
+        let _guard = lock(&room.healing);
+        let mut since: Vec<EventBody> = lock(&self.store)
+            .events_from(&room.id, &room.id, pair[0].1.seq + 1, 100_000)?
+            .iter()
+            .filter_map(|ev| postcard::from_bytes::<Event>(&ev.payload).ok())
+            .map(|event| event.body)
+            .collect();
+        for (event, _) in pair {
+            if !since.contains(&event.body) {
+                self.append_room(room, event.body.clone())?;
+                since.push(event.body);
+            }
+        }
+        Ok(())
+    }
+
+    /// How many room-key events we hold up to `upto`, and a digest of their signatures.
+    fn room_digest(&self, room: &Room, upto: u64) -> (u64, [u8; 32]) {
+        let head = lock(&room.state).head(&room.id);
+        if let Some(known) = lock(&room.digest).filter(|(n, _)| *n == upto && upto == head) {
+            return known;
+        }
+        let events = lock(&self.store)
+            .events_from(&room.id, &room.id, 0, 100_000)
+            .unwrap_or_default();
+        let mut hasher = blake3::Hasher::new();
+        let mut count = 0;
+        for ev in events.iter().filter(|ev| ev.seq < upto) {
+            hasher.update(&ev.sig.to_bytes());
+            count += 1;
+        }
+        let digest = (count, *hasher.finalize().as_bytes());
+        if upto == head {
+            *lock(&room.digest) = Some(digest);
+        }
+        digest
     }
 
     fn approve_local(self: &Arc<Self>, room: &Arc<Room>, requester: PublicKey) -> Result<()> {
@@ -2057,11 +2217,18 @@ impl Inner {
                 return Ok(Applied::Dup);
             }
         }
+        let from_room = ev.author == room.id;
         let effects = {
             let mut st = lock(&room.state);
             let event = match st.check(&room.id, &ev)? {
                 Check::New(event) => event,
-                Check::Dup => return Ok(Applied::Dup),
+                Check::Dup => {
+                    drop(st);
+                    if ev.author == room.id {
+                        self.room_dup(room, ev, source);
+                    }
+                    return Ok(Applied::Dup);
+                }
                 Check::Gap => return Ok(Applied::Gap),
             };
             let store = lock(&self.store);
@@ -2182,6 +2349,13 @@ impl Inner {
         if trimmed {
             // Messages the interface may be showing are gone.
             let _ = self.ui.send(UiEvent::Resync);
+        }
+        if from_room {
+            *lock(&room.digest) = None;
+            if room.signing_key().is_some() {
+                // The owner's other devices compare room logs.
+                self.broadcast_profile();
+            }
         }
         Ok(Applied::New)
     }
@@ -3337,6 +3511,15 @@ impl Inner {
                 .filter(|r| r.key_copy.get().is_some() && lock(&r.router).is_some())
                 .map(|r| r.id)
                 .collect(),
+            logs: rooms
+                .iter()
+                .filter(|r| r.signing_key().is_some())
+                .map(|r| {
+                    let head = lock(&r.state).head(&r.id);
+                    let (count, digest) = self.room_digest(r, head);
+                    (r.id, count, digest)
+                })
+                .collect(),
             old: false,
         }
     }
@@ -3597,6 +3780,17 @@ impl Inner {
                     let error = done.err().map(|err| format!("{err:#}"));
                     let _ = tx.send(LinkMsg::Done { id, error });
                 }
+                Ok(LinkMsg::RoomLog { room, events }) => {
+                    let Some(room) = lock(&self.rooms).get(&room).cloned() else {
+                        continue;
+                    };
+                    for ev in events {
+                        if ev.author == room.id {
+                            // Anything that differs from what we hold comes to light here.
+                            let _ = self.apply(&room, ev, Some(peer));
+                        }
+                    }
+                }
                 Ok(LinkMsg::Done { id, error }) => {
                     if let Some(waiting) = lock(&self.relays).remove(&id) {
                         let _ = waiting.send(error);
@@ -3721,6 +3915,44 @@ impl Inner {
             }
             room.accepting.store(accepting, Ordering::Relaxed);
             self.emit_room(room);
+        }
+        // Room logs that are as long as ours and not the same: each sends the other its own,
+        // and what differs is found and repaired (`room_dup`).
+        for (id, count, digest) in theirs.logs.into_iter().take(1024) {
+            let Some(room) = rooms.iter().find(|r| r.id == id) else {
+                continue;
+            };
+            if room.signing_key().is_none() || count > lock(&room.state).head(&id) {
+                continue;
+            }
+            if self.room_digest(room, count) == (count, digest) {
+                continue;
+            }
+            {
+                let mut sent = lock(&room.log_sent);
+                if sent.get(&from).is_some_and(|at| at.elapsed() < ROOM_LOG_EVERY) {
+                    continue;
+                }
+                sent.insert(from, Instant::now());
+            }
+            let events = lock(&self.store).events_from(&id, &id, 0, 100_000)?;
+            let Some(tx) = lock(&self.siblings).get(&from).map(|s| s.tx.clone()) else {
+                continue;
+            };
+            let mut batch = Vec::new();
+            let mut bytes = 0;
+            for ev in events.into_iter().filter(|ev| ev.seq < count) {
+                bytes += ev.payload.len() + 128;
+                batch.push(ev);
+                if bytes >= BATCH_BYTES {
+                    let events = std::mem::take(&mut batch);
+                    let _ = tx.send(LinkMsg::RoomLog { room: id, events });
+                    bytes = 0;
+                }
+            }
+            if !batch.is_empty() {
+                let _ = tx.send(LinkMsg::RoomLog { room: id, events: batch });
+            }
         }
         // Who has been turned away, so that every device of the owner turns them away.
         for (id, cleared, who) in theirs.declined.into_iter().take(1024) {
