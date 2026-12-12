@@ -70,9 +70,11 @@ To try two people on one computer, give the second one its own identity:
   is built for.
 - **Showing your screen**: in a voice channel, the screen button sends your screen to whoever
   in the channel chooses to watch (click the name marked *Live*, then *Watch stream*). When a
-  game is in full screen a *Stream …* button appears above it. It is H.264, encoded in
-  software: about 6 Mbit/s for 1080p at 60 frames a second, to each person watching, and
-  nothing while nobody watches. Sending works on Windows (not yet tried on a real machine)
+  game is in full screen a *Stream …* button appears above it. It is H.264, encoded by
+  the graphics card where that is an NVIDIA one (4K at 60 frames a second then takes a
+  fraction of one processor core) and in software otherwise: about 6 Mbit/s for 1080p at
+  60 frames a second, 17 for 4K, to each person watching, and nothing while nobody
+  watches. Sending works on Windows (not yet tried on a real machine)
   and on Linux under X11; watching works wherever the app runs. The game's sound is not
   sent.
 

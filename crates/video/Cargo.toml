@@ -11,7 +11,11 @@ description = "Showing a screen in Tincan: capture, scaling and H.264"
 default = ["codec"]
 # H.264 through OpenH264, built from bundled source (needs a C++ compiler, and `nasm` on
 # x86 or it is built without its assembly and is several times slower).
-codec = ["dep:openh264", "dep:openh264-sys2"]
+codec = ["dep:openh264", "dep:openh264-sys2", "nvenc"]
+# NVIDIA's encoder where the driver has one: found when running, nothing to build. Part of
+# `codec`; a feature of its own so that it can be type-checked for Windows without a C++
+# compiler for that target.
+nvenc = ["dep:libloading"]
 # Reading the screen and noticing a game in full screen. X11 on Linux, in pure Rust; the
 # system's capture API on Windows. Nothing elsewhere: `supported()` says so.
 device = ["dep:x11rb", "dep:libc", "dep:windows-capture", "dep:windows"]
@@ -24,8 +28,10 @@ openh264-sys2 = { version = "0.9", optional = true }
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = { version = "0.14", optional = true, features = ["shm", "xfixes", "randr"] }
 libc = { version = "0.2", optional = true }
+libloading = { version = "0.9", optional = true }
 
 [target.'cfg(windows)'.dependencies]
+libloading = { version = "0.9", optional = true }
 windows-capture = { version = "2", optional = true }
 windows = { version = "0.62", optional = true, features = [
     "Win32_Foundation",

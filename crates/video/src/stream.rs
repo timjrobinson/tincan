@@ -10,10 +10,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{codec::Encoder, convert::Converter, Capturer};
+use crate::{
+    codec::Encoder,
+    convert::{fit, Converter},
+    Capturer,
+};
 
 /// A key frame is not made more often than this, however many ask.
 const KEY_GAP: Duration = Duration::from_millis(1500);
+/// Late this many frames more than on time, the encoder is told to overlap its work with
+/// the reading of the screen (`Encoder::set_overlapped`), for as long as it lasts.
+const LATE_ENOUGH: u32 = 20;
 /// The screen failing to open or read this many times in a row ends the stream.
 const MAX_FAILURES: u32 = 5;
 
@@ -105,11 +112,15 @@ fn run(options: &Options, shared: &Shared, frame: &mut dyn FnMut(bool, u64, &[u8
     let mut key_wanted = true;
     let mut last_key: Option<Instant> = None;
     let mut failures = 0;
+    let mut late = 0u32;
 
     while !shared.stop.load(Ordering::Relaxed) {
         if shared.viewers.load(Ordering::Relaxed) == 0 {
-            // Nobody to send to: let go of the screen and wait to be told otherwise.
+            // Nobody to send to: let go of the screen, and of the encoder, which may be
+            // holding a picture nobody will want, and wait to be told otherwise.
             capturer = None;
+            encoder = None;
+            late = 0;
             key_wanted = true;
             thread::park_timeout(Duration::from_millis(500));
             due = Instant::now();
@@ -127,20 +138,37 @@ fn run(options: &Options, shared: &Shared, frame: &mut dyn FnMut(bool, u64, &[u8
             }
             let screen = capturer.as_mut().expect("just opened").frame()?;
             let at = started.elapsed();
-            let planes = converter.convert(screen.data, screen.stride, screen.width, screen.height, options.max_height as usize);
-            let size = (planes.width, planes.height);
+            let size = fit(screen.width, screen.height, options.max_height as usize);
             if encoder.as_ref().is_none_or(|(_, made_for)| *made_for != size) {
                 encoder = Some((Encoder::new(size.0, size.1, fps, threads)?, size));
                 key_wanted = true;
+                late = 0;
             }
             let key = key_wanted && last_key.is_none_or(|at| at.elapsed() >= KEY_GAP);
+            if key {
+                // Counted from the asking: the key frame itself may come out a call later.
+                last_key = Some(Instant::now());
+            }
             let (encoder, _) = encoder.as_mut().expect("just made");
-            if let Some((is_key, data)) = encoder.encode(planes, at.as_millis() as u64, key)? {
-                if is_key {
+            if late >= LATE_ENOUGH {
+                encoder.set_overlapped(true);
+            }
+            let ts = at.as_micros() as u64;
+            // A screen sent at its own size goes to the graphics card as it is, if there
+            // is one encoding; otherwise it is converted, and scaled, here.
+            let whole = size == (screen.width & !1, screen.height & !1);
+            let encoded = if whole && encoder.is_hardware() {
+                encoder.encode_bgra(screen.data, screen.stride, ts, key)?
+            } else {
+                let planes =
+                    converter.convert(screen.data, screen.stride, screen.width, screen.height, options.max_height as usize);
+                encoder.encode(planes, ts, key)?
+            };
+            if let Some(encoded) = encoded {
+                if encoded.key {
                     key_wanted = false;
-                    last_key = Some(Instant::now());
                 }
-                frame(is_key, at.as_micros() as u64, data);
+                frame(encoded.key, encoded.ts, encoded.data);
             }
             Ok(())
         })();
@@ -161,9 +189,20 @@ fn run(options: &Options, shared: &Shared, frame: &mut dyn FnMut(bool, u64, &[u8
         due += every;
         let now = Instant::now();
         match due.checked_duration_since(now) {
-            Some(wait) => thread::sleep(wait),
-            // Could not keep up: no making up for lost frames.
-            None => due = now,
+            Some(wait) => {
+                if late < LATE_ENOUGH {
+                    late = late.saturating_sub(1);
+                }
+                thread::sleep(wait);
+            }
+            // Late. A little is made up for by starting the next at once; more than a
+            // frame's worth is not: those frames are lost.
+            None => {
+                late = (late + 1).min(LATE_ENOUGH);
+                if now.duration_since(due) > every {
+                    due = now;
+                }
+            }
         }
     }
     Ok(())

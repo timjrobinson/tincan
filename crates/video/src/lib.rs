@@ -5,6 +5,11 @@ pub mod convert;
 
 #[cfg(feature = "codec")]
 pub mod codec;
+#[cfg(any(feature = "codec", feature = "nvenc"))]
+mod encoded;
+#[cfg(feature = "nvenc")]
+#[cfg_attr(not(all(any(target_os = "linux", windows), target_pointer_width = "64")), path = "nvenc/none.rs")]
+mod nvenc;
 
 #[cfg(feature = "device")]
 mod screen;

@@ -29,7 +29,8 @@ cargo run -p tincan-dev -- --data-dir /tmp/alice --port 4711
 cargo run -p tincan-audio --features device --example mic-check
 
 # List the screens, say what is in full screen, then capture and encode the main screen for
-# 3 s and report frames and bit rate (arguments: a file for the H.264, lines, frames a second)
+# 3 s and report which encoder, frames and bit rate (arguments: a file for the H.264, lines,
+# frames a second, seconds). TINCAN_SOFTWARE_ENCODER=1 keeps the graphics card out of it.
 cargo run --release -p tincan-video --features device --example screen-check
 
 # Debug logs from the end-to-end test
@@ -55,7 +56,7 @@ builds and is several times slower, so install `nasm` before judging speed).
 | --- | --- | --- |
 | `crates/core` | `tincan-core` | Identity, rooms, signed event log, sync, join approval, voice transport, storage. No UI, no audio devices. |
 | `crates/audio` | `tincan-audio` | Opus encode/decode, jitter buffer, mixer, resampler. Microphone and speakers (cpal) behind the `device` feature. |
-| `crates/video` | `tincan-video` | Showing a screen: BGRA to YUV with scaling, H.264 encoding (OpenH264). Screen capture and full-screen game detection behind the `device` feature (X11, Windows). |
+| `crates/video` | `tincan-video` | Showing a screen: BGRA to YUV with scaling, H.264 encoding (NVIDIA's encoder where there is one, else OpenH264). Screen capture and full-screen game detection behind the `device` feature (X11, Windows). |
 | `src-tauri` | `tincan` | Desktop shell (Tauri 2). One command, one event, plus the glue between core voice and audio devices, and between screen capture and the core. |
 | `crates/devserver` | `tincan-dev` | Development shell: serves `dist/` and the same API over HTTP + server-sent events on localhost. No audio. |
 | `src` | | The interface: React 19 + TypeScript + Vite. Hand-written CSS, no component library. |
@@ -325,18 +326,41 @@ are opened before the microphone, which can take two seconds to wake.
 `Node::stream_start(title)` only announces; the shell (`src-tauri/src/stream.rs`) runs a
 `tincan_video::Stream`, a thread that reads the screen (`Capturer`), converts and scales
 (`Converter`: BT.709 limited range; halving, then bilinear), encodes (`codec::Encoder`) and
-hands each frame to `Node::stream_send`. It holds the screen only while `StreamDemand.viewers`
-is above zero, and makes a key frame when `key` changes, at most one every `KEY_GAP`.
+hands each frame to `Node::stream_send`. It holds the screen, and an encoder, only while
+`StreamDemand.viewers` is above zero, and makes a key frame when `key` changes, at most one
+every `KEY_GAP`.
 
-- H.264 through OpenH264 in software: constrained baseline, bit-rate mode with frame
-  skipping, no periodic key frames. The crate only offers one slice a picture, which makes
-  the encoder single-threaded, so `Encoder::slice` sets `SM_FIXEDSLCNUM_SLICE` through the
-  raw API after the first (thrown away) frame; that halves the time a frame takes.
-  `bitrate_for` gives about 6 Mbit/s for 1080p at 60. Measured here (Ryzen 5700X3D): a 1080p
-  screen in full motion at 60 a second costs a bit over half a core; a 4K screen sent as
-  1440p reaches about 53 a second. There is no hardware encoder.
-- `Settings.stream_height` (720, 1080, 1440 default, 2160) caps the picture, never enlarges
-  it; `stream_fps` is 30 or 60. Read when a stream starts.
+- `codec::Encoder` is H.264 either way, with no periodic key frames, at `bitrate_for`:
+  about 6 Mbit/s for 1080p at 60, 9 for 1440p, 17 for 4K. It is the graphics card's encoder
+  if `codec::hardware()` (an encoder is started once to find out), else software; the
+  card refusing a particular stream (too large a picture, no session free) also falls
+  back to software. `TINCAN_SOFTWARE_ENCODER` set to anything forces software.
+- On the card: NVENC only (`nvenc/`), on Linux and Windows. Nothing is linked: the
+  driver's `libnvidia-encode` and `libcuda` (`nvEncodeAPI64.dll`, `nvcuda.dll`) are
+  opened when first wanted, and the card is reached through a CUDA context, the one way
+  that is the same on both systems. Interface version 12.0, so drivers from late 2022.
+  High profile, constant bit rate, the card's low-latency tuning. `nvenc/sys.rs` is
+  generated (below). A screen sent at its own size goes to the card as BGRA and the card
+  converts it (`encode_bgra`; a test holds its colours to `Converter`'s); only a scaled
+  one is converted here first, and that scaling then costs more than everything else.
+- The card takes about 9 ms over a 4K picture whatever the preset (RTX 4090), and reading
+  a 4K screen takes 7, so waiting for each result just misses 60 a second. A stream that
+  keeps falling behind (`LATE_ENOUGH`) therefore switches the encoder to
+  `set_overlapped`: each call returns the picture before, so the encoding runs while the
+  next screen is read, one frame later for the viewer.
+- In software: OpenH264, constrained baseline, bit-rate mode with frame skipping. The
+  crate only offers one slice a picture, which makes the encoder single-threaded, so
+  `Software::slice` sets `SM_FIXEDSLCNUM_SLICE` through the raw API after the first
+  (thrown away) frame; that halves the time a frame takes.
+- Measured here (Ryzen 5700X3D, RTX 4090, 4K screen), frames a second and how much of one
+  core the whole pipeline takes. On the card: 4K at 60 holds 60 for about 0.2 of a core
+  (0.3 on a virtual display); 1080p at 60 in the app itself, 0.1. Scaling 4K to 1440p on
+  the way costs 1.5 cores, to 1080p (a plain halving) 0.8: the screen's own size is the
+  cheap one. In software: a 1080p screen in full motion at 60 costs a bit over half a
+  core, and a 4K screen sent whole reaches 53 a second for 1.7 cores with little moving.
+- `Settings.stream_height` (0 default, 720, 1080, 1440, 2160) caps the picture, never
+  enlarges it; 0 means 2160 where the card encodes and 1440 otherwise (decided in the
+  shell's `stream_start`). `stream_fps` is 30 or 60. Read when a stream starts.
 - Capture is a whole screen, never one window. X11: `XShmGetImage` on the root, with the
   pointer drawn on from XFixes. Windows: the `windows-capture` crate (Graphics Capture API).
   `supported()` is false on Wayland, in Steam's game mode, on macOS and on phones, and the
@@ -440,10 +464,21 @@ the mixer; the mixer plays the 8 most recent speakers at most.
   `locked` and `unlock` themselves, and the UI shows `Lock.tsx` and reloads once unlocked.
   It is asked for at start only: there is no locking again while running, no biometric
   unlock, and no recovery if it is forgotten.
-- The Windows half of `crates/video` (`screen/windows.rs`) was written on Linux and only
-  type-checked: `cargo clippy -p tincan-video --no-default-features --features device
-  --target x86_64-pc-windows-msvc` (leaving the codec out, which needs a C++ compiler for
-  the target). It has never run.
+- The Windows half of `crates/video` (`screen/windows.rs`, and `nvenc/` as built for
+  Windows) was written on Linux and only type-checked: `cargo clippy -p tincan-video
+  --no-default-features --features device,nvenc --target x86_64-pc-windows-msvc` (leaving
+  OpenH264 out, which needs a C++ compiler for the target; `nvenc` is a feature of its own
+  for this). It has never run.
+- `crates/video/src/nvenc/sys.rs` is made by `bindgen` (the `bindgen-cli` crate, with
+  libclang) from `nvEncodeAPI.h` of NVIDIA's Video Codec SDK 12.0 (also in FFmpeg's
+  `nv-codec-headers`), then given its heading by hand: `--allowlist-type` for
+  `NV_ENCODE_API_FUNCTION_LIST`, `NVENCSTATUS`, `NV_ENC_PIC_FLAGS`, `NV_ENC_DEVICE_TYPE`
+  and the parameter structures `nvenc/mod.rs` fills in, `--allowlist-var 'NVENCAPI_.*'`,
+  `--opaque-type` for the HEVC, AV1 and other structures it never touches,
+  `--default-enum-style consts --no-prepend-enum-name --with-derive-default
+  --no-derive-debug --no-layout-tests --no-doc-comments`. The header's GUIDs and
+  structure versions are macros and static data bindgen leaves out: those used are
+  written out in `nvenc/mod.rs`. A newer header raises the driver version needed.
 - To try streaming without a second machine or windows popping up: run two copies of
   `target/debug/tincan` (with vite on :1420) on an `Xvfb` display with different
   `TINCAN_DATA_DIR`s, with `XDG_RUNTIME_DIR` pointed at an empty directory and
@@ -566,11 +601,14 @@ the mixer; the mixer plays the 8 most recent speakers at most.
 - `crates/audio` unit tests cover the codec round trip with packet loss, DTX, mixing range and
   the resampler.
 - `crates/video` unit tests cover the colours and scaling of the conversion and an encode
-  and decode round trip, with and without slices. `showing_a_screen` in `e2e.rs` covers the
+  and decode round trip, with and without slices; and, only on a machine whose graphics
+  card has an encoder (they pass saying so otherwise, as on CI): the same round trip on
+  the card, the card's own colour conversion, and overlapped encoding. `showing_a_screen` in `e2e.rs` covers the
   transport: who may watch, key frames first, a viewer who falls behind, stopping.
-- Streaming was run once end to end on Linux/X11 (two copies of the app on a virtual
-  display): start from the button and from a detected full-screen window, watch, full
-  window, stop, leave voice.
+- Streaming was run end to end on Linux/X11 (two copies of the app on a virtual display).
+  In software: start from the button and from a detected full-screen window, watch, full
+  window, stop, leave voice. On the graphics card: start from the button and watch, also
+  as the first thing after launch.
 - UI changes can be checked in a browser against two `tincan-dev` instances on different ports
   and data dirs (they talk over the real iroh network).
 - Not covered by anything automated: actual audio between two machines, and anything of
@@ -591,9 +629,11 @@ the mixer; the mixer plays the 8 most recent speakers at most.
 - Detecting a metered connection: data saver is a switch, on by default on phones.
 - Notifications, message editing and deletion, typing indicators.
 - Push to talk, echo cancellation, deafen.
-- For streams: the game's sound (viewers hear only the voice channel); a hardware encoder
-  (NVENC, VAAPI, Media Foundation, VideoToolbox), which is what would make 4K at 60 and a
-  smaller cost while playing possible; showing the screen on Wayland (needs the
+- For streams: the game's sound (viewers hear only the voice channel); the encoders of
+  AMD and Intel graphics (VAAPI on Linux, Media Foundation or AMF and Quick Sync on
+  Windows), without which those computers encode in software; scaling on the card, and
+  reading the screen straight into it instead of through memory; showing the screen on
+  Wayland (needs the
   ScreenCast portal and PipeWire), in Steam's game mode and on macOS; one window rather
   than a whole screen; lowering the bit rate for a viewer with a slow connection (they
   skip to key frames instead); watching more than one stream at once, or in the browser

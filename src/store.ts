@@ -85,7 +85,7 @@ let state: State = {
     volumes: {},
     audio_out: "",
     audio_in: "",
-    stream_height: 1440,
+    stream_height: 0,
     stream_fps: 60,
   },
   screens: { supported: false, sources: [], game: null },

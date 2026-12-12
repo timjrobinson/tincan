@@ -78,13 +78,22 @@ pub async fn stream_start(app: AppHandle, source: Option<String>, title: Option<
             .ok_or("there is no screen to show")?,
     };
     let settings = node.settings();
+    let max_height = match settings.stream_height {
+        // Left to us: the screen as it is where the graphics card encodes, which costs
+        // the processor little at any size; otherwise what software keeps up with.
+        0 => match tokio::task::spawn_blocking(tincan_video::codec::hardware).await {
+            Ok(true) => 2160,
+            _ => 1440,
+        },
+        height => height,
+    };
     node.stream_start(title.as_deref().unwrap_or("Screen"))
         .map_err(|err| format!("{err:#}"))?;
     let (sender, stopper, errors) = (node.clone(), node.clone(), app.clone());
     let stream = Stream::start(
         Options {
             source,
-            max_height: settings.stream_height,
+            max_height,
             fps: settings.stream_fps,
         },
         move |key, ts, data| {

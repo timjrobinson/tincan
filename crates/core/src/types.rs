@@ -673,8 +673,9 @@ pub struct Settings {
     pub audio_out: String,
     pub audio_in: String,
     /// How this device shows its screen: pictures are scaled down to this many lines if
-    /// the screen has more (720, 1080, 1440 or 2160), this many a second (30 or 60). The
-    /// core only keeps these too.
+    /// the screen has more (720, 1080, 1440 or 2160; 0 leaves it to the shell, which goes
+    /// by whether the graphics card can encode), this many a second (30 or 60). The core
+    /// only keeps these too.
     pub stream_height: u32,
     pub stream_fps: u32,
 }
@@ -690,7 +691,7 @@ impl Default for Settings {
             volumes: HashMap::new(),
             audio_out: String::new(),
             audio_in: String::new(),
-            stream_height: 1440,
+            stream_height: 0,
             stream_fps: 60,
         }
     }
@@ -711,7 +712,7 @@ impl Settings {
             *v = (*v).min(200);
         }
         if ![720, 1080, 1440, 2160].contains(&self.stream_height) {
-            self.stream_height = 1440;
+            self.stream_height = 0;
         }
         if self.stream_fps != 30 {
             self.stream_fps = 60;
