@@ -16,7 +16,7 @@ export default tseslint.config(
       // mode mistakes for the app's (see CLAUDE.md). Use `data-tip` and `Picker`.
       "no-restricted-syntax": [
         "error",
-        { selector: "JSXAttribute[name.name='title']", message: "No title attributes: use data-tip." },
+        { selector: "JSXOpeningElement[name.name=/^[a-z]/] > JSXAttribute[name.name='title']", message: "No title attributes: use data-tip." },
         { selector: "JSXOpeningElement[name.name='select']", message: "No <select>: use Picker." },
       ],
       "@typescript-eslint/no-unused-vars": ["error", { argsIgnorePattern: "^_" }],

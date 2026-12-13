@@ -1,0 +1,67 @@
+/* Every colour the interface uses, as a variable. Nothing else in these stylesheets or in
+   the components names a colour, with two exceptions that are computed from an ID rather
+   than chosen: a chatroom's tint on the rail (`hsl(var(--hue) …)` in app.css) and a
+   person's avatar (`Avatar.tsx`). The key picture's colours are part of its frozen
+   drawing and are not themed either. */
+
+:root {
+  color-scheme: dark;
+  --bg-rail: #131418;
+  --bg-side: #191b20;
+  --bg-main: #1f2127;
+  --bg-raise: #282b33;
+  --bg-hover: #2f323b;
+  --bg-input: #2a2d35;
+  --line: #2e313a;
+  --text: #e8e9ed;
+  --muted: #a0a4b2;
+  --faint: #727685;
+  --accent: #f0a75b;
+  --accent-ink: #201405;
+  --accent-soft: rgb(240 167 91 / 0.14);
+  --ok: #4fca8c;
+  --danger: #f07373;
+  /* Text on a filled danger button or badge. */
+  --danger-ink: #1c0606;
+  /* Text on a tint computed from an ID (rail buttons, avatars). */
+  --tint-ink: #fff;
+  --shadow: 0 18px 50px rgb(0 0 0 / 0.5);
+  --shadow-near: 0 2px 10px rgb(0 0 0 / 0.35);
+  --shadow-tip: 0 6px 20px rgb(0 0 0 / 0.35);
+  /* What dims the page behind a dialog, a slid-in panel and an enlarged picture. */
+  --scrim: rgb(0 0 0 / 0.55);
+  --scrim-pane: rgb(0 0 0 / 0.5);
+  --scrim-picture: rgb(0 0 0 / 0.85);
+  /* Words laid over a blurred preview of a picture. */
+  --over-picture: #fff;
+  --over-picture-shadow: 0 1px 3px rgb(0 0 0 / 0.8);
+  /* A stream is shown on black whatever the theme, with its own light text. */
+  --stage: #000;
+  --stage-text: #e8e9ed;
+  --stage-muted: #a0a4b2;
+  --stage-fade: rgb(0 0 0 / 0.72);
+  /* A QR code is black on white whatever the theme: cameras expect it. */
+  --qr-paper: #fff;
+  --qr-ink: #000;
+}
+
+/* Dark is the default. Settings can switch to this. */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg-rail: #e4e5ea;
+  --bg-side: #eff0f3;
+  --bg-main: #ffffff;
+  --bg-raise: #f4f5f7;
+  --bg-hover: #e6e7ec;
+  --bg-input: #eff0f3;
+  --line: #dcdee4;
+  --text: #1d1f26;
+  --muted: #555a69;
+  --faint: #7f8494;
+  --accent: #b9651a;
+  --accent-ink: #ffffff;
+  --accent-soft: rgb(185 101 26 / 0.12);
+  --ok: #1f9d62;
+  --danger: #cc3b3b;
+  --shadow: 0 18px 50px rgb(30 30 50 / 0.2);
+}

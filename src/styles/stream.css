@@ -1,0 +1,83 @@
+/* Someone's screen, above the conversation. */
+
+.stage {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-height: 160px;
+  border-bottom: 1px solid var(--line);
+  background: var(--stage);
+}
+
+/* As wide as the conversation and as tall as its shape then makes it, up to a point. */
+.stage canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 62vh;
+  object-fit: contain;
+}
+
+.stage.big canvas {
+  height: 100%;
+  max-height: none;
+}
+
+.stage-note {
+  position: absolute;
+  max-width: 420px;
+  margin: 0;
+  padding: 0 20px;
+  color: var(--stage-muted);
+  text-align: center;
+}
+
+.stage-bar {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 22px 10px 8px 14px;
+  background: linear-gradient(transparent, var(--stage-fade));
+  color: var(--stage-text);
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+
+.stage:hover .stage-bar,
+.stage:focus-within .stage-bar {
+  opacity: 1;
+}
+
+.stage-bar button.icon-btn {
+  color: var(--stage-text);
+}
+
+.stage-title {
+  display: flex;
+  flex: 1;
+  gap: 8px;
+  min-width: 0;
+  font-size: 13.5px;
+}
+
+.stage-title span {
+  overflow: hidden;
+  color: var(--stage-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Over everything, the size of the window. */
+.stage.big {
+  position: fixed;
+  z-index: 40;
+  inset: 0;
+  height: auto;
+  border: none;
+}

@@ -1,0 +1,78 @@
+import { useEffect, useRef, useState } from "react";
+import type { ImageRef } from "../api/types";
+import { fetchImage } from "../state";
+import { formatBytes } from "../ui/format";
+import { Icon } from "../ui/Icon";
+import { pictureBox } from "./pictureBox";
+import { useImage } from "./useImage";
+
+/// Whether the element is on screen or close to it. Pictures far up the conversation
+/// are not read from the core until someone scrolls near them, and are let go of again.
+function useNear(ref: React.RefObject<Element | null>) {
+  const [near, setNear] = useState(typeof IntersectionObserver === "undefined");
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const watcher = new IntersectionObserver(([entry]) => setNear(entry.isIntersecting), {
+      rootMargin: "800px 0px",
+    });
+    watcher.observe(el);
+    return () => watcher.disconnect();
+  }, [ref]);
+  return near;
+}
+
+/// A picture in a message. The space it will take is known before it loads, so the
+/// conversation does not jump when it does.
+export function Picture({
+  room,
+  image,
+  onOpen,
+}: {
+  room: string;
+  image: ImageRef;
+  onOpen: (hash: string) => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const near = useNear(ref);
+  const { url, failed } = useImage(room, image.hash, image.available && near);
+  const box = pictureBox(image);
+  const style = { width: box.width, aspectRatio: `${box.width} / ${box.height}` };
+  let inner;
+  if (url) {
+    inner = (
+      <button type="button" className="picture" style={style} onClick={() => onOpen(image.hash)} aria-label="View image">
+        <img src={url} alt="" draggable={false} />
+      </button>
+    );
+  } else {
+    const held = image.held && !image.available && !failed;
+    inner = (
+      <div className={`picture waiting${image.thumb ? " with-thumb" : ""}`} style={style}>
+        {image.thumb && <img className="thumb" src={image.thumb} alt="" draggable={false} />}
+        {held ? (
+          <button type="button" className="small load" onClick={() => fetchImage(room, image.hash)}>
+            <Icon name="download" size={15} />
+            Load image · {formatBytes(image.size)}
+          </button>
+        ) : (
+          <>
+            <Icon name="image" size={22} />
+            <span>
+              {failed
+                ? "This image could not be shown"
+                : image.available
+                  ? "Loading…"
+                  : "Waiting for someone who has this image to be online"}
+            </span>
+          </>
+        )}
+      </div>
+    );
+  }
+  return (
+    <div className="picture-slot" ref={ref}>
+      {inner}
+    </div>
+  );
+}

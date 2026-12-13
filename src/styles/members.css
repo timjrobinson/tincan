@@ -1,0 +1,208 @@
+/* The member list, the requests to join above it, and the menu on each member. */
+
+.members {
+  min-height: 0;
+  padding: 8px 8px 16px;
+  background: var(--bg-side);
+  border-left: 1px solid var(--line);
+  overflow-y: auto;
+}
+
+.members h3 {
+  margin: 16px 8px 6px;
+  color: var(--faint);
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.members ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.members li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 8px;
+  border-radius: 8px;
+}
+
+.members li:hover {
+  background: var(--bg-hover);
+}
+
+.members li.offline .avatar,
+.members li.offline .name {
+  opacity: 0.45;
+}
+
+.members .name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.presence {
+  position: relative;
+  display: inline-flex;
+}
+
+.presence i {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 12px;
+  height: 12px;
+  border: 2.5px solid var(--bg-side);
+  border-radius: 50%;
+  background: var(--faint);
+}
+
+.presence i.on {
+  background: var(--ok);
+}
+
+.members .owner {
+  display: inline-flex;
+  color: var(--accent);
+}
+
+/* Out of sight until the row is pointed at, but never out of reach: something hidden
+   with `visibility` cannot be tabbed to, so this is only made transparent. */
+.members .more {
+  opacity: 0;
+}
+
+.members li:hover .more,
+.members li:focus-within .more,
+.members .more:focus-visible,
+.members .more[aria-expanded="true"] {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .members .more {
+    opacity: 1;
+  }
+}
+
+.members .name small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--faint);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.members li.ignored .avatar,
+.members li.ignored .name {
+  opacity: 0.45;
+}
+
+.members .same-name {
+  display: inline-flex;
+  color: var(--danger);
+  cursor: help;
+}
+
+.members li {
+  position: relative;
+}
+
+.member-menu {
+  display: inline-flex;
+}
+
+/* As wide as the row it belongs to: the list is too narrow for anything else. */
+.member-menu .menu {
+  top: calc(100% + 2px);
+  right: 0;
+  left: 0;
+}
+
+.member-menu .menu-note {
+  padding: 0 14px 8px;
+  font-size: 12.5px;
+}
+
+.member-who,
+.request-who {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  gap: 10px;
+  min-width: 0;
+}
+
+.requests {
+  margin: 4px 0 8px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.requests h3 {
+  margin-top: 10px;
+  color: var(--accent);
+}
+
+.request {
+  display: grid;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+}
+
+.request-who {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.request .form-error {
+  font-size: 12.5px;
+}
+
+.request-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+/* At this width the list is a panel that slides in from the right. */
+@media (max-width: 860px) {
+
+  .members {
+    position: fixed;
+    z-index: 8;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    display: block;
+    width: min(280px, 86vw);
+    padding-top: calc(8px + env(safe-area-inset-top));
+    transform: translateX(105%);
+    transition: transform 0.18s ease;
+  }
+
+  .show-members .members {
+    transform: none;
+    box-shadow: var(--shadow);
+  }
+
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .members {
+    transition: none;
+  }
+}
