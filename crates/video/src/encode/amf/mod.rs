@@ -401,15 +401,29 @@ impl Backend for Encoder {
     }
 }
 
+/// `call!` for tidying up: a table without the function is left alone. Panicking here,
+/// perhaps while another panic is already unwinding, would take the program down.
+macro_rules! finish {
+    ($object:expr, $name:ident ()) => {{
+        let object = $object;
+        // SAFETY: as for `call!`.
+        unsafe {
+            if let Some(function) = (*(*object).pVtbl).$name {
+                function(object);
+            }
+        }
+    }};
+}
+
 impl Drop for Encoder {
     fn drop(&mut self) {
         if !self.encoder.is_null() {
-            call!(self.encoder, Terminate());
-            call!(self.encoder, Release());
+            finish!(self.encoder, Terminate());
+            finish!(self.encoder, Release());
         }
         if !self.context.is_null() {
-            call!(self.context, Terminate());
-            call!(self.context, Release());
+            finish!(self.context, Terminate());
+            finish!(self.context, Release());
         }
     }
 }
