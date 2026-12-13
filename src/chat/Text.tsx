@@ -1,4 +1,3 @@
-import { useState } from "react";
 import { openExternal } from "../api/shell";
 import { errorText } from "../api/core";
 import { toast } from "../state";
@@ -10,9 +9,9 @@ function follow(e: React.MouseEvent, url: string) {
   openExternal(url).catch((err) => toast(`That link could not be opened: ${errorText(err)}`));
 }
 
-/// The words of a message.
-export function Text({ text }: { text: string }) {
-  const [expanded, setExpanded] = useState(false);
+/// The words of a message. A long one is cut short until asked for; whether it has been
+/// is the list's to remember, since this is not drawn while it is off screen.
+export function Text({ text, expanded, onToggle }: { text: string; expanded: boolean; onToggle: () => void }) {
   const clean = tidy(text);
   const long = isLong(clean);
   const whole = linkify(clean);
@@ -29,7 +28,7 @@ export function Text({ text }: { text: string }) {
         ),
       )}
       {long && (
-        <button type="button" className="ghost small show-more" onClick={() => setExpanded(!expanded)}>
+        <button type="button" className="ghost small show-more" onClick={onToggle}>
           {expanded ? "Show less" : "Show more"}
         </button>
       )}

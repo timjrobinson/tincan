@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Channel, Room } from "../api/types";
 import { currentChannel, loadOlder, setAtBottom, setPane, threadKey, useStore } from "../state";
 import { StreamStage } from "../stream/Stage";
@@ -37,36 +37,6 @@ function Conversation({ room, channel }: { room: Room; channel: Channel }) {
   const [dropping, setDropping] = useState(false);
   const composer = useRef<ComposerHandle>(null);
 
-  const scroller = useRef<HTMLDivElement>(null);
-  const stick = useRef(true);
-  const anchor = useRef<{ first: string | undefined; height: number }>({ first: undefined, height: 0 });
-
-  // Follow new messages if already at the bottom; hold position when older ones are added
-  // above.
-  useLayoutEffect(() => {
-    const el = scroller.current;
-    if (!el) return;
-    const first = items[0]?.id;
-    if (stick.current) {
-      el.scrollTop = el.scrollHeight;
-    } else if (anchor.current.first !== undefined && first !== anchor.current.first) {
-      el.scrollTop += el.scrollHeight - anchor.current.height;
-    }
-    anchor.current = { first, height: el.scrollHeight };
-  }, [items]);
-
-  // The room for messages changes when a stream opens above or the draft grows below.
-  // Someone reading the newest message should still be reading it afterwards.
-  useEffect(() => {
-    const el = scroller.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const watcher = new ResizeObserver(() => {
-      if (stick.current) el.scrollTop = el.scrollHeight;
-    });
-    watcher.observe(el);
-    return () => watcher.disconnect();
-  }, []);
-
   // A new conversation starts at its end, and what arrives there is in view.
   useEffect(() => {
     setAtBottom(true);
@@ -74,13 +44,7 @@ function Conversation({ room, channel }: { room: Room; channel: Channel }) {
   }, []);
 
   const more = !!thread?.more && !!thread.loaded;
-  const onScroll = () => {
-    const el = scroller.current;
-    if (!el) return;
-    stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
-    setAtBottom(stick.current);
-    if (el.scrollTop < 120 && more && !thread?.loading && !thread?.error) void loadOlder();
-  };
+  const wantOlder = more && !thread?.loading && !thread?.error;
 
   return (
     <main
@@ -119,38 +83,44 @@ function Conversation({ room, channel }: { room: Room; channel: Channel }) {
         </button>
       </header>
       <StreamStage />
-      <div className="messages" ref={scroller} onScroll={onScroll}>
-        <div className="messages-inner">
-          {thread?.loaded && !thread.more && (
-            <div className="beginning">
-              <div className="mark">
-                <Icon name="hash" size={26} />
+      <MessageList
+        room={room}
+        items={items}
+        onOpen={setViewing}
+        onAtEnd={setAtBottom}
+        onNearTop={() => wantOlder && void loadOlder()}
+        head={
+          <>
+            {thread?.loaded && !thread.more && (
+              <div className="beginning">
+                <div className="mark">
+                  <Icon name="hash" size={26} />
+                </div>
+                <h2>Welcome to #{channel.name}</h2>
+                <p>This is the start of the channel. Only members of {room.name} can read it.</p>
               </div>
-              <h2>Welcome to #{channel.name}</h2>
-              <p>This is the start of the channel. Only members of {room.name} can read it.</p>
-            </div>
-          )}
-          {thread?.loading && <div className="loading">Loading…</div>}
-          {thread?.error && !thread.loading && (
-            <div className="loading" role="alert">
-              Messages could not be loaded: {thread.error}{" "}
-              <button type="button" className="small" onClick={() => void loadOlder()}>
-                Try again
-              </button>
-            </div>
-          )}
-          {/* Also the way on when what is loaded does not fill the window, so there is
-              nothing to scroll: every message so far was from someone ignored, say. */}
-          {more && !thread?.loading && !thread?.error && (
-            <div className="loading">
-              <button type="button" className="ghost small" onClick={() => void loadOlder()}>
-                Load older messages
-              </button>
-            </div>
-          )}
-          <MessageList room={room} items={items} onOpen={setViewing} />
-        </div>
-      </div>
+            )}
+            {thread?.loading && <div className="loading">Loading…</div>}
+            {thread?.error && !thread.loading && (
+              <div className="loading" role="alert">
+                Messages could not be loaded: {thread.error}{" "}
+                <button type="button" className="small" onClick={() => void loadOlder()}>
+                  Try again
+                </button>
+              </div>
+            )}
+            {/* Also the way on when what is loaded does not fill the window, so there is
+                nothing to scroll: every message so far was from someone ignored, say. */}
+            {wantOlder && (
+              <div className="loading">
+                <button type="button" className="ghost small" onClick={() => void loadOlder()}>
+                  Load older messages
+                </button>
+              </div>
+            )}
+          </>
+        }
+      />
       <Composer ref={composer} room={room.id} channel={channel.id} name={channel.name} />
       {viewing && <Lightbox room={room.id} hash={viewing} onClose={() => setViewing(null)} />}
     </main>
