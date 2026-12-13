@@ -20,6 +20,8 @@ use crate::{
 /// Where this device stands with a room. Not derived from the log: it is what the join
 /// protocol and the log's effects on us have come to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(rename = "RoomStatus"))]
 #[serde(rename_all = "lowercase")]
 pub enum Status {
     /// Asked to join; waiting for the owner.
@@ -77,6 +79,7 @@ pub struct Channel {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum MessageKind {
     /// Something a member wrote.

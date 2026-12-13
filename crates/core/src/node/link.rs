@@ -24,10 +24,12 @@ pub(super) struct Offer {
 
 /// What `link_start` hands the interface.
 #[derive(Debug, Clone, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct LinkOffer {
     /// What the new device has to be given: this device's ID and a one-time token.
     pub code: String,
     /// When it stops working, in milliseconds since 1970.
+    #[cfg_attr(test, ts(type = "number"))]
     pub expires: u64,
 }
 

@@ -15,6 +15,7 @@ const MAX_LISTED: usize = 1024;
 
 /// What the person has chosen. The limits that follow from it are in `Policy`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(default)]
 pub struct Settings {
     /// For a metered or slow connection: fewer connections, small downloads only, and only
@@ -29,6 +30,7 @@ pub struct Settings {
     /// Chatrooms (hex IDs) that do not show as unread.
     pub muted_rooms: Vec<String>,
     /// How loud each person (hex ID) is in voice, in percent. Absent: 100. 0: silent.
+    #[cfg_attr(test, ts(type = "Record<string, number>"))]
     pub volumes: HashMap<String, u32>,
     /// Where voice is played and which microphone is used, as the shell names its sound
     /// devices. Empty: the system's default. The core only keeps these.
@@ -42,6 +44,7 @@ pub struct Settings {
     pub stream_fps: u32,
     /// Goes up with every change, so that the interface can tell an older copy from a
     /// newer one whatever order they reach it in.
+    #[cfg_attr(test, ts(type = "number"))]
     pub rev: u64,
 }
 

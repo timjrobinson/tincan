@@ -24,6 +24,7 @@ const SIGN_DOMAIN: &[u8] = b"tincan-event-v1";
 const DEVICE_DOMAIN: &[u8] = b"tincan-device-v1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum ChannelKind {
     Text,
