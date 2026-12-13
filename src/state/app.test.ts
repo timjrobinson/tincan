@@ -300,3 +300,139 @@ test("a core that cannot be reached at start is reported", async () => {
   await h.fail("get_state", "no core");
   expect(h.get()).toMatchObject({ ready: false, failed: "no core" });
 });
+
+// Showing a screen.
+
+const inVoice = (more: object = {}) => ({ room: "r", channel: 2, muted: false, stream: null, viewers: [], ...more });
+const game = (title: string, source = "x11:A") => ({ title, source });
+
+function streaming() {
+  const h = harness();
+  const starts: [string | undefined, string | undefined][] = [];
+  const info = { supported: true, sources: [], game: null as ReturnType<typeof game> | null, encoding: null as string | null };
+  h.shell.streamInfo = async () => ({ ...info });
+  h.shell.streamStart = async (source, title) => {
+    starts.push([source, title]);
+    h.emit({ type: "my_voice", voice: inVoice({ stream: title ?? "Screen" }) });
+  };
+  return { h, starts, info };
+}
+
+test("the encoder is asked about when someone starts watching, and forgotten with the stream", async () => {
+  const { h, info } = streaming();
+  await h.boot();
+  h.emit({ type: "my_voice", voice: inVoice({ stream: "Screen" }) });
+  await settle();
+  expect(h.get().screens.encoding ?? null).toBeNull();
+  info.encoding = "software (no graphics card encoder)";
+  h.emit({ type: "my_voice", voice: inVoice({ stream: "Screen", viewers: ["bob"] }) });
+  await settle();
+  expect(h.get().screens.encoding).toBe("software (no graphics card encoder)");
+  h.emit({ type: "my_voice", voice: inVoice() });
+  expect(h.get().screens.encoding).toBeNull();
+});
+
+test("an encoder that had not started yet is asked about once more", async () => {
+  const { h, info } = streaming();
+  await h.boot();
+  h.emit({ type: "my_voice", voice: inVoice({ stream: "Screen", viewers: ["bob"] }) });
+  await settle();
+  expect(h.get().screens.encoding ?? null).toBeNull();
+  info.encoding = "the graphics card (NVENC)";
+  h.timers.splice(0).forEach((fn) => fn());
+  await settle();
+  expect(h.get().screens.encoding).toBe("the graphics card (NVENC)");
+});
+
+test("a game noticed while the screens were being asked about is not replaced by the older answer", async () => {
+  const { h } = streaming();
+  await h.boot();
+  let answer: (v: { supported: boolean; sources: []; game: null }) => void = () => {};
+  h.shell.streamInfo = () => new Promise((resolve) => (answer = resolve));
+  h.emit({ type: "my_voice", voice: inVoice() });
+  h.emit({ type: "game", game: game("Tetris") });
+  answer({ supported: true, sources: [], game: null });
+  await settle();
+  expect(h.get().screens).toMatchObject({ supported: true, game: game("Tetris") });
+  // Out of voice nothing looks for games, so the offer goes with it.
+  h.emit({ type: "my_voice", voice: null });
+  expect(h.get().screens.game).toBeNull();
+});
+
+test("the offer shows the game as it is when pressed", async () => {
+  const { h, starts } = streaming();
+  await h.boot();
+  h.emit({ type: "my_voice", voice: inVoice() });
+  await settle();
+  h.emit({ type: "game", game: game("Tetris") });
+  h.emit({ type: "game", game: game("Doom", "x11:B") });
+  await h.app.showGame();
+  expect(starts).toEqual([["x11:B", "Doom"]]);
+  h.emit({ type: "game", game: null });
+  starts.length = 0;
+  h.emit({ type: "my_voice", voice: inVoice() });
+  await h.app.showGame();
+  expect(starts).toEqual([]);
+});
+
+test("a stream named after a game stops carrying the name when the game is gone", async () => {
+  const { h, starts } = streaming();
+  await h.boot();
+  h.emit({ type: "my_voice", voice: inVoice() });
+  await settle();
+  h.emit({ type: "game", game: game("Tetris") });
+  await h.app.showGame();
+  // Someone watching does not keep the name of a game that is not there.
+  h.emit({ type: "my_voice", voice: inVoice({ stream: "Tetris", viewers: ["bob"] }) });
+  h.emit({ type: "game", game: null });
+  await settle();
+  expect(starts).toEqual([["x11:A", "Tetris"], ["x11:A", undefined]]);
+  expect(h.get().voice?.stream).toBe("Screen");
+  // Once is enough: it is a plain screen from here on, whatever turns up.
+  h.emit({ type: "game", game: game("Doom") });
+  h.emit({ type: "game", game: null });
+  await settle();
+  expect(starts.length).toBe(2);
+});
+
+test("a game whose window is renamed renames the stream only while nobody watches, and not all the time", async () => {
+  const { h, starts } = streaming();
+  await h.boot();
+  h.emit({ type: "my_voice", voice: inVoice() });
+  await settle();
+  h.emit({ type: "game", game: game("Tetris") });
+  await h.app.showGame();
+  h.emit({ type: "my_voice", voice: inVoice({ stream: "Tetris", viewers: ["bob"] }) });
+  h.emit({ type: "game", game: game("Tetris - level 2") });
+  await settle();
+  expect(starts.length).toBe(1);
+  // The last viewer leaves: now it costs nobody anything.
+  h.emit({ type: "my_voice", voice: inVoice({ stream: "Tetris" }) });
+  await settle();
+  expect(starts.at(-1)).toEqual(["x11:A", "Tetris - level 2"]);
+  expect(starts.length).toBe(2);
+  // A title that keeps changing is followed at intervals, not every time.
+  h.timers.length = 0;
+  h.emit({ type: "game", game: game("Tetris - 59 fps") });
+  h.emit({ type: "game", game: game("Tetris - 60 fps") });
+  await settle();
+  expect(starts.length).toBe(2);
+  expect(h.timers.length).toBe(1);
+  h.world.now += 60_000;
+  h.timers.splice(0).forEach((fn) => fn());
+  await settle();
+  expect(starts.at(-1)).toEqual(["x11:A", "Tetris - 60 fps"]);
+  expect(starts.length).toBe(3);
+});
+
+test("a screen picked by hand is never renamed after a game", async () => {
+  const { h, starts } = streaming();
+  await h.boot();
+  h.emit({ type: "my_voice", voice: inVoice() });
+  await settle();
+  await h.app.showScreen("x11:A");
+  h.emit({ type: "game", game: game("Tetris") });
+  h.emit({ type: "game", game: null });
+  await settle();
+  expect(starts).toEqual([["x11:A", undefined]]);
+});

@@ -35,7 +35,7 @@
   background: var(--bg-hover);
 }
 
-.members li.offline .avatar,
+.members li.offline :global(.avatar),
 .members li.offline .name {
   opacity: 0.45;
 }
@@ -64,7 +64,7 @@
   background: var(--faint);
 }
 
-.presence i.on {
+.presence i:global(.on) {
   background: var(--ok);
 }
 
@@ -101,7 +101,7 @@
   font-weight: 500;
 }
 
-.members li.ignored .avatar,
+.members li.ignored :global(.avatar),
 .members li.ignored .name {
   opacity: 0.45;
 }
@@ -168,7 +168,7 @@
   min-width: 0;
 }
 
-.request .form-error {
+.request :global(.form-error) {
   font-size: 12.5px;
 }
 
@@ -194,7 +194,7 @@
     transition: transform 0.18s ease;
   }
 
-  .show-members .members {
+  :global(.show-members) .members {
     transform: none;
     box-shadow: var(--shadow);
   }

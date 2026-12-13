@@ -1,7 +1,9 @@
 /* Dialogs, and what only they contain: settings, the invite controls, linking a device,
    the two choices of "Add a chatroom". */
 
-.scrim {
+/* The dialog itself is drawn by `ui/Modal.tsx`; how it looks is said here, by the names
+   it has in the page. */
+:global(.scrim) {
   position: fixed;
   inset: 0;
   z-index: 10;
@@ -11,7 +13,7 @@
   background: var(--scrim);
 }
 
-.modal {
+:global(.modal) {
   display: grid;
   gap: 14px;
   width: min(460px, 100%);
@@ -26,65 +28,65 @@
   box-shadow: var(--shadow);
 }
 
-.modal:focus {
+:global(.modal):focus {
   outline: none;
 }
 
-.modal header {
+:global(.modal) header {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
 }
 
-.modal h2 {
+:global(.modal) h2 {
   font-size: 19px;
   overflow-wrap: anywhere;
 }
 
-.modal header button {
+:global(.modal) header button {
   margin: -6px -8px 0 0;
 }
 
-.modal p {
+:global(.modal) p {
   color: var(--muted);
 }
 
-.modal p.note {
+:global(.modal) p.note {
   font-size: 13px;
   color: var(--faint);
 }
 
-.modal form,
-.welcome form {
+:global(.modal) form,
+:global(.welcome) form {
   display: grid;
   gap: 14px;
 }
 
-.modal .row {
+:global(.modal) .row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
 }
 
-.modal .row > span {
+:global(.modal) .row > span {
   min-width: 0;
   color: var(--muted);
 }
 
-.modal .row .pair {
+:global(.modal) .row .pair {
   display: flex;
   flex: none;
   gap: 6px;
 }
 
 @media (max-width: 700px) {
-  .scrim {
+  :global(.scrim) {
     padding: 12px;
   }
 
-  .modal {
+  :global(.modal) {
     max-height: calc(100dvh - 24px);
   }
 }
@@ -184,7 +186,7 @@ button.choice {
   text-align: center;
 }
 
-button.choice .icon {
+button.choice :global(.icon) {
   margin-bottom: 4px;
   color: var(--accent);
 }

@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { c } from "./classes";
 
 /// Hints for anything with a `data-tip`. Drawn inside the page, never with `title`: the
 /// system's own tooltip is a separate little window, and Steam's game mode (gamescope)
@@ -54,7 +55,7 @@ export function Tips() {
   }, [tip]);
   if (!tip) return null;
   return createPortal(
-    <div className="tip" ref={ref} role="tooltip">
+    <div className={c("tip")} ref={ref} role="tooltip">
       {tip.text}
     </div>,
     document.body,

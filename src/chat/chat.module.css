@@ -35,6 +35,14 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  /* The list holds the view still itself, the same way in every web view. */
+  overflow-anchor: none;
+}
+
+/* One row of the conversation. Its own box, so that its height is all it takes up,
+   margins included. */
+.row {
+  display: flow-root;
 }
 
 .messages-inner {
@@ -187,8 +195,13 @@
   cursor: default;
 }
 
-.picture.waiting {
+.picture.waiting,
+.picture.loading {
   position: relative;
+}
+
+.picture.loading {
+  cursor: default;
 }
 
 .picture .thumb {
@@ -205,7 +218,7 @@
 }
 
 .picture.with-thumb > span,
-.picture.with-thumb > .icon {
+.picture.with-thumb > :global(.icon) {
   color: var(--over-picture);
   text-shadow: var(--over-picture-shadow);
 }

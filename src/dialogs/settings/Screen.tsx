@@ -1,5 +1,6 @@
 import { updateSettings, useStore } from "../../state";
 import { Picker } from "../../ui/Picker";
+import { c } from "../classes";
 
 /// How this computer shows its screen. Only where it can.
 export function ScreenSettings() {
@@ -10,7 +11,7 @@ export function ScreenSettings() {
   return (
     <section>
       <h3>Showing your screen</h3>
-      <div className="row">
+      <div className={c("row")}>
         <span>Picture size</span>
         <Picker
           label="Picture size"
@@ -25,7 +26,7 @@ export function ScreenSettings() {
           onChange={(stream_height) => updateSettings({ stream_height })}
         />
       </div>
-      <div className="row">
+      <div className={c("row")}>
         <span>Frames a second</span>
         <Picker
           label="Frames a second"
@@ -37,7 +38,7 @@ export function ScreenSettings() {
           onChange={(stream_fps) => updateSettings({ stream_fps })}
         />
       </div>
-      <p className="note">
+      <p className={c("note")}>
         Your screen is sent at its own size unless it is larger than this. Automatic is up to
         4K where the graphics card does the encoding (NVIDIA or AMD), which takes little of
         your processor at any size, and up to 1440p otherwise, where a larger picture and

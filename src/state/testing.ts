@@ -64,6 +64,15 @@ export function harness(opts: { stored?: Record<string, string> } = {}) {
   const timers: (() => void)[] = [];
   const world = { focused: true, visible: true, now: 1_000_000 };
 
+  /// The desktop app's own commands. A test replaces the ones it cares about.
+  const shell: Deps["shell"] = {
+    appInfo: async () => null,
+    streamInfo: async () => ({ supported: false, sources: [], game: null }),
+    streamStart: async () => {},
+    streamStop: async () => {},
+    installUpdate: async () => {},
+  };
+
   const deps: Deps = {
     invoke: (<T>(cmd: string, args: object = {}) => {
       const a = args as Record<string, unknown>;
@@ -84,13 +93,7 @@ export function harness(opts: { stored?: Record<string, string> } = {}) {
         emit = () => {};
       };
     },
-    shell: {
-      appInfo: async () => null,
-      streamInfo: async () => ({ supported: false, sources: [], game: null }),
-      streamStart: async () => {},
-      streamStop: async () => {},
-      installUpdate: async () => {},
-    },
+    shell,
     prefs: createPrefs({
       getItem: (k) => stored.get(k) ?? null,
       setItem: (k, v) => void stored.set(k, v),
@@ -126,6 +129,7 @@ export function harness(opts: { stored?: Record<string, string> } = {}) {
     get: app.store.get,
     calls,
     auto,
+    shell,
     stored,
     world,
     timers,

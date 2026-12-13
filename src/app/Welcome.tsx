@@ -3,14 +3,15 @@ import { LinkForm } from "../dialogs/LinkForm";
 import { useNameForm } from "../dialogs/useNameForm";
 import { Icon } from "../ui/Icon";
 import { FormError } from "../ui/Modal";
+import { c } from "./classes";
 
 /// The first screen: say who you are, or say that you already are someone elsewhere.
 export function Welcome() {
   const [linking, setLinking] = useState(false);
   return (
-    <div className="splash">
-      <div className="welcome">
-        <div className="mark">
+    <div className={c("splash")}>
+      <div className={c("welcome")}>
+        <div className={c("mark")}>
           <Icon name={linking ? "devices" : "lock"} size={26} />
         </div>
         {linking ? (
@@ -22,7 +23,7 @@ export function Welcome() {
               follow.
             </p>
             <LinkForm />
-            <button type="button" className="ghost" onClick={() => setLinking(false)}>
+            <button type="button" className={c("ghost")} onClick={() => setLinking(false)}>
               I am new here
             </button>
           </>
@@ -34,7 +35,7 @@ export function Welcome() {
               messages and voice go straight between the people in the room.
             </p>
             <FirstName />
-            <button type="button" className="ghost" onClick={() => setLinking(true)}>
+            <button type="button" className={c("ghost")} onClick={() => setLinking(true)}>
               I already use Tincan on another device
             </button>
           </>
@@ -63,8 +64,8 @@ function FirstName() {
         />
       </label>
       <FormError error={form.error} />
-      <div className="actions">
-        <button className="primary" disabled={!form.ready}>
+      <div className={c("actions")}>
+        <button className={c("primary")} disabled={!form.ready}>
           Get started
         </button>
       </div>

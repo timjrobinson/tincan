@@ -7,6 +7,7 @@ import { namesIn } from "../ui/format";
 import { Icon } from "../ui/Icon";
 import { Who } from "../ui/Who";
 import { LiveMenu, VoiceVolume } from "./LiveMenu";
+import { c } from "./classes";
 
 /// A chatroom's text channels, then its voice channels with who is in each.
 export function Channels({ room }: { room: Room }) {
@@ -16,18 +17,18 @@ export function Channels({ room }: { room: Room }) {
   const me = useStore((s) => s.me.id);
   const ignored = useStore((s) => s.settings.ignored);
   const unread = useStore(
-    (s) => room.channels.filter((c) => c.kind === "text" && isUnread(s, room.id, c.id)).map((c) => c.id),
+    (s) => room.channels.filter((ch) => ch.kind === "text" && isUnread(s, room.id, ch.id)).map((ch) => ch.id),
     shallow,
   );
   const openDialog = useDialog();
   const nameOf = namesIn(room);
   const section = (kind: "text" | "voice", label: string) => (
-    <div className="section-title">
+    <div className={c("section-title")}>
       <span>{label}</span>
       {room.mine && (
         <button
           type="button"
-          className="ghost icon-btn small"
+          className={c("ghost icon-btn small")}
           onClick={() => openDialog({ kind: "channel", room: room.id, channelKind: kind })}
           aria-label={`Add ${kind} channel`}
           data-tip={`Add ${kind} channel`}
@@ -41,42 +42,42 @@ export function Channels({ room }: { room: Room }) {
     <>
       {section("text", "Text channels")}
       {room.channels
-        .filter((c) => c.kind === "text")
-        .map((c) => {
-          const marked = unread.includes(c.id) && c.id !== current;
+        .filter((ch) => ch.kind === "text")
+        .map((ch) => {
+          const marked = unread.includes(ch.id) && ch.id !== current;
           return (
             <button
               type="button"
-              key={c.id}
-              className={`channel${c.id === current ? " active" : ""}${marked ? " unread" : ""}`}
-              aria-current={c.id === current}
-              onClick={() => selectChannel(room.id, c.id)}
+              key={ch.id}
+              className={c(`channel${ch.id === current ? " active" : ""}${marked ? " unread" : ""}`)}
+              aria-current={ch.id === current}
+              onClick={() => selectChannel(room.id, ch.id)}
             >
               <Icon name="hash" size={17} />
-              <span>{c.name}</span>
-              {marked && <span className="sr-only">, unread</span>}
+              <span>{ch.name}</span>
+              {marked && <span className={c("sr-only")}>, unread</span>}
             </button>
           );
         })}
       {section("voice", "Voice channels")}
       {room.channels
-        .filter((c) => c.kind === "voice")
-        .map((c) => {
-          const here = voice?.room === room.id && voice.channel === c.id;
-          const people = room.voice.filter((v) => v.channel === c.id);
+        .filter((ch) => ch.kind === "voice")
+        .map((ch) => {
+          const here = voice?.room === room.id && voice.channel === ch.id;
+          const people = room.voice.filter((v) => v.channel === ch.id);
           return (
-            <div key={c.id}>
+            <div key={ch.id}>
               <button
                 type="button"
-                className={`channel${here ? " active" : ""}`}
-                onClick={() => !here && run("voice_join", { room: room.id, channel: c.id })}
+                className={c(`channel${here ? " active" : ""}`)}
+                onClick={() => !here && run("voice_join", { room: room.id, channel: ch.id })}
                 data-tip={here ? "You are in this channel" : "Join voice channel"}
               >
                 <Icon name="speaker" size={17} />
-                <span>{c.name}</span>
+                <span>{ch.name}</span>
               </button>
               {people.length > 0 && (
-                <ul className="voice-people">
+                <ul className={c("voice-people")}>
                   {people.map((p) => {
                     const name = nameOf(p.member);
                     const who = (
@@ -93,7 +94,7 @@ export function Channels({ room }: { room: Room }) {
                             {who}
                           </LiveMenu>
                         ) : (
-                          <Who id={p.member} name={name} className="voice-who">
+                          <Who id={p.member} name={name} className={c("voice-who")}>
                             {who}
                           </Who>
                         )}

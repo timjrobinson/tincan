@@ -1,8 +1,9 @@
 import { inTauri } from "../api/core";
-import { run, showScreen, stopShowing, useStore } from "../state";
+import { run, showGame, showScreen, stopShowing, useStore } from "../state";
 import { namesIn } from "../ui/format";
 import { useMenu } from "../ui/hooks";
 import { Icon } from "../ui/Icon";
+import { c } from "./classes";
 
 /// Shown while in a voice channel: where, and the controls for the microphone, for
 /// showing a screen and for leaving.
@@ -26,12 +27,12 @@ export function VoiceBar() {
     else void showScreen();
   };
   return (
-    <div className="voice-dock" ref={menu.root}>
+    <div className={c("voice-dock")} ref={menu.root}>
       {game && (
         <button
           type="button"
-          className="primary small game-offer"
-          onClick={() => showScreen(game.source, game.title)}
+          className={c("primary small game-offer")}
+          onClick={() => void showGame()}
           data-tip={`Shows the whole screen it is on to ${to}`}
         >
           <Icon name="screen" size={16} />
@@ -39,17 +40,22 @@ export function VoiceBar() {
         </button>
       )}
       {showing && (
-        <div className="showing" data-tip={watchers.length ? `Watching: ${watchers.join(", ")}` : undefined}>
-          <span className="live-badge">Live</span>
-          <span className="showing-title">{voice.stream || "Your screen"}</span>
-          <span className="showing-count">
+        <div className={c("showing")} data-tip={watchers.length ? `Watching: ${watchers.join(", ")}` : undefined}>
+          <span className={c("live-badge")}>Live</span>
+          <span className={c("showing-title")}>{voice.stream || "Your screen"}</span>
+          <span className={c("showing-count")}>
             {watchers.length === 0 ? "Nobody watching" : `${watchers.length} watching`}
           </span>
         </div>
       )}
+      {showing && screens.encoding && (
+        <p className={c("showing-encoder")} data-tip={`Encoded by ${screens.encoding}`}>
+          Encoded by {screens.encoding}
+        </p>
+      )}
       {menu.open && (
-        <div className="menu screens" role="menu" {...menu.list}>
-          <p className="menu-note">Show a whole screen to {to}:</p>
+        <div className={c("menu screens")} role="menu" {...menu.list}>
+          <p className={c("menu-note")}>Show a whole screen to {to}:</p>
           {screens.sources.map((s) => (
             <button type="button" key={s.id} role="menuitem" onClick={menu.pick(() => void showScreen(s.id))}>
               {s.name} · {s.width}×{s.height}
@@ -58,18 +64,18 @@ export function VoiceBar() {
           ))}
         </div>
       )}
-      <div className="voice-bar">
-        <div className="voice-info">
+      <div className={c("voice-bar")}>
+        <div className={c("voice-info")}>
           <strong>Voice connected</strong>
           <span>
             {channel?.name} · {room.name}
           </span>
-          {!inTauri && <span className="hint">Presence only: no audio in the browser dev client</span>}
+          {!inTauri && <span className={c("hint")}>Presence only: no audio in the browser dev client</span>}
         </div>
         {screens.supported && (
           <button
             type="button"
-            className={`ghost icon-btn${showing ? " live" : ""}`}
+            className={c(`ghost icon-btn${showing ? " live" : ""}`)}
             {...trigger}
             aria-expanded={several && !showing ? menu.open : undefined}
             onClick={screenButton}
@@ -82,7 +88,7 @@ export function VoiceBar() {
         )}
         <button
           type="button"
-          className={`ghost icon-btn${voice.muted ? " on" : ""}`}
+          className={c(`ghost icon-btn${voice.muted ? " on" : ""}`)}
           onClick={() => run("voice_set_muted", { muted: !voice.muted })}
           aria-label={voice.muted ? "Unmute" : "Mute"}
           aria-pressed={voice.muted}
@@ -92,7 +98,7 @@ export function VoiceBar() {
         </button>
         <button
           type="button"
-          className="ghost icon-btn danger"
+          className={c("ghost icon-btn danger")}
           onClick={() => run("voice_leave")}
           aria-label="Leave voice"
           data-tip="Leave voice"

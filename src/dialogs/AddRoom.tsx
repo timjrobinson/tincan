@@ -6,6 +6,7 @@ import { selectRoom, toast } from "../state";
 import { useAction } from "../ui/hooks";
 import { Icon } from "../ui/Icon";
 import { FormError, Modal } from "../ui/Modal";
+import { c } from "./classes";
 
 /// An invite code: a chatroom's ID, or that plus the part its owner can replace.
 const INVITE_CODE = /^([0-9a-f]{64}|[0-9a-f]{80})$/i;
@@ -46,13 +47,13 @@ export function AddRoom({ onClose }: { onClose: () => void }) {
   if (step === "choose") {
     return (
       <Modal title="Add a chatroom" onClose={onClose}>
-        <div className="choices">
-          <button type="button" className="choice" onClick={() => setStep("join")} autoFocus>
+        <div className={c("choices")}>
+          <button type="button" className={c("choice")} onClick={() => setStep("join")} autoFocus>
             <Icon name="people" size={24} />
             <strong>Join a chatroom</strong>
             <span>A friend sent me an invite code</span>
           </button>
-          <button type="button" className="choice" onClick={() => setStep("create")}>
+          <button type="button" className={c("choice")} onClick={() => setStep("create")}>
             <Icon name="plus" size={24} />
             <strong>Create a chatroom</strong>
             <span>Start a new one and invite my friends</span>
@@ -91,7 +92,7 @@ export function AddRoom({ onClose }: { onClose: () => void }) {
               Invite code
               <input
                 key="code"
-                className="mono"
+                className={c("mono")}
                 value={code}
                 onChange={(e) => setCode(e.target.value)}
                 placeholder="The code your friend sent"
@@ -102,11 +103,11 @@ export function AddRoom({ onClose }: { onClose: () => void }) {
           </>
         )}
         <FormError error={error} />
-        <div className="actions">
+        <div className={c("actions")}>
           <button type="button" onClick={() => setStep("choose")}>
             Back
           </button>
-          <button className="primary" disabled={busy || !(step === "create" ? name : code).trim()}>
+          <button className={c("primary")} disabled={busy || !(step === "create" ? name : code).trim()}>
             {step === "create" ? "Create chatroom" : "Ask to join"}
           </button>
         </div>

@@ -2,6 +2,7 @@ import { invoke } from "../api/core";
 import { useStore } from "../state";
 import { useAction } from "../ui/hooks";
 import { FormError, Modal } from "../ui/Modal";
+import { c } from "./classes";
 
 /// Deleting a chatroom of ours, leaving someone else's, or dropping one we never got into.
 export function Leave({ room: id, onClose }: { room: string; onClose: () => void }) {
@@ -28,13 +29,13 @@ export function Leave({ room: id, onClose }: { room: string; onClose: () => void
     <Modal title={title} onClose={onClose}>
       <p>{text}</p>
       <FormError error={error} />
-      <div className="actions">
+      <div className={c("actions")}>
         <button type="button" onClick={onClose}>
           Cancel
         </button>
         <button
           type="button"
-          className="danger-fill"
+          className={c("danger-fill")}
           disabled={busy}
           onClick={async () => {
             if (await go(() => invoke("leave_room", { room: id }))) onClose();

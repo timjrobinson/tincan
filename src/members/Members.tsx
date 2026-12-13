@@ -6,6 +6,7 @@ import { Icon } from "../ui/Icon";
 import { Who } from "../ui/Who";
 import { MemberMenu } from "./MemberMenu";
 import { Requests } from "./Requests";
+import { c } from "./classes";
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -28,32 +29,32 @@ export function Members({ room, hidden }: { room: Room; hidden?: boolean }) {
     const renamed = m.was && now - m.renamed_at < DAY ? m.was : null;
     const muted = ignored.includes(m.id);
     return (
-      <li key={m.id} className={`${m.online ? "" : "offline"}${muted ? " ignored" : ""}`}>
+      <li key={m.id} className={c(`${m.online ? "" : "offline"}${muted ? " ignored" : ""}`)}>
         <Who
           id={m.id}
           name={m.name}
           note={m.devices > 1 ? `${m.devices} devices` : undefined}
-          className="member-who"
+          className={c("member-who")}
         >
-          <span className="presence">
+          <span className={c("presence")}>
             <Avatar id={m.id} name={m.name} size={30} />
-            <i className={m.online ? "on" : ""} />
+            <i className={c(m.online ? "on" : "")} />
           </span>
-          <span className="name">
+          <span className={c("name")}>
             {m.name}
             {(renamed || muted) && <small>{muted ? "Ignored" : `was ${renamed}`}</small>}
           </span>
         </Who>
         {shared && (
           <span
-            className="same-name"
+            className={c("same-name")}
             data-tip="Someone else here uses this name. Their key pictures tell them apart."
           >
             <Icon name="alert" size={14} />
           </span>
         )}
         {m.is_owner && (
-          <span className="owner" data-tip="Owner">
+          <span className={c("owner")} data-tip="Owner">
             <Icon name="crown" size={14} />
           </span>
         )}
@@ -63,7 +64,7 @@ export function Members({ room, hidden }: { room: Room; hidden?: boolean }) {
   };
 
   return (
-    <aside className="members" aria-label="Members" inert={hidden}>
+    <aside className={c("members")} aria-label="Members" inert={hidden}>
       <Requests room={room} />
       <h3>Online — {online.length}</h3>
       <ul>{online.map(row)}</ul>

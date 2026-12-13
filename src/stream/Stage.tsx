@@ -5,6 +5,7 @@ import { newWatch, shallow, stopWatching, toast, useStore } from "../state";
 import { shortId } from "../ui/format";
 import { Icon } from "../ui/Icon";
 import { createPlayer, type Phase } from "./player";
+import { c } from "./classes";
 
 /// Someone's screen, above the conversation. Decoded here, by the web view.
 export function StreamStage() {
@@ -106,18 +107,18 @@ function Stage({ room, device }: { room: string; device: string }) {
   }[phase];
 
   return (
-    <section className={`stage${big ? " big" : ""}`} aria-label={`${name}'s stream`}>
+    <section className={c(`stage${big ? " big" : ""}`)} aria-label={`${name}'s stream`}>
       <canvas ref={canvas} onDoubleClick={() => setBig(!big)} />
-      {note && <p className="stage-note">{note}</p>}
-      <div className="stage-bar">
-        <span className="live-badge">Live</span>
-        <span className="stage-title">
+      {note && <p className={c("stage-note")}>{note}</p>}
+      <div className={c("stage-bar")}>
+        <span className={c("live-badge")}>Live</span>
+        <span className={c("stage-title")}>
           <strong>{name}</strong>
           {title && <span>{title}</span>}
         </span>
         <button
           type="button"
-          className="ghost icon-btn"
+          className={c("ghost icon-btn")}
           onClick={() => setBig(!big)}
           aria-label={big ? "Leave full screen" : "Full screen"}
           data-tip={big ? "Leave full screen" : "Full screen"}
@@ -126,7 +127,7 @@ function Stage({ room, device }: { room: string; device: string }) {
         </button>
         <button
           type="button"
-          className="ghost icon-btn"
+          className={c("ghost icon-btn")}
           onClick={stopWatching}
           aria-label="Stop watching"
           data-tip="Stop watching"

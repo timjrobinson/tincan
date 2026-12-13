@@ -4,12 +4,13 @@ import { Avatar } from "../ui/Avatar";
 import { useAction } from "../ui/hooks";
 import { FormError } from "../ui/Modal";
 import { Who } from "../ui/Who";
+import { c } from "./classes";
 
 /// People asking to be let in. The owner sees these on every one of their devices.
 export function Requests({ room }: { room: Room }) {
   if (!room.join_requests.length) return null;
   return (
-    <section className="requests">
+    <section className={c("requests")}>
       <h3>Wants to join — {room.join_requests.length}</h3>
       {room.join_requests.map((r) => (
         <Request key={r.id} room={room.id} request={r} />
@@ -23,18 +24,18 @@ function Request({ room, request }: { room: string; request: JoinRequest }) {
   const answer = (cmd: "approve_join" | "deny_join") => () =>
     go(() => invoke(cmd, { room, requester: request.id }));
   return (
-    <div className="request">
-      <Who id={request.person} name={request.name} className="request-who">
+    <div className={c("request")}>
+      <Who id={request.person} name={request.name} className={c("request-who")}>
         <Avatar id={request.person} name={request.name} size={30} />
-        <span className="name">{request.name}</span>
+        <span className={c("name")}>{request.name}</span>
       </Who>
-      <div className="request-actions">
-        <button type="button" className="primary small" disabled={busy} onClick={answer("approve_join")}>
+      <div className={c("request-actions")}>
+        <button type="button" className={c("primary small")} disabled={busy} onClick={answer("approve_join")}>
           Approve
         </button>
         <button
           type="button"
-          className="small"
+          className={c("small")}
           disabled={busy}
           data-tip="They will not be able to ask again"
           onClick={answer("deny_join")}

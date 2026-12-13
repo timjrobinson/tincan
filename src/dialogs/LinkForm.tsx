@@ -2,6 +2,7 @@ import { useState } from "react";
 import { invoke } from "../api/core";
 import { useAction } from "../ui/hooks";
 import { FormError } from "../ui/Modal";
+import { c } from "./classes";
 
 /// Where a new device types the code another one is showing.
 export function LinkForm() {
@@ -18,7 +19,7 @@ export function LinkForm() {
       <label>
         Device code
         <input
-          className="mono"
+          className={c("mono")}
           value={code}
           onChange={(e) => setCode(e.target.value)}
           placeholder="Paste the code from your other device"
@@ -29,8 +30,8 @@ export function LinkForm() {
         />
       </label>
       <FormError error={error} />
-      <div className="actions">
-        <button className="primary" disabled={busy || !code.trim()}>
+      <div className={c("actions")}>
+        <button className={c("primary")} disabled={busy || !code.trim()}>
           {busy ? "Linking…" : "Link this device"}
         </button>
       </div>

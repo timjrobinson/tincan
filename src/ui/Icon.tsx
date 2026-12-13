@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { c } from "./classes";
 
 const paths = {
   hash: <path d="M9 4 7 20M17 4l-2 16M4 9h17M3 15h17" />,
@@ -103,7 +104,7 @@ export type IconName = keyof typeof paths;
 export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
   return (
     <svg
-      className="icon"
+      className={c("icon")}
       width={size}
       height={size}
       viewBox="0 0 24 24"

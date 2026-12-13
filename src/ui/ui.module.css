@@ -77,7 +77,7 @@
   font-weight: 500;
 }
 
-.menu button.danger {
+.menu button:global(.danger) {
   color: var(--danger);
 }
 
@@ -160,7 +160,7 @@
   pointer-events: none;
 }
 
-.who-card .key-art {
+.who-card :global(.key-art) {
   flex: none;
   border-radius: 10px;
 }

@@ -5,19 +5,20 @@ import { Avatar } from "../ui/Avatar";
 import { shortId } from "../ui/format";
 import { Icon } from "../ui/Icon";
 import { Who } from "../ui/Who";
+import { c } from "./classes";
 
 export function UserPanel() {
   const me = useStore((s) => s.me);
   const openDialog = useDialog();
   const name = me.name ?? "";
   return (
-    <div className="user-panel">
+    <div className={c("user-panel")}>
       <Who id={me.id} name={name} note="This is you">
         <Avatar id={me.id} name={name} size={32} />
       </Who>
       <button
         type="button"
-        className="who"
+        className={c("who")}
         onClick={async () => {
           if (await copyText(me.id)) toast("Your ID was copied", "info");
           else toast("Your ID could not be copied");
@@ -29,7 +30,7 @@ export function UserPanel() {
       </button>
       <button
         type="button"
-        className="ghost icon-btn"
+        className={c("ghost icon-btn")}
         onClick={() => openDialog({ kind: "settings" })}
         aria-label="Settings"
         data-tip="Settings"

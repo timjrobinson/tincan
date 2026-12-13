@@ -4,6 +4,7 @@ import { InstallButton } from "../../ui/InstallButton";
 import { useStore } from "../../state";
 import { useAction } from "../../ui/hooks";
 import { FormError } from "../../ui/Modal";
+import { c } from "../classes";
 
 /// The version, and updates. Not in the browser dev client, which has no installer.
 export function About() {
@@ -19,7 +20,7 @@ export function About() {
   return (
     <section>
       <h3>About</h3>
-      <div className="row">
+      <div className={c("row")}>
         <span>
           Tincan {app.version}
           {app.update_ready
@@ -34,7 +35,7 @@ export function About() {
           <InstallButton />
         ) : (
           app.updates && (
-            <button type="button" className="small" onClick={check} disabled={busy}>
+            <button type="button" className={c("small")} onClick={check} disabled={busy}>
               {busy ? "Checking…" : "Check for updates"}
             </button>
           )

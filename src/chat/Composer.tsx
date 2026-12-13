@@ -4,6 +4,7 @@ import { clip, MAX_ATTACHMENTS, MAX_TEXT_LEN } from "../limits";
 import { run, toast } from "../state";
 import { Icon } from "../ui/Icon";
 import { prepareImage, type Outgoing } from "./prepare";
+import { c } from "./classes";
 
 export type ComposerHandle = {
   /// Adds files to the message being written here: picked, pasted or dropped.
@@ -119,20 +120,20 @@ export function Composer({
 
   return (
     <form
-      className="composer"
+      className={c("composer")}
       onSubmit={(e) => {
         e.preventDefault();
         void send();
       }}
     >
       {images.length > 0 && (
-        <div className="attachments">
+        <div className={c("attachments")}>
           {images.map((image) => (
-            <div key={image.preview} className="attachment">
+            <div key={image.preview} className={c("attachment")}>
               <img src={image.preview} alt="" />
               <button
                 type="button"
-                className="icon-btn small"
+                className={c("icon-btn small")}
                 onClick={() => discard(image)}
                 aria-label="Remove image"
                 data-tip="Remove image"
@@ -144,7 +145,7 @@ export function Composer({
           ))}
         </div>
       )}
-      <div className="composer-row">
+      <div className={c("composer-row")}>
         <input
           ref={picker}
           type="file"
@@ -158,7 +159,7 @@ export function Composer({
         />
         <button
           type="button"
-          className="ghost icon-btn attach"
+          className={c("ghost icon-btn attach")}
           onClick={() => picker.current?.click()}
           aria-label="Add an image"
           data-tip="Add an image"
@@ -186,7 +187,7 @@ export function Composer({
           }}
         />
         <button
-          className="ghost icon-btn"
+          className={c("ghost icon-btn")}
           disabled={busy || (!text.trim() && !images.length)}
           aria-label="Send"
           data-tip="Send"

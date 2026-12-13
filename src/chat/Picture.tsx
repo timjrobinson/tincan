@@ -5,15 +5,19 @@ import { formatBytes } from "../ui/format";
 import { Icon } from "../ui/Icon";
 import { pictureBox } from "./pictureBox";
 import { useImage } from "./useImage";
+import { c } from "./classes";
 
 /// Whether the element is on screen or close to it. Pictures far up the conversation
 /// are not read from the core until someone scrolls near them, and are let go of again.
+/// "Close" is measured in the box that scrolls it (marked `data-scroller`): measured
+/// against the window, a picture just out of sight in that box would count as far away.
 function useNear(ref: React.RefObject<Element | null>) {
   const [near, setNear] = useState(typeof IntersectionObserver === "undefined");
   useEffect(() => {
     const el = ref.current;
     if (!el || typeof IntersectionObserver === "undefined") return;
     const watcher = new IntersectionObserver(([entry]) => setNear(entry.isIntersecting), {
+      root: el.closest("[data-scroller]"),
       rootMargin: "800px 0px",
     });
     watcher.observe(el);
@@ -41,17 +45,25 @@ export function Picture({
   let inner;
   if (url) {
     inner = (
-      <button type="button" className="picture" style={style} onClick={() => onOpen(image.hash)} aria-label="View image">
+      <button type="button" className={c("picture")} style={style} onClick={() => onOpen(image.hash)} aria-label="View image">
         <img src={url} alt="" draggable={false} />
       </button>
+    );
+  } else if (image.available && !failed) {
+    // On its way from the core, which takes a moment: its box and nothing else, exactly
+    // the size the picture will be, so nothing moves when it is there.
+    inner = (
+      <div className={c(`picture loading${image.thumb ? " with-thumb" : ""}`)} style={style} aria-busy="true">
+        {image.thumb && <img className={c("thumb")} src={image.thumb} alt="" draggable={false} />}
+      </div>
     );
   } else {
     const held = image.held && !image.available && !failed;
     inner = (
-      <div className={`picture waiting${image.thumb ? " with-thumb" : ""}`} style={style}>
-        {image.thumb && <img className="thumb" src={image.thumb} alt="" draggable={false} />}
+      <div className={c(`picture waiting${image.thumb ? " with-thumb" : ""}`)} style={style}>
+        {image.thumb && <img className={c("thumb")} src={image.thumb} alt="" draggable={false} />}
         {held ? (
-          <button type="button" className="small load" onClick={() => fetchImage(room, image.hash)}>
+          <button type="button" className={c("small load")} onClick={() => fetchImage(room, image.hash)}>
             <Icon name="download" size={15} />
             Load image · {formatBytes(image.size)}
           </button>
@@ -59,11 +71,7 @@ export function Picture({
           <>
             <Icon name="image" size={22} />
             <span>
-              {failed
-                ? "This image could not be shown"
-                : image.available
-                  ? "Loading…"
-                  : "Waiting for someone who has this image to be online"}
+              {failed ? "This image could not be shown" : "Waiting for someone who has this image to be online"}
             </span>
           </>
         )}
@@ -71,7 +79,7 @@ export function Picture({
     );
   }
   return (
-    <div className="picture-slot" ref={ref}>
+    <div className={c("picture-slot")} ref={ref}>
       {inner}
     </div>
   );

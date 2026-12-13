@@ -7,6 +7,7 @@ import { useMedia } from "../ui/hooks";
 import { Icon } from "../ui/Icon";
 import { useDialog } from "../ui/dialog-context";
 import { Rail } from "./Rail";
+import { c } from "./classes";
 
 /// The main screen: chatrooms, the open chatroom's channels, the conversation, members.
 /// On a narrow screen the first two and the last are panels that slide in over the
@@ -21,12 +22,12 @@ export function Shell() {
   const joined = room?.status === "joined";
 
   return (
-    <div className={`shell${joined ? "" : " no-members"}${pane ? ` show-${pane}` : ""}`}>
-      {pane && <div className="pane-scrim" onClick={() => setPane(null)} />}
+    <div className={c(`shell${joined ? "" : " no-members"}${pane ? ` show-${pane}` : ""}`)}>
+      {pane && <div className={c("pane-scrim")} onClick={() => setPane(null)} />}
       {!joined && (
         <button
           type="button"
-          className="ghost icon-btn only-narrow floating"
+          className={c("ghost icon-btn only-narrow floating")}
           onClick={() => setPane("nav")}
           aria-label="Chatrooms"
         >
@@ -44,13 +45,13 @@ export function Shell() {
 function Empty() {
   const openDialog = useDialog();
   return (
-    <main className="center">
-      <div className="mark">
+    <main className={c("center")}>
+      <div className={c("mark")}>
         <Icon name="lock" size={26} />
       </div>
       <h1>No chatrooms yet</h1>
       <p>Create one and send the invite code to your friends, or paste a code someone sent you.</p>
-      <button type="button" className="primary" onClick={() => openDialog({ kind: "add" })}>
+      <button type="button" className={c("primary")} onClick={() => openDialog({ kind: "add" })}>
         Add a chatroom
       </button>
     </main>
@@ -76,8 +77,8 @@ function Waiting({ room }: { room: Room }) {
     joined: ["", ""],
   }[room.status];
   return (
-    <main className="center">
-      <div className="mark">
+    <main className={c("center")}>
+      <div className={c("mark")}>
         <Icon name={room.status === "pending" ? "clock" : "lock"} size={26} />
       </div>
       <h1>{text[0]}</h1>

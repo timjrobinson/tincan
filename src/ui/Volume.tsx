@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { setVolume, useStore } from "../state";
+import { c } from "./classes";
 
 /// How long after the slider last moved its value is sent, if it has not been let go of.
 const SETTLE_MS = 250;
@@ -18,7 +19,7 @@ export function Volume({ person }: { person: string }) {
     void setVolume(person, value).then(() => setDragging((now) => (now === value ? null : now)));
   };
   return (
-    <label className="volume">
+    <label className={c("volume")}>
       <span>
         Voice volume <output>{volume}%</output>
       </span>
@@ -41,7 +42,7 @@ export function Volume({ person }: { person: string }) {
       {volume !== 100 && (
         <button
           type="button"
-          className="small"
+          className={c("small")}
           onClick={() => {
             setDragging(100);
             commit(100);

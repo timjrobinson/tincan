@@ -5,6 +5,7 @@ import { setIgnored, useStore, watchStream } from "../state";
 import { useMenu } from "../ui/hooks";
 import { Icon } from "../ui/Icon";
 import { Volume } from "../ui/Volume";
+import { c } from "./classes";
 
 /// What one person can do about another without the owner: stop hearing from them, or turn
 /// them up or down in voice. The owner can also remove them.
@@ -21,10 +22,10 @@ export function MemberMenu({ room, member, ignored }: { room: Room; member: Memb
       )
     : undefined;
   return (
-    <div className="member-menu" ref={menu.root}>
+    <div className={c("member-menu")} ref={menu.root}>
       <button
         type="button"
-        className="ghost icon-btn small more"
+        className={c("ghost icon-btn small more")}
         aria-haspopup="menu"
         aria-label={`Options for ${member.name}`}
         data-tip="Options"
@@ -33,7 +34,7 @@ export function MemberMenu({ room, member, ignored }: { room: Room; member: Memb
         <Icon name="more" size={16} />
       </button>
       {menu.open && (
-        <div className="menu" role="menu" {...menu.list}>
+        <div className={c("menu")} role="menu" {...menu.list}>
           {stream && stream.id !== watching && (
             <button type="button" role="menuitem" onClick={menu.pick(() => watchStream(room.id, stream.id))}>
               Watch stream
@@ -42,7 +43,7 @@ export function MemberMenu({ room, member, ignored }: { room: Room; member: Memb
           <button type="button" role="menuitem" onClick={menu.pick(() => void setIgnored(member.id, !ignored))}>
             {ignored ? "Stop ignoring" : "Ignore"}
           </button>
-          <p className="menu-note">
+          <p className={c("menu-note")}>
             {ignored
               ? "Nothing of theirs reaches this device."
               : "Hides their messages and pictures and silences them in voice, on this device only."}
@@ -52,7 +53,7 @@ export function MemberMenu({ room, member, ignored }: { room: Room; member: Memb
             <button
               type="button"
               role="menuitem"
-              className="danger"
+              className={c("danger")}
               onClick={menu.pick(() =>
                 openDialog({ kind: "remove", room: room.id, member: member.id, name: member.name }),
               )}

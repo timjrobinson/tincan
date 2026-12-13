@@ -75,6 +75,7 @@ export const {
   fetchImage,
   imageGone,
   showScreen,
+  showGame,
   stopShowing,
   watchStream,
   stopWatching,

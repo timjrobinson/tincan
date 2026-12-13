@@ -3,6 +3,7 @@ import { audioDevices } from "../../api/shell";
 import type { AudioDevice, AudioDevices } from "../../api/types";
 import { updateSettings, useStore } from "../../state";
 import { Picker } from "../../ui/Picker";
+import { c } from "../classes";
 
 /// What voice is played on and which microphone it uses. Asked of the system each time
 /// Settings opens, so a headset plugged in since then is there.
@@ -30,7 +31,7 @@ export function SoundSettings() {
   return (
     <section>
       <h3>Sound</h3>
-      <div className="row">
+      <div className={c("row")}>
         <span>Play voice on</span>
         <Picker
           label="Play voice on"
@@ -40,7 +41,7 @@ export function SoundSettings() {
           onChange={(audio_out) => updateSettings({ audio_out })}
         />
       </div>
-      <div className="row">
+      <div className={c("row")}>
         <span>Microphone</span>
         <Picker
           label="Microphone"
@@ -50,7 +51,7 @@ export function SoundSettings() {
           onChange={(audio_in) => updateSettings({ audio_in })}
         />
       </div>
-      <p className="note">
+      <p className={c("note")}>
         Only Tincan's voice goes here. Games and everything else stay where the system sends
         them. To set how loud one person is, use the sliders button beside their name in a voice
         channel.

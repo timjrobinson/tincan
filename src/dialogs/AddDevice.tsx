@@ -5,6 +5,7 @@ import type { LinkOffer } from "../api/types";
 import { useStore } from "../state";
 import { CopyCode } from "../ui/CopyButton";
 import { FormError, Modal } from "../ui/Modal";
+import { c } from "./classes";
 
 /// How long a code is said to last when the core does not say.
 const TEN_MINUTES = 10 * 60 * 1000;
@@ -23,9 +24,9 @@ function QrCode({ text }: { text: string }) {
     return { d, size: n + 4 };
   }, [text]);
   return (
-    <svg className="qr" viewBox={`0 0 ${path.size} ${path.size}`} role="img" aria-label="Device code as a QR code">
-      <rect className="qr-paper" width={path.size} height={path.size} />
-      <path className="qr-ink" d={path.d} />
+    <svg className={c("qr")} viewBox={`0 0 ${path.size} ${path.size}`} role="img" aria-label="Device code as a QR code">
+      <rect className={c("qr-paper")} width={path.size} height={path.size} />
+      <path className={c("qr-ink")} d={path.d} />
     </svg>
   );
 }
@@ -81,8 +82,8 @@ export function AddDevice({ onClose }: { onClose: () => void }) {
           That device is now you as well. It is joining your chatrooms: straight away for the ones
           you own here, and for the others as soon as their owner is online.
         </p>
-        <div className="actions">
-          <button type="button" className="primary" onClick={onClose}>
+        <div className={c("actions")}>
+          <button type="button" className={c("primary")} onClick={onClose}>
             Done
           </button>
         </div>
@@ -101,11 +102,11 @@ export function AddDevice({ onClose }: { onClose: () => void }) {
           <CopyCode text={offer.code} />
         </>
       )}
-      {offer.at === "making" && <div className="loading">Making a code…</div>}
+      {offer.at === "making" && <div className={c("loading")}>Making a code…</div>}
       {offer.at === "expired" && (
-        <div className="row">
+        <div className={c("row")}>
           <span>That code has run out.</span>
-          <button type="button" className="small" onClick={again}>
+          <button type="button" className={c("small")} onClick={again}>
             Make a new code
           </button>
         </div>
@@ -113,20 +114,20 @@ export function AddDevice({ onClose }: { onClose: () => void }) {
       {offer.at === "failed" && (
         <>
           <FormError error={`A code could not be made: ${offer.why}`} />
-          <div className="row">
+          <div className={c("row")}>
             <span />
-            <button type="button" className="small" onClick={again}>
+            <button type="button" className={c("small")} onClick={again}>
               Try again
             </button>
           </div>
         </>
       )}
-      <p className="note">
+      <p className={c("note")}>
         The code works once, for ten minutes, while this window is open. Treat it like a password:
         whoever uses it becomes you in every chatroom, can add further devices, and cannot be
         taken off again. Keep it off anything public.
       </p>
-      <div className="actions">
+      <div className={c("actions")}>
         <button type="button" onClick={onClose}>
           Cancel
         </button>
