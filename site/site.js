@@ -22,8 +22,12 @@
   let pulseDir = 1;
   let rafId = null;
 
-  function quadY(t, cx, cy) {
-    return (1 - t) * (1 - t) * BASE_Y + 2 * (1 - t) * t * cy + t * t * BASE_Y;
+  // A point on the string, which is drawn as a quadratic curve from (X0, BASE_Y) through
+  // the control point (cx, cy) to (X1, BASE_Y). Both coordinates come from the same `t`,
+  // so the pulse stays on the string wherever it was plucked.
+  function onString(t, cx, cy) {
+    const a = (1 - t) * (1 - t), b = 2 * (1 - t) * t, c = t * t;
+    return { x: a * X0 + b * cx + c * X1, y: a * BASE_Y + b * cy + c * BASE_Y };
   }
 
   function updatePaths(cx, cy) {
@@ -52,12 +56,11 @@
     if (pulseT >= 0 && pulseT <= 1) {
       active = true;
       const progress = pulseDir === 1 ? pulseT : 1 - pulseT;
-      const px = X0 + (X1 - X0) * progress;
-      const py = quadY(progress, pluckX, cy);
-      pulseCore.setAttribute('cx', px.toFixed(1));
-      pulseCore.setAttribute('cy', py.toFixed(1));
-      pulseHalo.setAttribute('cx', px.toFixed(1));
-      pulseHalo.setAttribute('cy', py.toFixed(1));
+      const at = onString(progress, pluckX, cy);
+      pulseCore.setAttribute('cx', at.x.toFixed(1));
+      pulseCore.setAttribute('cy', at.y.toFixed(1));
+      pulseHalo.setAttribute('cx', at.x.toFixed(1));
+      pulseHalo.setAttribute('cy', at.y.toFixed(1));
       pulseGroup.setAttribute('opacity', String(Math.sin(pulseT * Math.PI)));
 
       if (pulseT > 0.78) {
@@ -100,7 +103,12 @@
     }
   }
 
-  if (stage && !reducedMotion) {
+  // Every part of the drawing has to be there: a page edited without one of them should
+  // lose the animation, not the download buttons below.
+  const drawn = [stage, stringPath, twistPath, shadowPath, pulseGroup, pulseCore, pulseHalo,
+    wavesLeft, wavesRight].every(Boolean);
+
+  if (drawn && !reducedMotion) {
     stage.addEventListener('click', function (e) {
       const rect = stage.getBoundingClientRect();
       const ratio = (e.clientX - rect.left) / rect.width;
@@ -166,20 +174,27 @@
   const mine = systems[os];
   const card = mine && document.querySelector('.platform-card[data-os="' + os + '"]');
 
+  function say(el, text) {
+    if (el) el.textContent = text;
+  }
+
   if (card) {
     card.classList.add('is-current');
     card.parentNode.insertBefore(card, card.parentNode.firstChild);
-    label.textContent = 'Detected · ' + mine.name;
-    title.textContent = 'Download Tincan for ' + mine.name;
-    sub.textContent = mine.sub;
-    ctaText.textContent = mine.cta;
+    say(label, 'Detected · ' + mine.name);
+    say(title, 'Download Tincan for ' + mine.name);
+    say(sub, mine.sub);
+    say(ctaText, mine.cta);
   } else if (os === 'phone') {
     const text = 'Tincan runs on Windows, Mac and Linux for now. A phone app is on the way.';
-    note.textContent = text;
-    title.textContent = 'Not on phones yet';
-    sub.textContent = text;
-    ctaText.textContent = 'See the latest release';
+    say(note, text);
+    say(title, 'Not on phones yet');
+    say(sub, text);
+    say(ctaText, 'See the latest release');
   }
+
+  // Only ever a file of this project's own releases, whatever the answer says.
+  const DOWNLOADS = 'https://github.com/timjrobinson/tincan/releases/download/';
 
   fetch('https://api.github.com/repos/timjrobinson/tincan/releases/latest', {
     headers: { Accept: 'application/vnd.github+json' }
@@ -189,22 +204,28 @@
       return res.json();
     })
     .then(function (release) {
-      const assets = release.assets || [];
+      const assets = (Array.isArray(release.assets) ? release.assets : []).filter(function (a) {
+        return a && typeof a.name === 'string' && typeof a.browser_download_url === 'string' &&
+          a.browser_download_url.indexOf(DOWNLOADS) === 0;
+      });
       document.querySelectorAll('[data-asset]').forEach(function (link) {
         const suffix = link.getAttribute('data-asset');
+        if (!suffix) return;
         const asset = assets.find(function (a) {
-          return a.name.slice(-suffix.length) === suffix;
+          return a.name.endsWith(suffix);
         });
         if (asset) link.href = asset.browser_download_url;
       });
-      const version = (release.tag_name || '').replace(/^v/, '');
-      if (version) {
-        const date = new Date(release.published_at).toLocaleDateString(undefined, { dateStyle: 'long' });
-        label.textContent = (card ? 'Detected · ' + mine.name : 'Latest release') +
-          ' · Version ' + version + ', released ' + date;
+      const version = typeof release.tag_name === 'string' ? release.tag_name.replace(/^v/, '') : '';
+      if (/^\d+\.\d+\.\d+$/.test(version)) {
+        const when = new Date(release.published_at);
+        const date = isNaN(when) ? '' :
+          ', released ' + when.toLocaleDateString(undefined, { dateStyle: 'long' });
+        say(label, (card ? 'Detected · ' + mine.name : 'Latest release') +
+          ' · Version ' + version + date);
       }
       const file = card && card.querySelector('a.platform-dl');
-      if (file) cta.href = file.href;
+      if (file && cta) cta.href = file.href;
     })
     .catch(function () {});
 })();
