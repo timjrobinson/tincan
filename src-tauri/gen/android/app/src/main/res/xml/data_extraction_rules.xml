@@ -1,19 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Android 12 and later. -->
+<!-- Android 12 and later. Nothing is backed up and nothing is copied to a new phone: see
+     the note in AndroidManifest.xml. On these versions a phone-to-phone transfer can go
+     ahead whatever `allowBackup` says, so the rules have to say it themselves.
+
+     The app's data directory (where tincan.db and images/ are) is the `root` domain. -->
 <data-extraction-rules>
-    <!-- Only the database, which sits in the app's data directory next to images/ (not
-         backed up: they come back from the other members). And only if the backup is
-         encrypted with the screen lock, so that the keys in it are readable by nobody else. -->
-    <cloud-backup disableIfNoEncryptionCapabilities="true">
-        <include domain="root" path="tincan.db" />
-        <include domain="root" path="tincan.db-wal" />
+    <cloud-backup>
+        <exclude domain="root" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="external" path="." />
     </cloud-backup>
-    <!-- Nothing straight from an old phone that still works: link the new one instead. -->
     <device-transfer>
-        <exclude domain="root" />
-        <exclude domain="file" />
-        <exclude domain="database" />
-        <exclude domain="sharedpref" />
-        <exclude domain="external" />
+        <exclude domain="root" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="external" path="." />
     </device-transfer>
 </data-extraction-rules>

@@ -8,12 +8,16 @@
     <!-- AndroidTV support -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
 
-    <!-- Backed up to the person's Google account so a lost or broken phone can be replaced:
-         the database only (keys and history), and only where the backup is encrypted with
-         the phone's screen lock. Not copied phone to phone: both phones would then be the
-         same device. See the two rule files. -->
+    <!-- Nothing is backed up, to a Google account or to a new phone. The database holds
+         this device's signing keys and its numbered log. A restored copy beside a phone
+         still in use is two devices with one key, and a copy older than what the other
+         members hold signs new messages under numbers already used, which everyone else
+         then ignores. Until restoring is designed (a recovered phone should come back as
+         a new device, linked to the profile), the way to keep a profile is to link a
+         second device. See the two rule files, which say the same for the Android
+         versions that go by them. -->
     <application
-        android:allowBackup="true"
+        android:allowBackup="false"
         android:fullBackupContent="@xml/backup_rules"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
