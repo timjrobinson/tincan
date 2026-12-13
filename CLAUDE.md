@@ -67,8 +67,17 @@ builds and is several times slower, so install `nasm` before judging speed).
 
 Core (`crates/core/src`), lowest first; a file only uses those above it:
 
-- `ids.rs`: the ID aliases (`RoomId`, `DeviceId`, `PersonId`, `BlobHash`, `ChannelId`), hex,
-  `parse_room`/`parse_key`/`parse_hash`, `same_token` (constant-time compare). `error.rs`:
+- `ids.rs`: the ID types. `RoomId`, `DeviceId` and `PersonId` are each a type of their own
+  round a public key, as are `Author` (who signed an event: a device or the room) and
+  `Asker` (an entry in the list of those turned away: a device or a person); `BlobHash`
+  and `ChannelId` are plain aliases. One key can be two of these (a person's first device,
+  a room as author of its own events), and every crossing is a named function here:
+  `PersonId::of_first_device`, `PersonId::is_device`, `as_author`,
+  `Author::is_room`/`device_in`/`as_device`, `as_asker`. No `From` between them: add a
+  named function, with when it is right to use it, not a conversion. `from_key`/`key()`
+  are for iroh (a connection's remote ID, dialing, signatures) and for database columns.
+  Also hex, `parse_room`/`parse_device`/`parse_person`/`parse_hash`, `same_token`
+  (constant-time compare). `error.rs`:
   `Code`, the few errors the interface acts on (`locked`, `bad_password`, `not_here`,
   `in_use`; everything else is `error`), carried inside `anyhow` and read back by `Code::of`.
 - `event.rs`: `EventBody`, `SignedEvent`, `DeviceCert`, the size limits, `clean_name` and
@@ -114,7 +123,10 @@ How a write happens, which is the thing to understand before touching `node/`:
 - Local writes take `Room.append` (own log) or `Room.owner_lock` (room-key log) so two
   cannot take the same sequence number; a multi-event owner action (removing a person with
   three devices) is one `append_room_many`, all or nothing.
-- `Node`'s public methods take typed IDs. Strings are parsed once, in `api.rs`.
+- `Node`'s public methods take typed IDs, and the compiler tells them apart: `approve_join`
+  and `deny_join` take the `DeviceId` that asked, `remove_member`, `set_volume` and
+  `set_ignored` a `PersonId`. Strings are parsed once, in `api.rs`, as the kind the command
+  means.
 - Background work is started with `Inner::spawn_task` or `Room::spawn`, so shutdown and
   leaving a room can stop and wait for it. Do not use bare `tokio::spawn` in `node/`.
 
@@ -158,7 +170,8 @@ picture limits).
 
 ### Events
 
-Everything durable in a room is a `SignedEvent { author, seq, payload, sig }`. The signature
+Everything durable in a room is a `SignedEvent { author, seq, payload, sig }`; `author` is an
+`Author`: a device, or the room itself for the events only the owner writes. The signature
 covers a domain tag, the room ID, author, seq and payload. Each author numbers their own events
 from 0 with no gaps, which lets two peers describe everything they have as a short list of
 `(author, next_seq)` counters.
@@ -221,7 +234,9 @@ Three ALPNs, all length-prefixed postcard frames on one bidirectional stream.
    their next retry (they retry every few seconds while pending).
 
    A request is turned away with `Denied`, without the owner seeing it, if the requester or
-   person was declined before (table `join_declined`, cleared by `forget_declined`), if the
+   person was declined before (table `join_declined`, cleared by `forget_declined`; it holds the device that asked
+   and the person it named, both, so `RoomView.declined` counts a declined linked device
+   twice), if the
    room is not taking requests (`set_accepting`), or if the room has an invite token and the
    request does not carry it. A linked device with a certificate but no token gets no answer
    instead and keeps trying: it learnt of the room from a sibling and gets in once the person
@@ -858,6 +873,9 @@ the mixer; the mixer plays the 8 most recent speakers at most.
   seven data-saver devices as a partial mesh, with voice presence and audio across it.
   `password.rs`. `screen.rs` (`showing_a_screen`): who may watch, key frames first, a
   viewer who falls behind, stopping. Add to them when changing the protocol or the reducer.
+- `wire::pinned` holds the bytes of one of each event and wire message that names
+  somebody, for fixed keys, taken from the code before the IDs became types: its expected
+  values must never change.
 - Core unit tests sit beside what they test: the reducer, also that it comes to the same
   state whatever order events arrive in; a write the database refuses, of our own events
   and of a peer's; decoders of old wire forms,
