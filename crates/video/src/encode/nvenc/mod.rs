@@ -7,6 +7,9 @@
 //! itself (to BT.709 limited range like `Converter`, going by what the stream is marked
 //! as; a test holds it to that). The card is reached through a CUDA context, which is the
 //! one way that is the same on Linux and Windows.
+//!
+//! This has run, on Linux (an RTX 4090, driver 12.0 interface). On Windows it has only
+//! been type-checked.
 
 // Without `codec` nothing uses this: it is then only being type-checked.
 #![cfg_attr(not(feature = "codec"), allow(dead_code))]
@@ -15,17 +18,15 @@ mod sys;
 
 use std::{
     ffi::{c_int, c_uint, c_void},
-    ptr,
+    ptr, slice,
     sync::OnceLock,
 };
 
 use anyhow::{anyhow, bail, Result};
 use libloading::Library;
 
-use crate::{
-    convert::Planes,
-    encoded::{bitrate_for, Encoded},
-};
+use super::{bitrate_for, level_for, loader, Backend, Input, Meta};
+use crate::picture::copy_rows;
 
 #[cfg(windows)]
 const LIBRARIES: (&str, &str) = ("nvEncodeAPI64.dll", "nvcuda.dll");
@@ -46,8 +47,6 @@ const HIGH: sys::GUID = guid(0xe7cbc309, 0x4f7a, 0x4b89, [0xaf, 0x2a, 0xd5, 0x37
 /// encoder, and it leaves the card to the game.
 const PRESET: sys::GUID = guid(0x90a7b826, 0xdf06, 0x4862, [0xb9, 0xd2, 0xcd, 0x6d, 0x73, 0xa0, 0x86, 0x81]);
 const NO_KEY_FRAMES: u32 = 0xffff_ffff;
-/// How many 16 by 16 blocks a second H.264's level 5.1 allows.
-const LEVEL_51_BLOCKS: usize = 983_040;
 
 /// What the header's `NVENCAPI_STRUCT_VERSION` works out; `high` is the top bit some have.
 const fn version(of: u32, high: bool) -> u32 {
@@ -74,18 +73,15 @@ unsafe impl Sync for Driver {}
 
 fn driver() -> Result<&'static Driver> {
     static DRIVER: OnceLock<std::result::Result<Driver, String>> = OnceLock::new();
-    DRIVER
-        .get_or_init(|| load().map_err(|err| format!("{err:#}")))
-        .as_ref()
-        .map_err(|err| anyhow!("{err}"))
+    loader::once(&DRIVER, load)
 }
 
 fn load() -> Result<Driver> {
-    // SAFETY: these are the driver's own libraries, loaded by name from the system's
-    // library path, and the symbols have the signatures their headers give.
+    // SAFETY: these are the driver's own libraries, loaded by name from where the system
+    // keeps them (`loader::open`), and the symbols have the signatures their headers give.
     unsafe {
-        let encode = Library::new(LIBRARIES.0).map_err(|_| anyhow!("no NVIDIA encoder on this computer"))?;
-        let cuda = Library::new(LIBRARIES.1).map_err(|_| anyhow!("no CUDA on this computer"))?;
+        let encode = loader::open(LIBRARIES.0).map_err(|_| anyhow!("no NVIDIA encoder on this computer"))?;
+        let cuda = loader::open(LIBRARIES.1).map_err(|_| anyhow!("no CUDA on this computer"))?;
         let max_version: unsafe extern "C" fn(*mut u32) -> sys::NVENCSTATUS =
             *encode.get(b"NvEncodeAPIGetMaxSupportedVersion\0")?;
         let create: unsafe extern "C" fn(*mut sys::NV_ENCODE_API_FUNCTION_LIST) -> sys::NVENCSTATUS =
@@ -119,11 +115,14 @@ fn load() -> Result<Driver> {
     }
 }
 
-/// Whether this computer has an encoder of this kind that works: one is started and
-/// stopped to find out, the first time this is asked.
-pub fn available() -> bool {
-    static AVAILABLE: OnceLock<bool> = OnceLock::new();
-    *AVAILABLE.get_or_init(|| Encoder::new(1280, 720, 60).is_ok())
+/// What keeps this computer from encoding this way, if anything does: one encoder is
+/// started and stopped to find out, the first time this is asked, and the answer stands
+/// until the program is started again.
+pub fn problem() -> Option<String> {
+    static PROBLEM: OnceLock<Option<String>> = OnceLock::new();
+    PROBLEM
+        .get_or_init(|| Encoder::new(1280, 720, 60).err().map(|err| format!("{err:#}")))
+        .clone()
 }
 
 /// Makes the context the thread's current one until dropped.
@@ -156,11 +155,6 @@ pub struct Encoder {
     inputs: [*mut c_void; 2],
     output: *mut c_void,
     size: (usize, usize),
-    out: Vec<u8>,
-    /// See `set_overlapped`.
-    overlapped: bool,
-    /// A picture has been handed over whose result has not been collected.
-    pending: bool,
 }
 
 const YUV: usize = 0;
@@ -207,9 +201,6 @@ impl Encoder {
             inputs: [ptr::null_mut(); 2],
             output: ptr::null_mut(),
             size: (width, height),
-            out: Vec::new(),
-            overlapped: false,
-            pending: false,
         };
 
         let mut open = sys::NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS {
@@ -249,7 +240,7 @@ impl Encoder {
         h264.idrPeriod = NO_KEY_FRAMES;
         // Left to itself the card marks 4K at 60 as level 5.1, which stops at 30: a
         // decoder that goes by the mark would refuse it.
-        if (width / 16) * (height / 16) * fps as usize > LEVEL_51_BLOCKS {
+        if level_for(width, height, fps) > 51 {
             h264.level = 52;
         }
         // Every key frame carries what a viewer who has just arrived needs to decode it.
@@ -296,70 +287,19 @@ impl Encoder {
         Ok(encoder)
     }
 
-    /// The card takes about 9 ms over a 4K picture, during which the thread that asked
-    /// only waits. Overlapped, a call hands its picture over and returns the result of the
-    /// one before, which has had until now to finish: whatever the caller does between
-    /// calls (reading the screen) then runs alongside the encoding, at the price of each
-    /// picture leaving one call late.
-    pub fn set_overlapped(&mut self, overlapped: bool) {
-        self.overlapped = overlapped;
-    }
-
-    /// As `codec::Encoder::encode`.
-    pub fn encode(&mut self, picture: &Planes, ts: u64, key: bool) -> Result<Option<Encoded<'_>>> {
-        if (picture.width, picture.height) != self.size {
-            bail!("the picture changed size");
-        }
-        let (w, h) = self.size;
-        self.submit(YUV, ts, key, |to, pitch| {
-            // Three planes one after the other, each row `pitch` apart (half that for the
-            // two of colour, which are half the size each way).
-            let half = pitch.div_ceil(2);
-            let planes = [
-                (&picture.y, w, h, pitch, 0),
-                (&picture.u, w / 2, h / 2, half, pitch * h),
-                (&picture.v, w / 2, h / 2, half, pitch * h + half * (h / 2)),
-            ];
-            for (plane, width, height, pitch, offset) in planes {
-                for (row, line) in plane.chunks_exact(width).take(height).enumerate() {
-                    // SAFETY: the locked buffer holds a picture of this size and format
-                    // at this pitch, so every row written lies inside it.
-                    unsafe { ptr::copy_nonoverlapping(line.as_ptr(), to.add(offset + row * pitch), width) };
-                }
-            }
-        })
-    }
-
-    /// As `codec::Encoder::encode_bgra`.
-    pub fn encode_bgra(&mut self, bgra: &[u8], stride: usize, ts: u64, key: bool) -> Result<Option<Encoded<'_>>> {
-        let (w, h) = self.size;
-        if stride < w * 4 || bgra.len() < stride * (h - 1) + w * 4 {
-            bail!("the picture changed size");
-        }
-        self.submit(BGRA, ts, key, |to, pitch| {
-            for (row, line) in bgra.chunks(stride).take(h).enumerate() {
-                // SAFETY: as above; `pitch` is in bytes and at least four a pixel.
-                unsafe { ptr::copy_nonoverlapping(line.as_ptr(), to.add(row * pitch), w * 4) };
-            }
-        })
-    }
-
-    /// Has `fill` write a picture into the input of this `format` (given where it starts
-    /// and how far apart its rows are, in bytes), encodes it and collects the result: its
-    /// own, or overlapped, that of the picture before.
-    fn submit(
+    /// Has `fill` write a picture into the input of this `format` (given the memory the
+    /// card has for it and how far apart its rows are, in bytes), and hands it to the
+    /// card, which starts on it and returns.
+    fn hand_over(
         &mut self,
         format: usize,
         ts: u64,
         key: bool,
-        fill: impl FnOnce(*mut u8, usize),
-    ) -> Result<Option<Encoded<'_>>> {
+        fill: impl FnOnce(&mut [u8], usize) -> Result<()>,
+    ) -> Result<()> {
         let (driver, session) = (self.driver, self.session);
         let (w, h) = self.size;
         let _current = Current::enter(driver, self.context)?;
-        // The one before has to be out of the way first: there is one place for results,
-        // and its picture may be in the input about to be written over.
-        let before = if self.pending { self.collect()? } else { None };
         if self.inputs[format].is_null() {
             let mut input = sys::NV_ENC_CREATE_INPUT_BUFFER {
                 version: version(1, false),
@@ -380,13 +320,27 @@ impl Encoder {
         };
         call!(driver, nvEncLockInputBuffer(session, &mut lock))?;
         let pitch = lock.pitch as usize;
-        let needed = if format == BGRA { w * 4 } else { w };
-        if lock.bufferDataPtr.is_null() || pitch < needed {
-            call!(driver, nvEncUnlockInputBuffer(session, input))?;
-            bail!("the NVIDIA encoder gave no room for the picture");
-        }
-        fill(lock.bufferDataPtr.cast(), pitch);
-        call!(driver, nvEncUnlockInputBuffer(session, input))?;
+        // What the card has room for at this pitch: `h` rows of four bytes a pixel, or
+        // of one with the two half-size planes of colour after them. No more than that
+        // is ever claimed, and the copies refuse to write outside it.
+        let room = if format == BGRA {
+            (pitch >= w * 4).then(|| pitch * (h - 1) + w * 4)
+        } else {
+            let half = pitch.div_ceil(2);
+            (pitch >= w).then(|| pitch * h + half * (h / 2) + half * (h / 2 - 1) + w / 2)
+        };
+        let filled = match (lock.bufferDataPtr.is_null(), room) {
+            (false, Some(room)) => {
+                // SAFETY: locked, the input buffer is a picture of this size and format
+                // with rows `pitch` bytes apart, which is at least `room` bytes, ours
+                // alone until it is unlocked below.
+                fill(unsafe { slice::from_raw_parts_mut(lock.bufferDataPtr.cast::<u8>(), room) }, pitch)
+            }
+            _ => Err(anyhow!("the NVIDIA encoder gave no room for the picture")),
+        };
+        let unlocked = call!(driver, nvEncUnlockInputBuffer(session, input));
+        filled?;
+        unlocked?;
 
         let mut params = sys::NV_ENC_PIC_PARAMS {
             version: version(6, true),
@@ -404,44 +358,67 @@ impl Encoder {
         if key {
             params.encodePicFlags = sys::NV_ENC_PIC_FLAG_FORCEIDR | sys::NV_ENC_PIC_FLAG_OUTPUT_SPSPPS;
         }
-        call!(driver, nvEncEncodePicture(session, &mut params))?;
-        self.pending = true;
-        let (key, ts) = match if self.overlapped { before } else { self.collect()? } {
-            Some(result) => result,
-            None => return Ok(None),
-        };
-        Ok(Some(Encoded {
-            key,
-            ts,
-            data: &self.out,
-        }))
+        call!(driver, nvEncEncodePicture(session, &mut params))
+    }
+}
+
+impl Backend for Encoder {
+    fn name(&self) -> &'static str {
+        "NVIDIA"
+    }
+
+    fn accepts_bgra(&self) -> bool {
+        true
+    }
+
+    /// The card takes about 9 ms over a 4K picture. This returns as soon as the card
+    /// has the picture; `collect` is what waits.
+    fn submit(&mut self, picture: Input<'_>, ts: u64, key: bool) -> Result<()> {
+        let (w, h) = self.size;
+        match picture {
+            Input::Planes(picture) => {
+                if (picture.width(), picture.height()) != self.size {
+                    bail!("the picture changed size");
+                }
+                self.hand_over(YUV, ts, key, |to, pitch| Ok(picture.write_i420(to, pitch)?))
+            }
+            Input::Bgra(frame) => {
+                if frame.width() < w || frame.height() < h {
+                    bail!("the picture changed size");
+                }
+                self.hand_over(BGRA, ts, key, |to, pitch| {
+                    Ok(copy_rows(frame.data(), frame.stride(), to, pitch, w * 4, h)?)
+                })
+            }
+        }
     }
 
     /// Waits for the picture handed over to be encoded and copies the result to `out`.
-    /// Gives whether it is a key frame and the time it was handed over with. The context
-    /// must be current.
-    fn collect(&mut self) -> Result<Option<(bool, u64)>> {
+    fn collect(&mut self, out: &mut Vec<u8>) -> Result<Option<Meta>> {
         let (driver, session) = (self.driver, self.session);
-        self.pending = false;
+        let _current = Current::enter(driver, self.context)?;
         let mut bits = sys::NV_ENC_LOCK_BITSTREAM {
             version: version(2, false),
             outputBitstream: self.output,
             ..Default::default()
         };
         call!(driver, nvEncLockBitstream(session, &mut bits))?;
-        self.out.clear();
+        out.clear();
         if !bits.bitstreamBufferPtr.is_null() {
             // SAFETY: the encoder says this many bytes are at this address until unlocked.
             let encoded = unsafe {
-                std::slice::from_raw_parts(bits.bitstreamBufferPtr.cast::<u8>(), bits.bitstreamSizeInBytes as usize)
+                slice::from_raw_parts(bits.bitstreamBufferPtr.cast::<u8>(), bits.bitstreamSizeInBytes as usize)
             };
-            self.out.extend_from_slice(encoded);
+            out.extend_from_slice(encoded);
         }
         call!(driver, nvEncUnlockBitstream(session, self.output))?;
-        if self.out.is_empty() {
+        if out.is_empty() {
             return Ok(None);
         }
-        Ok(Some((bits.pictureType == sys::NV_ENC_PIC_TYPE_IDR, bits.outputTimeStamp)))
+        Ok(Some(Meta {
+            key: bits.pictureType == sys::NV_ENC_PIC_TYPE_IDR,
+            ts: bits.outputTimeStamp,
+        }))
     }
 }
 
@@ -451,8 +428,9 @@ impl Drop for Encoder {
         // SAFETY: each thing is destroyed once, by the function that pairs with the one
         // that made it, the session last and the context after it.
         unsafe {
-            if !self.session.is_null() {
-                let current = Current::enter(self.driver, self.context);
+            // Without the context there is no reaching the session: what it holds then
+            // goes with the context, rather than being given back through nothing.
+            if let (false, Ok(current)) = (self.session.is_null(), Current::enter(self.driver, self.context)) {
                 for input in self.inputs {
                     if let (false, Some(destroy)) = (input.is_null(), api.nvEncDestroyInputBuffer) {
                         destroy(self.session, input);

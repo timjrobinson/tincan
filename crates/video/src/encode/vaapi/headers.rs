@@ -292,4 +292,98 @@ mod tests {
         assert_eq!(&bytes[..5], &[0, 0, 0, 1, 0x41]);
         assert!(length as usize <= bytes.len() * 8 && length as usize > (bytes.len() - 1) * 8);
     }
+
+    /// Reads bits back the way a decoder does: the bytes put in to keep start codes out
+    /// are taken out again first.
+    struct Reader {
+        bytes: Vec<u8>,
+        at: usize,
+        /// How many bytes were taken out before each position.
+        escapes: Vec<usize>,
+    }
+
+    impl Reader {
+        fn new(unit: &[u8]) -> Self {
+            let (mut bytes, mut escapes, mut zeros, mut taken) = (Vec::new(), Vec::new(), 0, 0);
+            for &byte in &unit[5..] {
+                if zeros >= 2 && byte == 3 {
+                    zeros = 0;
+                    taken += 1;
+                    continue;
+                }
+                zeros = if byte == 0 { zeros + 1 } else { 0 };
+                bytes.push(byte);
+                escapes.push(taken);
+            }
+            Self { bytes, at: 0, escapes }
+        }
+
+        fn bits(&mut self, count: u32) -> u32 {
+            (0..count).fold(0, |value, _| {
+                let bit = self.bytes[self.at / 8] >> (7 - self.at % 8) & 1;
+                self.at += 1;
+                value << 1 | bit as u32
+            })
+        }
+
+        fn ue(&mut self) -> u32 {
+            let mut zeros = 0;
+            while self.bits(1) == 0 {
+                zeros += 1;
+            }
+            (1 << zeros) - 1 + self.bits(zeros)
+        }
+
+        fn se(&mut self) -> i32 {
+            let code = self.ue();
+            if code % 2 == 1 { code.div_ceil(2) as i32 } else { -((code / 2) as i32) }
+        }
+
+        /// Where the reader is, counted in bits of the unit as it was written.
+        fn place(&self) -> u32 {
+            let before = if self.at == 0 { 0 } else { self.escapes[(self.at - 1) / 8] };
+            ((5 + before) * 8 + self.at) as u32
+        }
+    }
+
+    /// The slice header read back field by field, as the standard lays it out for the
+    /// parameter sets we write (7.3.3, with picture order type 2 and one reference), has
+    /// what went in and ends at the bit we tell the driver it ends at. Frame numbers
+    /// with runs of zero bytes in them are the ones that need bytes put in.
+    #[test]
+    fn a_slice_header_reads_back_as_it_was_written() {
+        for profile in [66, 77, 100] {
+            let shape = Shape { profile, ..shape(1920, 1080) };
+            for key in [true, false] {
+                for (frame_num, key_id) in [(0, 0), (1, 5), (0x0100, 1), (0x8000, 65535), (0xFFFF, 2), (0x0003, 0)] {
+                    let (unit, length) = shape.slice(key, frame_num, key_id);
+                    let what = format!("profile {profile}, key {key}, frame {frame_num}");
+                    assert_eq!(unit[4], if key { 0x65 } else { 0x41 }, "{what}");
+                    let mut read = Reader::new(&unit);
+                    assert_eq!(read.ue(), 0, "first_mb_in_slice, {what}");
+                    assert_eq!(read.ue(), if key { 7 } else { 5 }, "slice_type, {what}");
+                    assert_eq!(read.ue(), 0, "pic_parameter_set_id, {what}");
+                    assert_eq!(read.bits(FRAME_NUM_BITS), frame_num, "frame_num, {what}");
+                    if key {
+                        assert_eq!(read.ue(), key_id, "idr_pic_id, {what}");
+                    } else {
+                        assert_eq!(read.bits(1), 0, "num_ref_idx_active_override_flag, {what}");
+                        assert_eq!(read.bits(1), 0, "ref_pic_list_modification_flag_l0, {what}");
+                    }
+                    // dec_ref_pic_marking: two flags on a key frame, one otherwise.
+                    assert_eq!(read.bits(if key { 2 } else { 1 }), 0, "marking, {what}");
+                    if shape.arithmetic() && !key {
+                        assert_eq!(read.ue(), 0, "cabac_init_idc, {what}");
+                    }
+                    assert_eq!(read.se(), 0, "slice_qp_delta, {what}");
+                    assert_eq!(read.ue(), 0, "disable_deblocking_filter_idc, {what}");
+                    assert_eq!(read.se(), 0, "slice_alpha_c0_offset_div2, {what}");
+                    assert_eq!(read.se(), 0, "slice_beta_offset_div2, {what}");
+                    assert_eq!(read.place(), length, "where it ends, {what}");
+                    // And nothing in it could be taken for the start of another unit.
+                    assert!(!unit[4..].windows(3).any(|w| w == [0, 0, 0] || w == [0, 0, 1]), "{what}");
+                }
+            }
+        }
+    }
 }

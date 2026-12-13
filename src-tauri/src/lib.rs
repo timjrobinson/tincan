@@ -168,6 +168,9 @@ pub fn run() {
         if let RunEvent::Exit = event {
             // The microphone and speakers first, so that nothing is recorded past here.
             voice::stop(app);
+            // The screen and the graphics card are let go of before the process ends.
+            #[cfg(desktop)]
+            app.state::<std::sync::Arc<stream::Showing>>().shutdown();
             if let Some(node) = app.try_state::<Node>() {
                 tauri::async_runtime::block_on(node.shutdown());
             }

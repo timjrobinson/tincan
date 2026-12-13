@@ -1,7 +1,9 @@
 //! Lists the screens, says what is in full screen, then shows the first screen to nobody
-//! for three seconds and reports how it went. Writes what it encoded to the file named as
-//! the first argument, if there is one (any player opens it as raw H.264). After it: the
-//! most lines, the frames a second, and how many seconds instead of three.
+//! for three seconds and reports how it went: which encoder it got (and for a graphics
+//! card passed over, why), frames and bit rate. Writes what it encoded to the file named
+//! as the first argument, if there is one (any player opens it as raw H.264). After it:
+//! the most lines (0 leaves it to the encoder), the frames a second, and how many
+//! seconds instead of three.
 
 use std::{
     io::Write,
@@ -9,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use tincan_video::{codec, sources, supported, Detector, Options, Stream};
+use tincan_video::{encode, sources, supported, Detector, Options, Stream};
 
 fn main() {
     if !supported() {
@@ -30,11 +32,10 @@ fn main() {
         println!("No screens.");
         return;
     };
-    let encoder = codec::describe();
-    println!("Encoding with {encoder}.");
+    println!("This computer encodes with {}.", encode::describe());
     let mut args = std::env::args().skip(1);
     let mut file = args.next().map(|path| std::fs::File::create(path).expect("create the file"));
-    let max_height = args.next().and_then(|v| v.parse().ok()).unwrap_or(1440);
+    let max_height: u32 = args.next().and_then(|v| v.parse().ok()).unwrap_or(1440);
     let fps = args.next().and_then(|v| v.parse().ok()).unwrap_or(60);
     let seconds = args.next().and_then(|v| v.parse().ok()).unwrap_or(3);
     // Frames, key frames, bytes, and when the second and the last frame were taken.
@@ -44,7 +45,7 @@ fn main() {
         Stream::start(
             Options {
                 source: source.id.clone(),
-                max_height,
+                max_height: (max_height > 0).then_some(max_height),
                 fps,
             },
             move |key, ts, data| {
@@ -65,14 +66,27 @@ fn main() {
             |err| println!("Gave up: {err}"),
         )
     };
+    let stream = match stream {
+        Ok(stream) => stream,
+        Err(err) => {
+            println!("Could not start: {err}");
+            return;
+        }
+    };
     stream.set_viewers(1);
     std::thread::sleep(Duration::from_secs(seconds));
+    // What the stream itself ended up encoding with, which a card can still change.
+    let encoding = stream.encoding();
     drop(stream);
+    if let Some(encoding) = encoding {
+        println!("This stream was encoded by {encoding}.");
+    }
     let (frames, keys, bytes, first, last) = *totals.lock().unwrap();
     let took = ((last - first) as f64 / 1e6).max(0.001);
     println!(
-        "{} at up to {max_height} lines, {fps} a second: {:.1} frames a second, {keys} key, {:.0} kbit/s",
+        "{} at up to {} lines, {fps} a second: {:.1} frames a second, {keys} key, {:.0} kbit/s",
         source.name,
+        if max_height > 0 { max_height.to_string() } else { "its encoder's own choice of".into() },
         frames.saturating_sub(2) as f64 / took,
         bytes as f64 * 8.0 / 1000.0 / took,
     );
