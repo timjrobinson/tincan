@@ -97,7 +97,11 @@ pub fn thumb_url(thumb: &[u8]) -> Option<String> {
     if !image_fits(thumb, edge, edge as u64 * edge as u64) {
         return None;
     }
-    Some(format!("data:{};base64,{}", image_mime(thumb)?, BASE64.encode(thumb)))
+    Some(format!(
+        "data:{};base64,{}",
+        image_mime(thumb)?,
+        BASE64.encode(thumb)
+    ))
 }
 
 #[cfg(test)]

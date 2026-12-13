@@ -59,7 +59,11 @@ impl Store {
     }
 
     pub fn declined(&self, room: &RoomId) -> Result<Vec<Asker>> {
-        Ok(self.declined_since(room)?.into_iter().map(|(who, _)| who).collect())
+        Ok(self
+            .declined_since(room)?
+            .into_iter()
+            .map(|(who, _)| who)
+            .collect())
     }
 
     pub fn add_declined(&self, room: &RoomId, who: &Asker, now: u64) -> Result<()> {
@@ -71,8 +75,10 @@ impl Store {
     }
 
     pub fn clear_declined(&self, room: &RoomId) -> Result<()> {
-        self.db
-            .execute("DELETE FROM join_declined WHERE room_id = ?", [room.as_bytes()])?;
+        self.db.execute(
+            "DELETE FROM join_declined WHERE room_id = ?",
+            [room.as_bytes()],
+        )?;
         Ok(())
     }
 

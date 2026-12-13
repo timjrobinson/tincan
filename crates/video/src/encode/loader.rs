@@ -30,7 +30,10 @@ pub(crate) unsafe fn open(name: &str) -> std::result::Result<Library, libloading
 }
 
 /// Loads something once for as long as the program runs, and remembers a failure too.
-pub(crate) fn once<T>(cell: &'static OnceLock<std::result::Result<T, String>>, load: impl FnOnce() -> Result<T>) -> Result<&'static T> {
+pub(crate) fn once<T>(
+    cell: &'static OnceLock<std::result::Result<T, String>>,
+    load: impl FnOnce() -> Result<T>,
+) -> Result<&'static T> {
     cell.get_or_init(|| load().map_err(|err| format!("{err:#}")))
         .as_ref()
         .map_err(|err| anyhow!("{err}"))

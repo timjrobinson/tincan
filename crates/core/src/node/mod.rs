@@ -58,8 +58,8 @@ pub use link::LinkOffer;
 pub use post::Picture;
 
 use limits::{loses_tie, Backoff, Bucket, Budget, Handshakes};
-use voice::PRESENCE_TTL;
 use screen::{Showing, Viewer};
+use voice::PRESENCE_TTL;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -281,7 +281,9 @@ impl MyVoice {
     }
 
     fn channel_in(&self, room: &RoomId) -> Option<ChannelId> {
-        self.at.filter(|(r, _)| r == room).map(|(_, channel)| channel)
+        self.at
+            .filter(|(r, _)| r == room)
+            .map(|(_, channel)| channel)
     }
 }
 
@@ -437,7 +439,11 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 /// The ignored people and the changed volumes of the settings, as IDs.
 fn settings_index(settings: &Settings) -> (HashSet<PersonId>, HashMap<PersonId, f32>) {
-    let ignored = settings.ignored.iter().filter_map(|id| id.parse().ok()).collect();
+    let ignored = settings
+        .ignored
+        .iter()
+        .filter_map(|id| id.parse().ok())
+        .collect();
     let volumes = settings
         .volumes
         .iter()

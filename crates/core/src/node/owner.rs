@@ -53,7 +53,10 @@ impl Node {
     /// to join; requests already waiting stay.
     pub fn reset_invite(&self, room: &RoomId) -> Result<RoomView> {
         let room = self.0.room(room)?;
-        ensure!(room.secret.is_some(), "only the owner can change the invite code");
+        ensure!(
+            room.secret.is_some(),
+            "only the owner can change the invite code"
+        );
         self.0.set_invite(&room, Some(rand::random()))?;
         self.0.emit_room(&room);
         self.0.broadcast_profile();
@@ -72,7 +75,9 @@ impl Node {
 
     pub async fn create_channel(&self, room: &RoomId, kind: ChannelKind, name: &str) -> Result<()> {
         let name = clean_name(name)?;
-        self.0.owner_do(room, OwnerCmd::Channel { kind, name }).await
+        self.0
+            .owner_do(room, OwnerCmd::Channel { kind, name })
+            .await
     }
 }
 
@@ -137,7 +142,8 @@ impl Inner {
         }
         let made_on = {
             let st = lock(&room.state);
-            st.owner.filter(|owner| st.person_of(owner) == self.person())
+            st.owner
+                .filter(|owner| st.person_of(owner) == self.person())
         };
         let made_on = made_on.context("only the owner can do that")?;
         let siblings = lock(&self.siblings);
@@ -196,7 +202,11 @@ impl Inner {
         }
     }
 
-    pub(super) fn approve_local(self: &Arc<Self>, room: &Arc<Room>, requester: DeviceId) -> Result<()> {
+    pub(super) fn approve_local(
+        self: &Arc<Self>,
+        room: &Arc<Room>,
+        requester: DeviceId,
+    ) -> Result<()> {
         let requests = {
             let st = lock(&room.state);
             let waiting = room.waiting(&st);
@@ -204,7 +214,10 @@ impl Inner {
                 .iter()
                 .find(|r| r.requester == requester)
                 .context("no such join request")?;
-            ensure!(!st.is_active(&requester), "they are already in this chatroom");
+            ensure!(
+                !st.is_active(&requester),
+                "they are already in this chatroom"
+            );
             let have = st.devices_of(&req.person).len();
             ensure!(
                 have < MAX_DEVICES,
@@ -221,7 +234,9 @@ impl Inner {
                 waiting
                     .iter()
                     .filter(|r| {
-                        r.person == req.person && r.requester != requester && !st.is_active(&r.requester)
+                        r.person == req.person
+                            && r.requester != requester
+                            && !st.is_active(&r.requester)
                     })
                     .take(MAX_DEVICES - have - 1)
                     .cloned(),

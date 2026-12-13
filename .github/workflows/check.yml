@@ -77,7 +77,7 @@ jobs:
       # rustup is already on the runners; no action needed to fetch a toolchain.
       - name: Install Rust
         run: |
-          rustup toolchain install stable --profile minimal --component clippy --no-self-update
+          rustup toolchain install stable --profile minimal --component clippy --component rustfmt --no-self-update
           rustup default stable
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -99,6 +99,10 @@ jobs:
 
       # Core, audio, video and the dev server. No sound card, screen or graphics card is
       # needed: the tests that want an encoder on the card pass saying there is none.
+      - name: Formatting
+        if: runner.os == 'Linux'
+        run: cargo fmt --all -- --check
+
       - name: Test
         run: cargo test --locked
 

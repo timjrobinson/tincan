@@ -23,7 +23,12 @@ impl Node {
     /// Posts a picture, with an optional caption. `width` and `height` only reserve space for
     /// it in the conversation before it has loaded. `thumb` is a small preview of it (an
     /// image itself), or empty.
-    pub async fn send_image(&self, room: &RoomId, channel: ChannelId, picture: Picture) -> Result<()> {
+    pub async fn send_image(
+        &self,
+        room: &RoomId,
+        channel: ChannelId,
+        picture: Picture,
+    ) -> Result<()> {
         let inner = self.0.clone();
         let room = inner.room(room)?;
         let Picture {

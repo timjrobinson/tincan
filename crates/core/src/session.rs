@@ -123,7 +123,12 @@ impl Session {
     }
 
     fn not_running(&self) -> ApiError {
-        if let Some(err) = self.failure.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        if let Some(err) = self
+            .failure
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
             return err;
         }
         ApiError {

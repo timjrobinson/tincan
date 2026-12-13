@@ -3,10 +3,10 @@
 //! the core says we are go in; microphone packets go out through the node, and the window
 //! hears who is talking and what went wrong.
 
-use tincan_audio::{Choice, DeviceList, Devices, Event, Handle, Voice};
-use tincan_core::{DeviceId, MyVoiceView, Node, Settings, UiEvent};
 use serde_json::json;
 use tauri::{AppHandle, Emitter, Manager};
+use tincan_audio::{Choice, DeviceList, Devices, Event, Handle, Voice};
+use tincan_core::{DeviceId, MyVoiceView, Node, Settings, UiEvent};
 
 use crate::EVENT;
 
@@ -98,7 +98,11 @@ pub fn spawn(node: Node, app: AppHandle) {
             while let Some(packet) = packets.recv().await {
                 // Dropped by the session unless we are in a voice channel.
                 let session = app.state::<Session>();
-                if let Err(err) = session.0.packet(packet.peer, packet.seq, &packet.data, packet.gain) {
+                if let Err(err) =
+                    session
+                        .0
+                        .packet(packet.peer, packet.seq, &packet.data, packet.gain)
+                {
                     tracing::debug!("dropped a voice packet: {err:#}");
                 }
             }

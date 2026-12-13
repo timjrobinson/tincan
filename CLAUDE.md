@@ -14,6 +14,7 @@ for scale.
 ```
 cargo test                      # core + audio tests; needs no system packages
 cargo clippy --all-targets      # keep this clean
+cargo fmt --all                 # rustfmt.toml: width 100; CI refuses unformatted code
 npm run build                   # type-check (tsc) and bundle the UI into dist/
 npm run lint                    # ESLint, zero warnings; also refuses `title` and <select>
 npm test                        # vitest: the interface's logic, no browser

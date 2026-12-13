@@ -31,8 +31,10 @@ use crate::{
 
 pub fn supported() -> bool {
     let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
-    let wayland = set("WAYLAND_DISPLAY") || std::env::var("XDG_SESSION_TYPE").is_ok_and(|v| v == "wayland");
-    let gamescope = set("GAMESCOPE_WAYLAND_DISPLAY") || std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|v| v == "gamescope");
+    let wayland =
+        set("WAYLAND_DISPLAY") || std::env::var("XDG_SESSION_TYPE").is_ok_and(|v| v == "wayland");
+    let gamescope = set("GAMESCOPE_WAYLAND_DISPLAY")
+        || std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|v| v == "gamescope");
     set("DISPLAY") && !wayland && !gamescope
 }
 
@@ -146,7 +148,9 @@ impl Capturer {
     /// Opens a screen by its `Source::id`: that screen, or nothing.
     pub fn open(source: &str) -> Result<Self> {
         if !supported() {
-            return Err(Error::unsupported("showing the screen only works under X11 so far"));
+            return Err(Error::unsupported(
+                "showing the screen only works under X11 so far",
+            ));
         }
         Self::connect(source).map_err(Error::capture)
     }
@@ -168,23 +172,34 @@ impl Capturer {
             .find(|f| f.depth == root.root_depth)
             .map_or(0, |f| f.bits_per_pixel);
         ensure!(
-            bits == 32 && setup.image_byte_order == ImageOrder::LSB_FIRST && visual.red_mask == 0xff0000 && visual.blue_mask == 0xff,
+            bits == 32
+                && setup.image_byte_order == ImageOrder::LSB_FIRST
+                && visual.red_mask == 0xff0000
+                && visual.blue_mask == 0xff,
             "the display's pixel format is not one Tincan can read"
         );
         // Asked for before the monitors are looked at, so that no change falls between.
-        let changes = randr::NotifyMask::SCREEN_CHANGE | randr::NotifyMask::CRTC_CHANGE | randr::NotifyMask::OUTPUT_CHANGE;
+        let changes = randr::NotifyMask::SCREEN_CHANGE
+            | randr::NotifyMask::CRTC_CHANGE
+            | randr::NotifyMask::OUTPUT_CHANGE;
         let _ = conn.randr_select_input(root.root, changes);
         let all = monitors(&conn, screen);
         let monitor = pick(&all, source, source_id)?;
         // Kept inside the X screen: asking for anything beyond it is an error.
         let x = monitor.x.max(0);
         let y = monitor.y.max(0);
-        let width = monitor.width.min(root.width_in_pixels.saturating_sub(x as u16));
-        let height = monitor.height.min(root.height_in_pixels.saturating_sub(y as u16));
+        let width = monitor
+            .width
+            .min(root.width_in_pixels.saturating_sub(x as u16));
+        let height = monitor
+            .height
+            .min(root.height_in_pixels.saturating_sub(y as u16));
         ensure!(width >= 16 && height >= 16, "the screen is too small");
         let root = root.root;
 
-        conn.shm_query_version()?.reply().context("no shared memory with the display")?;
+        conn.shm_query_version()?
+            .reply()
+            .context("no shared memory with the display")?;
         let len = width as usize * height as usize * 4;
         let segment = conn.generate_id()?;
         let created = conn
@@ -270,7 +285,12 @@ impl Capturer {
 
     fn draw_pointer(&mut self) {
         if self.pointer.is_none() {
-            let Some(image) = self.conn.xfixes_get_cursor_image().ok().and_then(|c| c.reply().ok()) else {
+            let Some(image) = self
+                .conn
+                .xfixes_get_cursor_image()
+                .ok()
+                .and_then(|c| c.reply().ok())
+            else {
                 return;
             };
             self.pointer = Some(Pointer {
@@ -280,7 +300,12 @@ impl Capturer {
                 pixels: image.cursor_image,
             });
         }
-        let Some(at) = self.conn.query_pointer(self.root).ok().and_then(|c| c.reply().ok()) else {
+        let Some(at) = self
+            .conn
+            .query_pointer(self.root)
+            .ok()
+            .and_then(|c| c.reply().ok())
+        else {
             return;
         };
         let Some(pointer) = &self.pointer else {
@@ -321,7 +346,12 @@ impl super::Screen for Capturer {
         // SAFETY: the mapping is `len` bytes and lives as long as `self`; the server only
         // writes to it while answering the request `read` made and waited for.
         let data = unsafe { std::slice::from_raw_parts(self.pixels, self.len) };
-        Frame::new(data, self.width as usize, self.height as usize, self.width as usize * 4)
+        Frame::new(
+            data,
+            self.width as usize,
+            self.height as usize,
+            self.width as usize * 4,
+        )
     }
 }
 

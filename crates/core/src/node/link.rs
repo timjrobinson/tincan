@@ -58,7 +58,12 @@ impl Node {
     pub fn link_cancel(&self, code: Option<&str>) {
         let mut offer = lock(&self.0.link_offer);
         let named = offer.as_ref().is_some_and(|o| {
-            code.is_none_or(|code| same_token(code.trim().as_bytes(), self.0.link_code(&o.token).as_bytes()))
+            code.is_none_or(|code| {
+                same_token(
+                    code.trim().as_bytes(),
+                    self.0.link_code(&o.token).as_bytes(),
+                )
+            })
         });
         if named {
             *offer = None;
@@ -72,7 +77,12 @@ impl Node {
         // Capitals too: that is how the code is drawn as a QR code.
         let code = code.trim().to_ascii_lowercase();
         let parsed = (code.len() == 96 && code.is_ascii())
-            .then(|| Some((parse_device(&code[..64]).ok()?, from_hex::<16>(&code[64..])?)))
+            .then(|| {
+                Some((
+                    parse_device(&code[..64]).ok()?,
+                    from_hex::<16>(&code[64..])?,
+                ))
+            })
             .flatten();
         let (peer, token) = parsed.context("that is not a valid device code")?;
         ensure!(peer != inner.me, "that code was made on this device");
@@ -84,11 +94,14 @@ impl Node {
             lock(&inner.rooms).is_empty(),
             "leave the chatrooms on this device first: linking replaces its profile"
         );
-        let conn = timeout(CONNECT_TIMEOUT, inner.endpoint.connect(peer.key(), ALPN_LINK))
-            .await
-            .ok()
-            .and_then(|r| r.ok())
-            .context("could not reach the other device. Is Tincan open on it?")?;
+        let conn = timeout(
+            CONNECT_TIMEOUT,
+            inner.endpoint.connect(peer.key(), ALPN_LINK),
+        )
+        .await
+        .ok()
+        .and_then(|r| r.ok())
+        .context("could not reach the other device. Is Tincan open on it?")?;
         let reply = timeout(HANDSHAKE_TIMEOUT, async {
             let (mut send, mut recv) = conn.open_bi().await?;
             write_frame(&mut send, &LinkMsg::Claim { token }).await?;
@@ -295,9 +308,12 @@ impl Inner {
     }
 
     pub(super) async fn dial_sibling(self: &Arc<Self>, peer: DeviceId) -> Result<()> {
-        let conn = timeout(CONNECT_TIMEOUT, self.endpoint.connect(peer.key(), ALPN_LINK))
-            .await
-            .context("timed out")??;
+        let conn = timeout(
+            CONNECT_TIMEOUT,
+            self.endpoint.connect(peer.key(), ALPN_LINK),
+        )
+        .await
+        .context("timed out")??;
         let cert = lock(&self.identity).cert.clone();
         let (send, recv, hello) = timeout(HANDSHAKE_TIMEOUT, async {
             let (mut send, mut recv) = conn.open_bi().await?;
@@ -459,7 +475,8 @@ impl Inner {
                     };
                     let error = done.err().map(|err| format!("{err:#}"));
                     // A device that takes nothing for this long is not there.
-                    let sent = timeout(HANDSHAKE_TIMEOUT, tx.send(LinkMsg::Done { id, error })).await;
+                    let sent =
+                        timeout(HANDSHAKE_TIMEOUT, tx.send(LinkMsg::Done { id, error })).await;
                     if !matches!(sent, Ok(Ok(()))) {
                         break;
                     }
@@ -469,7 +486,10 @@ impl Inner {
                         continue;
                     };
                     // Anything that differs from what we hold comes to light here.
-                    let events = events.into_iter().filter(|ev| ev.author.is_room(&room.id)).collect();
+                    let events = events
+                        .into_iter()
+                        .filter(|ev| ev.author.is_room(&room.id))
+                        .collect();
                     if let Err(err) = self.apply_batch(&room, events, Some(peer)) {
                         warn!("could not take in a room log: {err:#}");
                     }
@@ -505,7 +525,11 @@ impl Inner {
 
     /// Takes on whatever another of our devices knows more recently: the name, the list of
     /// devices, and which rooms the person is in.
-    pub(super) async fn merge_profile(self: &Arc<Self>, from: DeviceId, theirs: ProfileState) -> Result<()> {
+    pub(super) async fn merge_profile(
+        self: &Arc<Self>,
+        from: DeviceId,
+        theirs: ProfileState,
+    ) -> Result<()> {
         let mut changed = false;
         for device in theirs.devices.into_iter().take(MAX_SIBLINGS) {
             changed |= self.learn_sibling(device);
@@ -618,7 +642,10 @@ impl Inner {
             }
             {
                 let mut sent = lock(&room.log_sent);
-                if sent.get(&from).is_some_and(|at| at.elapsed() < ROOM_LOG_EVERY) {
+                if sent
+                    .get(&from)
+                    .is_some_and(|at| at.elapsed() < ROOM_LOG_EVERY)
+                {
                     continue;
                 }
                 sent.insert(from, Instant::now());
@@ -645,7 +672,11 @@ impl Inner {
             // other a long log, neither reading, would wait for ever.
             self.spawn_task(async move {
                 for events in batches {
-                    if tx.send(LinkMsg::RoomLog { room: id, events }).await.is_err() {
+                    if tx
+                        .send(LinkMsg::RoomLog { room: id, events })
+                        .await
+                        .is_err()
+                    {
                         break;
                     }
                 }

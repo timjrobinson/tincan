@@ -18,7 +18,11 @@ pub async fn stream_info(_app: AppHandle) -> Value {
 }
 
 #[tauri::command]
-pub async fn stream_start(_app: AppHandle, _source: Option<String>, _title: Option<String>) -> Result<(), ApiError> {
+pub async fn stream_start(
+    _app: AppHandle,
+    _source: Option<String>,
+    _title: Option<String>,
+) -> Result<(), ApiError> {
     Err(crate::failure("this device cannot show its screen"))
 }
 

@@ -487,7 +487,10 @@ impl Output {
                     // The largest recent request. It eases back down, so that one large
                     // request when the stream starts does not add delay for the whole call.
                     let before = wanted.load(Ordering::Relaxed);
-                    wanted.store((data.len() / channels).max(before - before / 64), Ordering::Relaxed);
+                    wanted.store(
+                        (data.len() / channels).max(before - before / 64),
+                        Ordering::Relaxed,
+                    );
                     if ctl.flush_out.swap(false, Ordering::Relaxed) {
                         queue.clear();
                     }
@@ -535,7 +538,8 @@ impl Output {
         if self.lost.load(Ordering::Relaxed) {
             return Step::Lost;
         }
-        let want = (self.cushion + self.wanted.load(Ordering::Relaxed)).min(self.queue.capacity() / 2);
+        let want =
+            (self.cushion + self.wanted.load(Ordering::Relaxed)).min(self.queue.capacity() / 2);
         while self.queue.len() < want {
             mix(&mut self.block);
             self.converted.clear();

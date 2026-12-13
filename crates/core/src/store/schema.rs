@@ -28,7 +28,10 @@ fn add_column(db: &Connection, table: &str, column: &str, kind: &str) -> Result<
         |r| r.get(0),
     )?;
     if !exists {
-        db.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind}"), [])?;
+        db.execute(
+            &format!("ALTER TABLE {table} ADD COLUMN {column} {kind}"),
+            [],
+        )?;
     }
     Ok(())
 }

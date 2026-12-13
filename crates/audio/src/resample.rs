@@ -115,14 +115,26 @@ mod tests {
 
     #[test]
     fn keeps_duration() {
-        for (from, to) in [(44_100, 48_000), (48_000, 44_100), (16_000, 48_000), (48_000, 48_000)] {
+        for (from, to) in [
+            (44_100, 48_000),
+            (48_000, 44_100),
+            (16_000, 48_000),
+            (48_000, 48_000),
+        ] {
             let mut r = Resampler::new(from, to);
             let mut out = Vec::new();
             for chunk in 0..50 {
-                r.process(&tone(from as usize / 50, chunk * (from as usize / 50)), &mut out);
+                r.process(
+                    &tone(from as usize / 50, chunk * (from as usize / 50)),
+                    &mut out,
+                );
             }
             let want = to as i64;
-            assert!((out.len() as i64 - want).abs() <= 2, "{from}->{to}: {} samples", out.len());
+            assert!(
+                (out.len() as i64 - want).abs() <= 2,
+                "{from}->{to}: {} samples",
+                out.len()
+            );
             assert!(peak(&out) <= 0.51, "{from}->{to}: peak {}", peak(&out));
         }
     }
@@ -148,7 +160,11 @@ mod tests {
         // 30 kHz at 96 kHz would come out as an 18 kHz whistle at 48 kHz.
         let mut out = Vec::new();
         Resampler::new(96_000, 48_000).process(&sine(30_000.0, 96_000, 19_200), &mut out);
-        assert!(peak(&out[2_400..]) < 0.05, "{} of 0.5 got through", peak(&out[2_400..]));
+        assert!(
+            peak(&out[2_400..]) < 0.05,
+            "{} of 0.5 got through",
+            peak(&out[2_400..])
+        );
         let mut out = Vec::new();
         Resampler::new(96_000, 48_000).process(&sine(1_000.0, 96_000, 19_200), &mut out);
         let level = peak(&out[2_400..]);

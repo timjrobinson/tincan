@@ -45,11 +45,26 @@ const fn guid(a: u32, b: u16, c: u16, d: [u8; 8]) -> sys::GUID {
         Data4: d,
     }
 }
-const H264: sys::GUID = guid(0x6bc82762, 0x4e63, 0x4ca4, [0xaa, 0x85, 0x1e, 0x50, 0xf3, 0x21, 0xf6, 0xbf]);
-const HIGH: sys::GUID = guid(0xe7cbc309, 0x4f7a, 0x4b89, [0xaf, 0x2a, 0xd5, 0x37, 0xc9, 0x2b, 0xe3, 0x10]);
+const H264: sys::GUID = guid(
+    0x6bc82762,
+    0x4e63,
+    0x4ca4,
+    [0xaa, 0x85, 0x1e, 0x50, 0xf3, 0x21, 0xf6, 0xbf],
+);
+const HIGH: sys::GUID = guid(
+    0xe7cbc309,
+    0x4f7a,
+    0x4b89,
+    [0xaf, 0x2a, 0xd5, 0x37, 0xc9, 0x2b, 0xe3, 0x10],
+);
 /// The middle of the presets: far faster than a screen needs on any card that has an
 /// encoder, and it leaves the card to the game.
-const PRESET: sys::GUID = guid(0x90a7b826, 0xdf06, 0x4862, [0xb9, 0xd2, 0xcd, 0x6d, 0x73, 0xa0, 0x86, 0x81]);
+const PRESET: sys::GUID = guid(
+    0x90a7b826,
+    0xdf06,
+    0x4862,
+    [0xb9, 0xd2, 0xcd, 0x6d, 0x73, 0xa0, 0x86, 0x81],
+);
 const NO_KEY_FRAMES: u32 = 0xffff_ffff;
 
 /// What the header's `NVENCAPI_STRUCT_VERSION` works out; `high` is the top bit some have.
@@ -83,8 +98,10 @@ fn libraries() -> Result<&'static (Library, Library)> {
         // SAFETY: these are the driver's own libraries, loaded by name from where the
         // system keeps them (`loader::open`).
         unsafe {
-            let encode = loader::open(LIBRARIES_NAMED.0).map_err(|_| anyhow!("no NVIDIA encoder on this computer"))?;
-            let cuda = loader::open(LIBRARIES_NAMED.1).map_err(|_| anyhow!("no CUDA on this computer"))?;
+            let encode = loader::open(LIBRARIES_NAMED.0)
+                .map_err(|_| anyhow!("no NVIDIA encoder on this computer"))?;
+            let cuda =
+                loader::open(LIBRARIES_NAMED.1).map_err(|_| anyhow!("no CUDA on this computer"))?;
             Ok((encode, cuda))
         }
     })
@@ -125,8 +142,9 @@ fn load() -> Result<Driver> {
     unsafe {
         let max_version: unsafe extern "C" fn(*mut u32) -> sys::NVENCSTATUS =
             *encode.get(b"NvEncodeAPIGetMaxSupportedVersion\0")?;
-        let create: unsafe extern "C" fn(*mut sys::NV_ENCODE_API_FUNCTION_LIST) -> sys::NVENCSTATUS =
-            *encode.get(b"NvEncodeAPICreateInstance\0")?;
+        let create: unsafe extern "C" fn(
+            *mut sys::NV_ENCODE_API_FUNCTION_LIST,
+        ) -> sys::NVENCSTATUS = *encode.get(b"NvEncodeAPICreateInstance\0")?;
         let mut supported = 0u32;
         // The driver's answer has the major version above the minor's four bits.
         let wanted = (sys::NVENCAPI_MAJOR_VERSION << 4) | sys::NVENCAPI_MINOR_VERSION;
@@ -264,7 +282,10 @@ pub struct Encoder {
 
 const YUV: usize = 0;
 const BGRA: usize = 1;
-const FORMATS: [sys::NV_ENC_BUFFER_FORMAT; 2] = [sys::NV_ENC_BUFFER_FORMAT_IYUV, sys::NV_ENC_BUFFER_FORMAT_ARGB];
+const FORMATS: [sys::NV_ENC_BUFFER_FORMAT; 2] = [
+    sys::NV_ENC_BUFFER_FORMAT_IYUV,
+    sys::NV_ENC_BUFFER_FORMAT_ARGB,
+];
 
 /// Calls one of the encoder's functions, turning a failure into an error that says which.
 macro_rules! call {
@@ -292,8 +313,14 @@ impl Encoder {
         let mut device = 0;
         // SAFETY: CUDA has been initialised; both calls fill in what they are pointed at.
         unsafe {
-            cuda((driver.device_get)(&mut device, 0), "there is no NVIDIA graphics card to reach")?;
-            cuda((driver.ctx_create)(&mut context, 0, device), "the graphics card could not be reached")?;
+            cuda(
+                (driver.device_get)(&mut device, 0),
+                "there is no NVIDIA graphics card to reach",
+            )?;
+            cuda(
+                (driver.ctx_create)(&mut context, 0, device),
+                "the graphics card could not be reached",
+            )?;
         }
         // Creating a context leaves it current: `Current` pops it when this function ends.
         let _current = Current(driver);
@@ -314,7 +341,10 @@ impl Encoder {
             apiVersion: sys::NVENCAPI_VERSION,
             ..Default::default()
         };
-        call!(driver, nvEncOpenEncodeSessionEx(&mut open, &mut encoder.session))?;
+        call!(
+            driver,
+            nvEncOpenEncodeSessionEx(&mut open, &mut encoder.session)
+        )?;
         let session = encoder.session;
 
         // The card's own settings for a live picture, then ours on top.
@@ -324,7 +354,10 @@ impl Encoder {
             ..Default::default()
         };
         preset.presetCfg.version = version(8, true);
-        call!(driver, nvEncGetEncodePresetConfigEx(session, H264, PRESET, tuning, &mut preset))?;
+        call!(
+            driver,
+            nvEncGetEncodePresetConfigEx(session, H264, PRESET, tuning, &mut preset)
+        )?;
         let mut config = preset.presetCfg;
         config.version = version(8, true);
         config.profileGUID = HIGH;
@@ -438,7 +471,10 @@ impl Encoder {
                 // SAFETY: locked, the input buffer is a picture of this size and format
                 // with rows `pitch` bytes apart, which is at least `room` bytes, ours
                 // alone until it is unlocked below.
-                fill(unsafe { slice::from_raw_parts_mut(lock.bufferDataPtr.cast::<u8>(), room) }, pitch)
+                fill(
+                    unsafe { slice::from_raw_parts_mut(lock.bufferDataPtr.cast::<u8>(), room) },
+                    pitch,
+                )
             }
             _ => Err(anyhow!("the NVIDIA encoder gave no room for the picture")),
         };
@@ -451,7 +487,11 @@ impl Encoder {
             inputWidth: w as u32,
             inputHeight: h as u32,
             // Counted in pixels for BGRA, where the lock counts bytes.
-            inputPitch: if format == BGRA { (pitch / 4) as u32 } else { pitch as u32 },
+            inputPitch: if format == BGRA {
+                (pitch / 4) as u32
+            } else {
+                pitch as u32
+            },
             inputTimeStamp: ts,
             inputBuffer: input,
             outputBitstream: self.output,
@@ -460,7 +500,8 @@ impl Encoder {
             ..Default::default()
         };
         if key {
-            params.encodePicFlags = sys::NV_ENC_PIC_FLAG_FORCEIDR | sys::NV_ENC_PIC_FLAG_OUTPUT_SPSPPS;
+            params.encodePicFlags =
+                sys::NV_ENC_PIC_FLAG_FORCEIDR | sys::NV_ENC_PIC_FLAG_OUTPUT_SPSPPS;
         }
         call!(driver, nvEncEncodePicture(session, &mut params))
     }
@@ -491,7 +532,14 @@ impl Backend for Encoder {
                     bail!("the picture changed size");
                 }
                 self.hand_over(BGRA, ts, key, |to, pitch| {
-                    Ok(copy_rows(frame.data(), frame.stride(), to, pitch, w * 4, h)?)
+                    Ok(copy_rows(
+                        frame.data(),
+                        frame.stride(),
+                        to,
+                        pitch,
+                        w * 4,
+                        h,
+                    )?)
                 })
             }
         }
@@ -511,7 +559,10 @@ impl Backend for Encoder {
         if !bits.bitstreamBufferPtr.is_null() {
             // SAFETY: the encoder says this many bytes are at this address until unlocked.
             let encoded = unsafe {
-                slice::from_raw_parts(bits.bitstreamBufferPtr.cast::<u8>(), bits.bitstreamSizeInBytes as usize)
+                slice::from_raw_parts(
+                    bits.bitstreamBufferPtr.cast::<u8>(),
+                    bits.bitstreamSizeInBytes as usize,
+                )
             };
             out.extend_from_slice(encoded);
         }
@@ -534,13 +585,18 @@ impl Drop for Encoder {
         unsafe {
             // Without the context there is no reaching the session: what it holds then
             // goes with the context, rather than being given back through nothing.
-            if let (false, Ok(current)) = (self.session.is_null(), Current::enter(self.driver, self.context)) {
+            if let (false, Ok(current)) = (
+                self.session.is_null(),
+                Current::enter(self.driver, self.context),
+            ) {
                 for input in self.inputs {
                     if let (false, Some(destroy)) = (input.is_null(), api.nvEncDestroyInputBuffer) {
                         destroy(self.session, input);
                     }
                 }
-                if let (false, Some(destroy)) = (self.output.is_null(), api.nvEncDestroyBitstreamBuffer) {
+                if let (false, Some(destroy)) =
+                    (self.output.is_null(), api.nvEncDestroyBitstreamBuffer)
+                {
                     destroy(self.session, self.output);
                 }
                 if let Some(destroy) = api.nvEncDestroyEncoder {
@@ -571,7 +627,10 @@ mod tests {
         ] {
             let problem = Problem::of(&failed("nvEncOpenEncodeSessionEx", status));
             assert!(problem.passing, "{status}");
-            assert_eq!(problem.why, format!("the NVIDIA encoder failed (nvEncOpenEncodeSessionEx: {status})"));
+            assert_eq!(
+                problem.why,
+                format!("the NVIDIA encoder failed (nvEncOpenEncodeSessionEx: {status})")
+            );
         }
         for status in [
             sys::NV_ENC_ERR_NO_ENCODE_DEVICE,
@@ -589,7 +648,14 @@ mod tests {
             assert!(problem.why.contains(&status.to_string()));
         }
         assert!(cuda(0, "nothing").is_ok());
-        for (code, passes) in [(2, true), (46, true), (999, true), (100, false), (101, false), (803, false)] {
+        for (code, passes) in [
+            (2, true),
+            (46, true),
+            (999, true),
+            (100, false),
+            (101, false),
+            (803, false),
+        ] {
             let problem = Problem::of(&cuda(code, "CUDA would not start").unwrap_err());
             assert_eq!(problem.passing, passes, "{code}");
             assert_eq!(problem.why, format!("CUDA would not start (CUDA: {code})"));
@@ -600,7 +666,8 @@ mod tests {
     /// and a note left by a start that never came back keeps it from being called.
     #[test]
     fn a_driver_that_took_the_program_down_is_not_called_again() {
-        let dir = std::env::temp_dir().join(format!("tincan-video-nvenc-notes-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("tincan-video-nvenc-notes-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let notes = (dir.clone(), "1.0".to_string());
         let path = dir.join("encoder-check");
@@ -613,10 +680,20 @@ mod tests {
         }));
         assert_eq!(works, None);
         assert!(!path.exists());
-        let busy = tried(probe::noted_in(Some(&notes), NOTE, || Err(failed("nvEncOpenEncodeSessionEx", sys::NV_ENC_ERR_OUT_OF_MEMORY))));
+        let busy = tried(probe::noted_in(Some(&notes), NOTE, || {
+            Err(failed(
+                "nvEncOpenEncodeSessionEx",
+                sys::NV_ENC_ERR_OUT_OF_MEMORY,
+            ))
+        }));
         assert!(busy.is_some_and(|problem| problem.passing));
-        let unfit = tried(probe::noted_in(Some(&notes), NOTE, || Err(anyhow!("the NVIDIA driver is too old"))));
-        assert_eq!(unfit, Some(Problem::lasting("the NVIDIA driver is too old")));
+        let unfit = tried(probe::noted_in(Some(&notes), NOTE, || {
+            Err(anyhow!("the NVIDIA driver is too old"))
+        }));
+        assert_eq!(
+            unfit,
+            Some(Problem::lasting("the NVIDIA driver is too old"))
+        );
         assert!(!path.exists());
         // The program went down in the middle: the note was never removed.
         fs::write(&path, "1.0 nvenc\n").unwrap();

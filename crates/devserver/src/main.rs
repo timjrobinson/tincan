@@ -63,7 +63,10 @@ async fn main() -> Result<()> {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     match shared.session.node() {
-        Some(node) => println!("Tincan dev client {} at http://localhost:{port}", node.id().fmt_short()),
+        Some(node) => println!(
+            "Tincan dev client {} at http://localhost:{port}",
+            node.id().fmt_short()
+        ),
         None => println!("Tincan dev client (locked) at http://localhost:{port}"),
     }
     let stopping = shared.clone();
@@ -102,7 +105,11 @@ fn is_local(host: &str) -> bool {
 /// Whether a request came from a page of ours: addressed to this machine by name, and,
 /// where the browser says which page is asking, from one served by this machine too.
 fn allowed(headers: &HeaderMap) -> bool {
-    let header = |name| headers.get(name).and_then(|h: &axum::http::HeaderValue| h.to_str().ok());
+    let header = |name| {
+        headers
+            .get(name)
+            .and_then(|h: &axum::http::HeaderValue| h.to_str().ok())
+    };
     // Under another host name is how a page elsewhere reaches us by DNS rebinding.
     if !header(HOST).is_some_and(is_local) {
         return false;
@@ -179,13 +186,22 @@ mod tests {
     #[test]
     fn only_pages_of_this_machine_are_answered() {
         assert!(allowed(&headers(&[("host", "localhost:4711")])));
-        assert!(allowed(&headers(&[("host", "127.0.0.1:4711"), ("origin", "http://localhost:1420")])));
+        assert!(allowed(&headers(&[
+            ("host", "127.0.0.1:4711"),
+            ("origin", "http://localhost:1420")
+        ])));
         assert!(allowed(&headers(&[("host", "[::1]:4711")])));
         // No host, another name for us, or a page from elsewhere.
         assert!(!allowed(&headers(&[])));
         assert!(!allowed(&headers(&[("host", "evil.example:4711")])));
-        assert!(!allowed(&headers(&[("host", "localhost:4711"), ("origin", "https://evil.example")])));
-        assert!(!allowed(&headers(&[("host", "localhost:4711"), ("origin", "null")])));
+        assert!(!allowed(&headers(&[
+            ("host", "localhost:4711"),
+            ("origin", "https://evil.example")
+        ])));
+        assert!(!allowed(&headers(&[
+            ("host", "localhost:4711"),
+            ("origin", "null")
+        ])));
         assert!(!allowed(&headers(&[("host", "localhost.evil.example")])));
     }
 }

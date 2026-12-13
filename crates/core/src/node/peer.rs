@@ -220,11 +220,18 @@ impl Inner {
         Ok(())
     }
 
-    pub(super) async fn dial_peer(self: &Arc<Self>, room: &Arc<Room>, peer: DeviceId) -> Result<()> {
+    pub(super) async fn dial_peer(
+        self: &Arc<Self>,
+        room: &Arc<Room>,
+        peer: DeviceId,
+    ) -> Result<()> {
         let admit = self.my_admit(room)?;
-        let conn = timeout(CONNECT_TIMEOUT, self.endpoint.connect(peer.key(), ALPN_PEER))
-            .await
-            .context("timed out")??;
+        let conn = timeout(
+            CONNECT_TIMEOUT,
+            self.endpoint.connect(peer.key(), ALPN_PEER),
+        )
+        .await
+        .context("timed out")??;
         let hello = timeout(HANDSHAKE_TIMEOUT, async {
             let (mut send, mut recv) = conn.open_bi().await?;
             write_frame(
@@ -266,20 +273,24 @@ impl Inner {
         })
         .await
         .context("handshake timed out")??;
-        let PeerMsg::Hello { room: id, admit: theirs } = &hello else {
+        let PeerMsg::Hello {
+            room: id,
+            admit: theirs,
+        } = &hello
+        else {
             bail!("expected hello");
         };
-        let room = lock(&self.rooms)
-            .get(id)
-            .cloned()
-            .context("unknown room")?;
+        let room = lock(&self.rooms).get(id).cloned().context("unknown room")?;
         if let Err(err) = self.check_hello(&room, &peer, &hello) {
             if err.is::<Revoked>() {
                 self.tell_removed(&room, peer, theirs.seq, &mut send).await;
             }
             return Err(err);
         }
-        ensure!(self.make_room_for(&room, &peer), "enough connections already");
+        ensure!(
+            self.make_room_for(&room, &peer),
+            "enough connections already"
+        );
         let admit = self.my_admit(&room)?;
         write_frame(
             &mut send,
@@ -313,14 +324,28 @@ impl Inner {
             }
             told.insert(peer, Instant::now());
         }
-        let Ok(admit) = self.my_admit(room) else { return };
+        let Ok(admit) = self.my_admit(room) else {
+            return;
+        };
         let events = {
             let store = lock(&self.store);
-            store.events_from(&room.id, &room.id.as_author(), admitted_at, TELL_REMOVED_EVENTS)
+            store.events_from(
+                &room.id,
+                &room.id.as_author(),
+                admitted_at,
+                TELL_REMOVED_EVENTS,
+            )
         };
         let Ok(events) = events else { return };
         let _ = timeout(HANDSHAKE_TIMEOUT, async {
-            write_frame(send, &PeerMsg::Hello { room: room.id, admit }).await?;
+            write_frame(
+                send,
+                &PeerMsg::Hello {
+                    room: room.id,
+                    admit,
+                },
+            )
+            .await?;
             let mut batch = Vec::new();
             let mut bytes = 0;
             for ev in events {
@@ -464,7 +489,10 @@ impl Inner {
 
         let mut last_gap_request: Option<Instant> = None;
         loop {
-            let Ok(msg) = read_frame_bytes(&mut recv).await.and_then(|b| PeerMsg::decode(&b)) else {
+            let Ok(msg) = read_frame_bytes(&mut recv)
+                .await
+                .and_then(|b| PeerMsg::decode(&b))
+            else {
                 break;
             };
             match msg {
@@ -473,7 +501,10 @@ impl Inner {
                     if heads.len() > MAX_HEADS {
                         break;
                     }
-                    if let Some(p) = lock(&room.peers).get_mut(&peer).filter(|p| p.conn_id == conn_id) {
+                    if let Some(p) = lock(&room.peers)
+                        .get_mut(&peer)
+                        .filter(|p| p.conn_id == conn_id)
+                    {
                         // "Everything" means it wants nothing of that author for now
                         // (ignored, or written by a version it cannot read), not that
                         // it holds what they write next.
@@ -488,7 +519,10 @@ impl Inner {
                 PeerMsg::Events(events) => {
                     let count = events.len();
                     let bytes: usize = events.iter().map(|ev| ev.payload.len()).sum();
-                    if let Some(p) = lock(&room.peers).get_mut(&peer).filter(|p| p.conn_id == conn_id) {
+                    if let Some(p) = lock(&room.peers)
+                        .get_mut(&peer)
+                        .filter(|p| p.conn_id == conn_id)
+                    {
                         for ev in &events {
                             let known = p.known.entry(ev.author).or_insert(0);
                             *known = (*known).max(ev.seq.saturating_add(1));
@@ -505,7 +539,9 @@ impl Inner {
                             break;
                         }
                     };
-                    if gap && last_gap_request.is_none_or(|at| at.elapsed() > Duration::from_secs(2)) {
+                    if gap
+                        && last_gap_request.is_none_or(|at| at.elapsed() > Duration::from_secs(2))
+                    {
                         last_gap_request = Some(Instant::now());
                         let _ = tx.try_send(PeerMsg::Have {
                             heads: self.have_heads(room),
@@ -523,7 +559,11 @@ impl Inner {
                         tokio::time::sleep(wait.min(Duration::from_secs(600))).await;
                     }
                 }
-                PeerMsg::Voice { channel, muted, stream } => {
+                PeerMsg::Voice {
+                    channel,
+                    muted,
+                    stream,
+                } => {
                     let wait = lock(&budget.voice_changes).take(1.0);
                     if !wait.is_zero() {
                         tokio::time::sleep(wait).await;

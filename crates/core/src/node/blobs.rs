@@ -90,9 +90,11 @@ impl Inner {
         if path.exists() {
             return Ok(());
         }
-        let tmp = self
-            .blob_dir
-            .join(format!("{}.{:016x}.part", to_hex(hash), rand::random::<u64>()));
+        let tmp = self.blob_dir.join(format!(
+            "{}.{:016x}.part",
+            to_hex(hash),
+            rand::random::<u64>()
+        ));
         let written = std::fs::write(&tmp, data).and_then(|()| std::fs::rename(&tmp, &path));
         if written.is_err() {
             let _ = std::fs::remove_file(&tmp);
@@ -158,7 +160,12 @@ impl Inner {
     /// Once, after updating from a version that kept whatever bytes matched a hash: what
     /// is not a picture we would show is deleted, and no longer handed to others.
     pub(super) fn vet_blobs(self: &Arc<Self>) {
-        if lock(&self.store).kv_get(keys::BLOBS_VETTED).ok().flatten().is_some() {
+        if lock(&self.store)
+            .kv_get(keys::BLOBS_VETTED)
+            .ok()
+            .flatten()
+            .is_some()
+        {
             return;
         }
         let inner = self.clone();
@@ -167,7 +174,9 @@ impl Inner {
                 let present = lock(&inner.store).present_blobs()?;
                 for hash in present {
                     let path = inner.blob_path(&hash);
-                    let Ok(data) = std::fs::read(&path) else { continue };
+                    let Ok(data) = std::fs::read(&path) else {
+                        continue;
+                    };
                     let usable = blake3::hash(&data).as_bytes() == &hash
                         && image_mime(&data).is_some()
                         && image_fits(&data, u32::MAX, MAX_IMAGE_PIXELS);
@@ -331,9 +340,11 @@ impl Inner {
             return Ok(Fetched::Unusable);
         }
         let inner_path = self.blob_path(&hash);
-        let tmp = self
-            .blob_dir
-            .join(format!("{}.{:016x}.part", to_hex(&hash), rand::random::<u64>()));
+        let tmp = self.blob_dir.join(format!(
+            "{}.{:016x}.part",
+            to_hex(&hash),
+            rand::random::<u64>()
+        ));
         let written = async {
             tokio::fs::write(&tmp, &data).await?;
             tokio::fs::rename(&tmp, &inner_path).await
@@ -360,7 +371,11 @@ impl Inner {
         let blob = lock(&self.store).blob_ref(&room.id, &req.hash)?;
         let data = match blob {
             // Not merely on disk: an image another room has is not this room's to ask for.
-            Some(blob) if blob.have && blob.servable && lock(&budget.upload).try_take(blob.size as f64) => {
+            Some(blob)
+                if blob.have
+                    && blob.servable
+                    && lock(&budget.upload).try_take(blob.size as f64) =>
+            {
                 match tokio::fs::read(self.blob_path(&req.hash)).await {
                     Ok(data) => Some(data),
                     Err(err) if err.kind() == std::io::ErrorKind::NotFound => {

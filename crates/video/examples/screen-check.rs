@@ -21,7 +21,10 @@ fn main() {
     let all = sources();
     for source in &all {
         let primary = if source.primary { " (primary)" } else { "" };
-        println!("{}: {} {}x{}{primary}", source.id, source.name, source.width, source.height);
+        println!(
+            "{}: {} {}x{}{primary}",
+            source.id, source.name, source.width, source.height
+        );
     }
     match Detector::new().map(|mut detector| detector.poll()) {
         Ok(Some(game)) => println!("In full screen: {} on {}", game.title, game.source),
@@ -34,7 +37,9 @@ fn main() {
     };
     println!("This computer encodes with {}.", encode::describe());
     let mut args = std::env::args().skip(1);
-    let mut file = args.next().map(|path| std::fs::File::create(path).expect("create the file"));
+    let mut file = args
+        .next()
+        .map(|path| std::fs::File::create(path).expect("create the file"));
     let max_height: u32 = args.next().and_then(|v| v.parse().ok()).unwrap_or(1440);
     let fps = args.next().and_then(|v| v.parse().ok()).unwrap_or(60);
     let seconds = args.next().and_then(|v| v.parse().ok()).unwrap_or(3);
@@ -86,7 +91,11 @@ fn main() {
     println!(
         "{} at up to {} lines, {fps} a second: {:.1} frames a second, {keys} key, {:.0} kbit/s",
         source.name,
-        if max_height > 0 { max_height.to_string() } else { "its encoder's own choice of".into() },
+        if max_height > 0 {
+            max_height.to_string()
+        } else {
+            "its encoder's own choice of".into()
+        },
         frames.saturating_sub(2) as f64 / took,
         bytes as f64 * 8.0 / 1000.0 / took,
     );

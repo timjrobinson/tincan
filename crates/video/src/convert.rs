@@ -119,7 +119,10 @@ fn to_planes(frame: &Frame, out: &mut Planes, pool: &Pool) {
         .collect();
     in_parts(pool, bands, |band, ((y, u), v)| {
         let first = band * pairs * 2;
-        let rows = y.chunks_mut(2 * w).zip(u.chunks_mut(w / 2)).zip(v.chunks_mut(w / 2));
+        let rows = y
+            .chunks_mut(2 * w)
+            .zip(u.chunks_mut(w / 2))
+            .zip(v.chunks_mut(w / 2));
         for (pair, ((y, u), v)) in rows.enumerate() {
             let top = &frame.row(first + pair * 2)[..w * 4];
             let bottom = &frame.row(first + pair * 2 + 1)[..w * 4];
@@ -156,7 +159,10 @@ fn halve(from: &[u8], width: usize, to: &mut [u8], pool: &Pool) {
     let bands = to.chunks_mut(rows * (width / 2)).collect();
     in_parts(pool, bands, |band, to: &mut &mut [u8]| {
         let from = &from[band * rows * width * 2..];
-        for (pair, out) in from.chunks_exact(width * 2).zip(to.chunks_exact_mut(width / 2)) {
+        for (pair, out) in from
+            .chunks_exact(width * 2)
+            .zip(to.chunks_exact_mut(width / 2))
+        {
             let (top, bottom) = pair.split_at(width);
             for ((a, b), o) in top.chunks_exact(2).zip(bottom.chunks_exact(2)).zip(out) {
                 *o = ((a[0] as u32 + a[1] as u32 + b[0] as u32 + b[1] as u32 + 2) >> 2) as u8;
@@ -173,7 +179,11 @@ fn taps(from: usize, to: usize) -> Vec<(u32, u32, u32)> {
             // The centre of output pixel `i`, in input pixels, times 256.
             let at = (((2 * i + 1) * from * 128) / to).saturating_sub(128);
             let first = (at >> 8).min(from - 1);
-            (first as u32, (first + 1).min(from - 1) as u32, (at & 255) as u32)
+            (
+                first as u32,
+                (first + 1).min(from - 1) as u32,
+                (at & 255) as u32,
+            )
         })
         .collect()
 }
@@ -218,8 +228,17 @@ mod tests {
         assert_eq!(fit(5120, 1440, 2160), (3840, 1080));
     }
 
-    fn convert<'a>(converter: &'a mut Converter, data: &[u8], stride: usize, w: usize, h: usize, max: usize) -> &'a Planes {
-        converter.convert(&Frame::new(data, w, h, stride).unwrap(), max).unwrap()
+    fn convert<'a>(
+        converter: &'a mut Converter,
+        data: &[u8],
+        stride: usize,
+        w: usize,
+        h: usize,
+        max: usize,
+    ) -> &'a Planes {
+        converter
+            .convert(&Frame::new(data, w, h, stride).unwrap(), max)
+            .unwrap()
     }
 
     #[test]
@@ -237,9 +256,21 @@ mod tests {
             for (bgr, (y, u, v)) in cases {
                 let planes = convert(&mut converter, &solid(64, 36, bgr), 64 * 4, 64, 36, 1440);
                 let near = |got: u8, want: i32| (got as i32 - want).abs() <= 2;
-                assert!(planes.y().iter().all(|&p| near(p, y)), "y of {bgr:?}: {}", planes.y()[0]);
-                assert!(planes.u().iter().all(|&p| near(p, u)), "u of {bgr:?}: {}", planes.u()[0]);
-                assert!(planes.v().iter().all(|&p| near(p, v)), "v of {bgr:?}: {}", planes.v()[0]);
+                assert!(
+                    planes.y().iter().all(|&p| near(p, y)),
+                    "y of {bgr:?}: {}",
+                    planes.y()[0]
+                );
+                assert!(
+                    planes.u().iter().all(|&p| near(p, u)),
+                    "u of {bgr:?}: {}",
+                    planes.u()[0]
+                );
+                assert!(
+                    planes.v().iter().all(|&p| near(p, v)),
+                    "v of {bgr:?}: {}",
+                    planes.v()[0]
+                );
             }
         }
     }
@@ -252,7 +283,13 @@ mod tests {
         for row in frame.chunks_mut(stride) {
             row[w * 2..w * 4].fill(255);
         }
-        for (max, size) in [(270, (480, 270)), (180, (320, 180)), (134, (238, 134)), (90, (160, 90)), (66, (116, 66))] {
+        for (max, size) in [
+            (270, (480, 270)),
+            (180, (320, 180)),
+            (134, (238, 134)),
+            (90, (160, 90)),
+            (66, (116, 66)),
+        ] {
             for threads in [1, 2, 4] {
                 let mut converter = Converter::new(threads);
                 let planes = convert(&mut converter, &frame, stride, w, h, max);
@@ -300,7 +337,10 @@ mod tests {
             for threads in [2, 3, 4] {
                 let mut many = Converter::new(threads);
                 let planes = convert(&mut many, &frame, stride, w, h, max);
-                assert!(planes.y() == y && planes.u() == u && planes.v() == v, "{threads} threads at {max} lines");
+                assert!(
+                    planes.y() == y && planes.u() == u && planes.v() == v,
+                    "{threads} threads at {max} lines"
+                );
             }
             // Still brighter to the right and down.
             let (ow, oh) = (alone.width(), alone.height());

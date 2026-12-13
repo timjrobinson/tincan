@@ -221,6 +221,8 @@ mod tests {
         assert_eq!(from_hex::<1>("f"), None);
         assert_eq!(from_hex::<1>("é"), None);
         assert_eq!(to_hex(&[0x0a, 0xff]), "0aff");
-        assert!(same_token(b"abc", b"abc") && !same_token(b"abc", b"abd") && !same_token(b"a", b"ab"));
+        assert!(
+            same_token(b"abc", b"abc") && !same_token(b"abc", b"abd") && !same_token(b"a", b"ab")
+        );
     }
 }

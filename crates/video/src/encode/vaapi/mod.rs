@@ -59,23 +59,54 @@ const PROFILES: [(sys::VAProfile, u8); 3] = [
 /// The functions of `libva` used here, as `va.h` declares them.
 struct Lib {
     get_display: unsafe extern "C" fn(c_int) -> Display,
-    set_error_callback: unsafe extern "C" fn(Display, Option<Message>, *mut c_void) -> Option<Message>,
-    set_info_callback: unsafe extern "C" fn(Display, Option<Message>, *mut c_void) -> Option<Message>,
+    set_error_callback:
+        unsafe extern "C" fn(Display, Option<Message>, *mut c_void) -> Option<Message>,
+    set_info_callback:
+        unsafe extern "C" fn(Display, Option<Message>, *mut c_void) -> Option<Message>,
     initialize: unsafe extern "C" fn(Display, *mut c_int, *mut c_int) -> Status,
     terminate: unsafe extern "C" fn(Display) -> Status,
     max_entrypoints: unsafe extern "C" fn(Display) -> c_int,
-    query_entrypoints: unsafe extern "C" fn(Display, sys::VAProfile, *mut sys::VAEntrypoint, *mut c_int) -> Status,
-    get_config_attributes:
-        unsafe extern "C" fn(Display, sys::VAProfile, sys::VAEntrypoint, *mut sys::VAConfigAttrib, c_int) -> Status,
-    create_config:
-        unsafe extern "C" fn(Display, sys::VAProfile, sys::VAEntrypoint, *mut sys::VAConfigAttrib, c_int, *mut Id) -> Status,
+    query_entrypoints:
+        unsafe extern "C" fn(Display, sys::VAProfile, *mut sys::VAEntrypoint, *mut c_int) -> Status,
+    get_config_attributes: unsafe extern "C" fn(
+        Display,
+        sys::VAProfile,
+        sys::VAEntrypoint,
+        *mut sys::VAConfigAttrib,
+        c_int,
+    ) -> Status,
+    create_config: unsafe extern "C" fn(
+        Display,
+        sys::VAProfile,
+        sys::VAEntrypoint,
+        *mut sys::VAConfigAttrib,
+        c_int,
+        *mut Id,
+    ) -> Status,
     destroy_config: unsafe extern "C" fn(Display, Id) -> Status,
-    create_surfaces:
-        unsafe extern "C" fn(Display, c_uint, c_uint, c_uint, *mut Id, c_uint, *mut sys::VASurfaceAttrib, c_uint) -> Status,
+    create_surfaces: unsafe extern "C" fn(
+        Display,
+        c_uint,
+        c_uint,
+        c_uint,
+        *mut Id,
+        c_uint,
+        *mut sys::VASurfaceAttrib,
+        c_uint,
+    ) -> Status,
     destroy_surfaces: unsafe extern "C" fn(Display, *mut Id, c_int) -> Status,
-    create_context: unsafe extern "C" fn(Display, Id, c_int, c_int, c_int, *mut Id, c_int, *mut Id) -> Status,
+    create_context:
+        unsafe extern "C" fn(Display, Id, c_int, c_int, c_int, *mut Id, c_int, *mut Id) -> Status,
     destroy_context: unsafe extern "C" fn(Display, Id) -> Status,
-    create_buffer: unsafe extern "C" fn(Display, Id, sys::VABufferType, c_uint, c_uint, *mut c_void, *mut Id) -> Status,
+    create_buffer: unsafe extern "C" fn(
+        Display,
+        Id,
+        sys::VABufferType,
+        c_uint,
+        c_uint,
+        *mut c_void,
+        *mut Id,
+    ) -> Status,
     destroy_buffer: unsafe extern "C" fn(Display, Id) -> Status,
     map_buffer: unsafe extern "C" fn(Display, Id, *mut *mut c_void) -> Status,
     unmap_buffer: unsafe extern "C" fn(Display, Id) -> Status,
@@ -84,9 +115,27 @@ struct Lib {
     end_picture: unsafe extern "C" fn(Display, Id) -> Status,
     sync_surface: unsafe extern "C" fn(Display, Id) -> Status,
     derive_image: unsafe extern "C" fn(Display, Id, *mut sys::VAImage) -> Status,
-    create_image: unsafe extern "C" fn(Display, *mut sys::VAImageFormat, c_int, c_int, *mut sys::VAImage) -> Status,
+    create_image: unsafe extern "C" fn(
+        Display,
+        *mut sys::VAImageFormat,
+        c_int,
+        c_int,
+        *mut sys::VAImage,
+    ) -> Status,
     #[allow(clippy::type_complexity)]
-    put_image: unsafe extern "C" fn(Display, Id, Id, c_int, c_int, c_uint, c_uint, c_int, c_int, c_uint, c_uint) -> Status,
+    put_image: unsafe extern "C" fn(
+        Display,
+        Id,
+        Id,
+        c_int,
+        c_int,
+        c_uint,
+        c_uint,
+        c_int,
+        c_int,
+        c_uint,
+        c_uint,
+    ) -> Status,
     destroy_image: unsafe extern "C" fn(Display, Id) -> Status,
     /// Kept so the functions above stay loaded, for as long as the program runs.
     _libraries: (Library, Library),
@@ -102,7 +151,8 @@ fn load() -> Result<Lib> {
     // symbols have the signatures its header gives.
     unsafe {
         let va = loader::open("libva.so.2").map_err(|_| anyhow!("no VA-API on this computer"))?;
-        let drm = loader::open("libva-drm.so.2").map_err(|_| anyhow!("no VA-API on this computer"))?;
+        let drm =
+            loader::open("libva-drm.so.2").map_err(|_| anyhow!("no VA-API on this computer"))?;
         Ok(Lib {
             get_display: *drm.get(b"vaGetDisplayDRM\0")?,
             set_error_callback: *va.get(b"vaSetErrorCallback\0")?,
@@ -156,7 +206,8 @@ fn chosen() -> &'static std::result::Result<PathBuf, String> {
         for node in nodes() {
             let name = format!("vaapi:{}", node.display());
             let on = node.clone();
-            let make = move |w, h, fps| Ok(Box::new(Encoder::on(&on, w, h, fps)?) as Box<dyn Backend>);
+            let make =
+                move |w, h, fps| Ok(Box::new(Encoder::on(&on, w, h, fps)?) as Box<dyn Backend>);
             match probe::problem(&name, make) {
                 None => return Ok(node),
                 Some(problem) => problems.push(format!("{}: {problem}", node.display())),
@@ -180,7 +231,9 @@ fn ok(status: Status, what: &str) -> Result<()> {
     if status == sys::VA_STATUS_SUCCESS as Status {
         Ok(())
     } else {
-        Err(anyhow!("the graphics card's encoder failed ({what}: {status})"))
+        Err(anyhow!(
+            "the graphics card's encoder failed ({what}: {status})"
+        ))
     }
 }
 
@@ -271,8 +324,14 @@ impl Encoder {
 
     fn start(&mut self, profile: sys::VAProfile, entrypoint: sys::VAEntrypoint) -> Result<()> {
         let (lib, display) = (self.lib, self.display);
-        let (wide, high) = ((self.shape.blocks.0 * 16) as c_uint, (self.shape.blocks.1 * 16) as c_uint);
-        let attribute = |kind| sys::VAConfigAttrib { type_: kind, value: 0 };
+        let (wide, high) = (
+            (self.shape.blocks.0 * 16) as c_uint,
+            (self.shape.blocks.1 * 16) as c_uint,
+        );
+        let attribute = |kind| sys::VAConfigAttrib {
+            type_: kind,
+            value: 0,
+        };
         let mut asked = [
             attribute(sys::VAConfigAttribRTFormat),
             attribute(sys::VAConfigAttribRateControl),
@@ -282,7 +341,9 @@ impl Encoder {
         // identifiers are ones it gave us, and each pointer is to something of the type
         // and length the function is declared to take, alive for the call.
         ok(
-            unsafe { (lib.get_config_attributes)(display, profile, entrypoint, asked.as_mut_ptr(), 3) },
+            unsafe {
+                (lib.get_config_attributes)(display, profile, entrypoint, asked.as_mut_ptr(), 3)
+            },
             "vaGetConfigAttributes",
         )?;
         let has = |value: u32, bit: u32| value != sys::VA_ATTRIB_NOT_SUPPORTED && value & bit != 0;
@@ -292,7 +353,8 @@ impl Encoder {
         // Only what the driver says it takes: one that takes none refuses to start if
         // asked for any, and writes its own headers.
         if asked[2].value != sys::VA_ATTRIB_NOT_SUPPORTED {
-            self.packed = asked[2].value & (sys::VA_ENC_PACKED_HEADER_SEQUENCE | sys::VA_ENC_PACKED_HEADER_SLICE);
+            self.packed = asked[2].value
+                & (sys::VA_ENC_PACKED_HEADER_SEQUENCE | sys::VA_ENC_PACKED_HEADER_SLICE);
         }
         let mut wanted = vec![
             sys::VAConfigAttrib {
@@ -312,7 +374,14 @@ impl Encoder {
         }
         ok(
             unsafe {
-                (lib.create_config)(display, profile, entrypoint, wanted.as_mut_ptr(), wanted.len() as c_int, &mut self.config)
+                (lib.create_config)(
+                    display,
+                    profile,
+                    entrypoint,
+                    wanted.as_mut_ptr(),
+                    wanted.len() as c_int,
+                    &mut self.config,
+                )
             },
             "vaCreateConfig",
         )?;
@@ -324,7 +393,16 @@ impl Encoder {
         format.value.value.i = sys::VA_FOURCC_NV12 as i32;
         ok(
             unsafe {
-                (lib.create_surfaces)(display, sys::VA_RT_FORMAT_YUV420, wide, high, surfaces.as_mut_ptr(), 4, &mut format, 1)
+                (lib.create_surfaces)(
+                    display,
+                    sys::VA_RT_FORMAT_YUV420,
+                    wide,
+                    high,
+                    surfaces.as_mut_ptr(),
+                    4,
+                    &mut format,
+                    1,
+                )
             },
             "vaCreateSurfaces",
         )?;
@@ -350,7 +428,15 @@ impl Encoder {
         for coded in &mut self.coded {
             ok(
                 unsafe {
-                    (lib.create_buffer)(display, self.context, sys::VAEncCodedBufferType, room, 1, ptr::null_mut(), coded)
+                    (lib.create_buffer)(
+                        display,
+                        self.context,
+                        sys::VAEncCodedBufferType,
+                        room,
+                        1,
+                        ptr::null_mut(),
+                        coded,
+                    )
                 },
                 "vaCreateBuffer",
             )?;
@@ -368,7 +454,9 @@ impl Encoder {
         let (image, _borrowed) = match self.image {
             Some(image) => (image, None),
             None => {
-                if unsafe { (lib.derive_image)(display, surface, &mut derived) } == sys::VA_STATUS_SUCCESS as Status {
+                if unsafe { (lib.derive_image)(display, surface, &mut derived) }
+                    == sys::VA_STATUS_SUCCESS as Status
+                {
                     // Given back when this function ends, however it ends.
                     (derived, Some(Image(lib, display, derived.image_id)))
                 } else {
@@ -378,7 +466,15 @@ impl Encoder {
                     format.bits_per_pixel = 12;
                     let mut image: sys::VAImage = unsafe { zeroed() };
                     ok(
-                        unsafe { (lib.create_image)(display, &mut format, wide as c_int, high as c_int, &mut image) },
+                        unsafe {
+                            (lib.create_image)(
+                                display,
+                                &mut format,
+                                wide as c_int,
+                                high as c_int,
+                                &mut image,
+                            )
+                        },
                         "vaCreateImage",
                     )?;
                     self.image = Some(image);
@@ -388,7 +484,10 @@ impl Encoder {
         };
         let kept = self.image.is_some();
         let (rows, columns) = (image.height as usize, image.width as usize);
-        let (pitches, offsets) = (image.pitches.map(|p| p as usize), image.offsets.map(|o| o as usize));
+        let (pitches, offsets) = (
+            image.pitches.map(|p| p as usize),
+            image.offsets.map(|o| o as usize),
+        );
         let size = image.data_size as usize;
         // NV12 is the brightness, then the colour: the second plane starts after the
         // first, and both lie inside what the driver says the image holds. What each
@@ -402,7 +501,10 @@ impl Encoder {
         }
         let written = {
             let mut mapped = ptr::null_mut();
-            ok(unsafe { (lib.map_buffer)(display, image.buf, &mut mapped) }, "vaMapBuffer")?;
+            ok(
+                unsafe { (lib.map_buffer)(display, image.buf, &mut mapped) },
+                "vaMapBuffer",
+            )?;
             // Unmapped when this block ends, however it ends.
             let _mapped = Mapped(lib, display, image.buf);
             if mapped.is_null() {
@@ -412,13 +514,34 @@ impl Encoder {
             // unmapped, which is after `data` is last used.
             let data = unsafe { slice::from_raw_parts_mut(mapped.cast::<u8>(), size) };
             let (luma, chroma) = data.split_at_mut(offsets[1]);
-            picture.write_nv12(&mut luma[offsets[0]..], pitches[0], chroma, pitches[1], columns, rows)
+            picture.write_nv12(
+                &mut luma[offsets[0]..],
+                pitches[0],
+                chroma,
+                pitches[1],
+                columns,
+                rows,
+            )
         };
         written?;
         if kept {
             let (wide, high) = (columns as c_uint, rows as c_uint);
             ok(
-                unsafe { (lib.put_image)(display, surface, image.image_id, 0, 0, wide, high, 0, 0, wide, high) },
+                unsafe {
+                    (lib.put_image)(
+                        display,
+                        surface,
+                        image.image_id,
+                        0,
+                        0,
+                        wide,
+                        high,
+                        0,
+                        0,
+                        wide,
+                        high,
+                    )
+                },
                 "vaPutImage",
             )?;
         }
@@ -571,19 +694,31 @@ impl Encoder {
         buffers.add(sys::VAEncSliceParameterBufferType, &slice)?;
 
         let (lib, display, context) = (self.lib, self.display, self.context);
-        ok(unsafe { (lib.begin_picture)(display, context, self.inputs[slot]) }, "vaBeginPicture")?;
+        ok(
+            unsafe { (lib.begin_picture)(display, context, self.inputs[slot]) },
+            "vaBeginPicture",
+        )?;
         let rendered = ok(
-            unsafe { (lib.render_picture)(display, context, buffers.made.as_mut_ptr(), buffers.made.len() as c_int) },
+            unsafe {
+                (lib.render_picture)(
+                    display,
+                    context,
+                    buffers.made.as_mut_ptr(),
+                    buffers.made.len() as c_int,
+                )
+            },
             "vaRenderPicture",
         );
         // A picture begun has to be ended, whatever happened in between.
-        let ended = ok(unsafe { (lib.end_picture)(display, context) }, "vaEndPicture");
+        let ended = ok(
+            unsafe { (lib.end_picture)(display, context) },
+            "vaEndPicture",
+        );
         rendered.and(ended)?;
         self.count += 1;
         self.turn ^= 1;
         Ok(())
     }
-
 }
 
 impl Backend for Encoder {
@@ -614,13 +749,22 @@ impl Backend for Encoder {
     /// Waits for the oldest picture handed over and copies out what became of it.
     fn collect(&mut self, out: &mut Vec<u8>) -> Result<Option<Meta>> {
         let (lib, display) = (self.lib, self.display);
-        let picture = self.pending.pop_front().ok_or_else(|| anyhow!("nothing was handed over"))?;
-        ok(unsafe { (lib.sync_surface)(display, self.inputs[picture.slot]) }, "vaSyncSurface")?;
+        let picture = self
+            .pending
+            .pop_front()
+            .ok_or_else(|| anyhow!("nothing was handed over"))?;
+        ok(
+            unsafe { (lib.sync_surface)(display, self.inputs[picture.slot]) },
+            "vaSyncSurface",
+        )?;
         let coded = self.coded[picture.slot];
         out.clear();
         {
             let mut mapped = ptr::null_mut();
-            ok(unsafe { (lib.map_buffer)(display, coded, &mut mapped) }, "vaMapBuffer")?;
+            ok(
+                unsafe { (lib.map_buffer)(display, coded, &mut mapped) },
+                "vaMapBuffer",
+            )?;
             // Unmapped when this block ends.
             let _mapped = Mapped(lib, display, coded);
             let mut segment = mapped.cast::<sys::VACodedBufferSegment>();
@@ -630,7 +774,10 @@ impl Backend for Encoder {
                 while !segment.is_null() {
                     let part = &*segment;
                     if !part.buf.is_null() {
-                        out.extend_from_slice(slice::from_raw_parts(part.buf.cast::<u8>(), part.size as usize));
+                        out.extend_from_slice(slice::from_raw_parts(
+                            part.buf.cast::<u8>(),
+                            part.size as usize,
+                        ));
                     }
                     segment = part.next.cast();
                 }
@@ -689,7 +836,12 @@ impl Drop for Encoder {
                 (lib.destroy_context)(display, self.context);
             }
             if self.inputs[0] != sys::VA_INVALID_ID {
-                let mut surfaces = [self.inputs[0], self.inputs[1], self.rebuilt[0], self.rebuilt[1]];
+                let mut surfaces = [
+                    self.inputs[0],
+                    self.inputs[1],
+                    self.rebuilt[0],
+                    self.rebuilt[1],
+                ];
                 (lib.destroy_surfaces)(display, surfaces.as_mut_ptr(), 4);
             }
             if self.config != sys::VA_INVALID_ID {
@@ -731,14 +883,26 @@ impl Buffers {
             ..Default::default()
         };
         self.add(sys::VAEncPackedHeaderParameterBufferType, &about)?;
-        self.bytes(sys::VAEncPackedHeaderDataBufferType, bytes.as_ptr().cast(), bytes.len())
+        self.bytes(
+            sys::VAEncPackedHeaderDataBufferType,
+            bytes.as_ptr().cast(),
+            bytes.len(),
+        )
     }
 
     fn bytes(&mut self, kind: sys::VABufferType, data: *const c_void, length: usize) -> Result<()> {
         let mut id = sys::VA_INVALID_ID;
         // SAFETY: `data` is `length` bytes, which the driver copies before returning.
         let status = unsafe {
-            (self.lib.create_buffer)(self.display, self.context, kind, length as c_uint, 1, data.cast_mut(), &mut id)
+            (self.lib.create_buffer)(
+                self.display,
+                self.context,
+                kind,
+                length as c_uint,
+                1,
+                data.cast_mut(),
+                &mut id,
+            )
         };
         ok(status, "vaCreateBuffer")?;
         self.made.push(id);
@@ -757,7 +921,10 @@ impl Drop for Buffers {
 
 /// Opens one graphics card and says with which profile, and by which of the driver's
 /// two ways in, it encodes H.264.
-fn open(lib: &'static Lib, node: &Path) -> Result<(File, Display, (sys::VAProfile, u8), sys::VAEntrypoint)> {
+fn open(
+    lib: &'static Lib,
+    node: &Path,
+) -> Result<(File, Display, (sys::VAProfile, u8), sys::VAEntrypoint)> {
     let device = File::options()
         .read(true)
         .write(true)
@@ -777,7 +944,12 @@ fn open(lib: &'static Lib, node: &Path) -> Result<(File, Display, (sys::VAProfil
             let mut entrypoints = vec![0; (lib.max_entrypoints)(display).max(1) as usize];
             for profile in PROFILES {
                 let mut count = 0;
-                let status = (lib.query_entrypoints)(display, profile.0, entrypoints.as_mut_ptr(), &mut count);
+                let status = (lib.query_entrypoints)(
+                    display,
+                    profile.0,
+                    entrypoints.as_mut_ptr(),
+                    &mut count,
+                );
                 if status != sys::VA_STATUS_SUCCESS as Status {
                     continue;
                 }

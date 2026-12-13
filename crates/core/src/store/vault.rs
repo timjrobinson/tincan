@@ -205,8 +205,7 @@ impl Store {
     /// folded in completely (something else is reading).
     fn scrub(&self) -> Result<()> {
         let checkpoint = |db: &rusqlite::Connection| -> Result<()> {
-            let busy: i64 =
-                db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+            let busy: i64 = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
             ensure!(busy == 0, "the write-ahead log is in use");
             Ok(())
         };
@@ -231,8 +230,8 @@ impl Store {
         if stored.len() < 25 || stored[0] != SEALED {
             bail!("a stored key is corrupt");
         }
-        let mut plain =
-            decrypt(vault, &stored[1..25], &stored[25..]).context("a stored key could not be read")?;
+        let mut plain = decrypt(vault, &stored[1..25], &stored[25..])
+            .context("a stored key could not be read")?;
         let out = <[u8; 32]>::try_from(plain.as_slice()).map(SecretBytes);
         plain.zeroize();
         out.map_err(|_| anyhow!("a stored key could not be read"))
@@ -300,7 +299,10 @@ mod tests {
             assert!(store.unlock("wrong").is_err());
             assert!(set(&mut store, Some("second")).is_err());
             store.unlock("first").unwrap();
-            assert_eq!(store.rooms().unwrap()[0].secret.as_ref().unwrap().0, room_key);
+            assert_eq!(
+                store.rooms().unwrap()[0].secret.as_ref().unwrap().0,
+                room_key
+            );
             set(&mut store, Some("second")).unwrap();
         }
         {
@@ -314,7 +316,10 @@ mod tests {
         assert!(!store.has_password().unwrap());
         assert_eq!(store.kv_get(keys::SECRET).unwrap().unwrap(), device);
         assert_eq!(store.secret_get(&other).unwrap().unwrap().0, room_key);
-        assert_eq!(store.rooms().unwrap()[0].secret.as_ref().unwrap().0, room_key);
+        assert_eq!(
+            store.rooms().unwrap()[0].secret.as_ref().unwrap().0,
+            room_key
+        );
     }
 
     /// A change that fails part way leaves the database and the running store as they
@@ -338,7 +343,11 @@ mod tests {
         attempt(&mut store, Some("first"));
         assert!(!store.has_password().unwrap());
         store.secret_set(&later, &[1; 32]).unwrap();
-        assert_eq!(store.kv_get(&later).unwrap().unwrap(), [1; 32], "stored bare");
+        assert_eq!(
+            store.kv_get(&later).unwrap().unwrap(),
+            [1; 32],
+            "stored bare"
+        );
 
         set(&mut store, Some("first")).unwrap();
         attempt(&mut store, Some("second"));

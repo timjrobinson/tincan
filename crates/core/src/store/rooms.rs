@@ -34,7 +34,10 @@ impl Store {
                 r.get::<_, Option<Vec<u8>>>(1)?,
                 r.get::<_, String>(2)?,
                 r.get::<_, String>(3)?,
-                r.get::<_, Option<Vec<u8>>>(4)?.map(key).transpose()?.map(DeviceId::from_key),
+                r.get::<_, Option<Vec<u8>>>(4)?
+                    .map(key)
+                    .transpose()?
+                    .map(DeviceId::from_key),
                 r.get::<_, Option<Vec<u8>>>(5)?,
             ))
         })?;
@@ -46,8 +49,9 @@ impl Store {
                 // Never dropped quietly: saving the room again would lose its key for good.
                 secret: secret.map(|s| self.unseal(&s)).transpose()?,
                 name,
-                status: Status::parse(&status)
-                    .ok_or_else(|| anyhow!("room {} has an unknown status: {status}", id.fmt_short()))?,
+                status: Status::parse(&status).ok_or_else(|| {
+                    anyhow!("room {} has an unknown status: {status}", id.fmt_short())
+                })?,
                 owner,
                 my_admit: admit.and_then(|b| postcard::from_bytes(&b).ok()),
             });

@@ -39,8 +39,14 @@ async fn one_person_several_devices() {
     assert_eq!(phone.state().me.name.as_deref(), Some("Alice"));
     assert_eq!(pc.state().me.devices, 2);
     eventually("the phone to be let into the room", || async {
-        phone.state().rooms.iter().any(|r| r.id == code && r.status == "joined")
-            && texts(&phone, &code).last().is_some_and(|t| t == "text:from the pc")
+        phone
+            .state()
+            .rooms
+            .iter()
+            .any(|r| r.id == code && r.status == "joined")
+            && texts(&phone, &code)
+                .last()
+                .is_some_and(|t| t == "text:from the pc")
     })
     .await;
     assert!(room(&phone, &code).mine && !room(&phone, &code).is_owner);
@@ -51,7 +57,9 @@ async fn one_person_several_devices() {
     })
     .await;
     eventually("Bob to hear the phone", || async {
-        texts(&bob, &code).last().is_some_and(|t| t == "text:from the phone")
+        texts(&bob, &code)
+            .last()
+            .is_some_and(|t| t == "text:from the phone")
     })
     .await;
     let ch = channel(&bob, &code, ChannelKind::Text);
@@ -61,7 +69,10 @@ async fn one_person_several_devices() {
     assert_eq!(r.members.len(), 2);
     assert_eq!(r.members.iter().find(|m| m.is_owner).unwrap().devices, 2);
     assert_eq!(
-        texts(&bob, &code).iter().filter(|t| *t == "system:joined").count(),
+        texts(&bob, &code)
+            .iter()
+            .filter(|t| *t == "system:joined")
+            .count(),
         2
     );
 
@@ -76,13 +87,21 @@ async fn one_person_several_devices() {
     // A room made later on one device appears on the other.
     let second = pc.create_room("Second").await.unwrap().id;
     eventually("the new room to appear on the phone", || async {
-        phone.state().rooms.iter().any(|r| r.id == second && r.status == "joined")
+        phone
+            .state()
+            .rooms
+            .iter()
+            .any(|r| r.id == second && r.status == "joined")
     })
     .await;
     // Leaving a room the PC owns from the phone does not delete it: the phone comes back.
     phone.leave_room(&second).await.unwrap();
     eventually("the phone to be back in the room its PC owns", || async {
-        phone.state().rooms.iter().any(|r| r.id == second && r.status == "joined")
+        phone
+            .state()
+            .rooms
+            .iter()
+            .any(|r| r.id == second && r.status == "joined")
     })
     .await;
     assert!(pc.state().rooms.iter().any(|r| r.id == second));
@@ -99,7 +118,10 @@ async fn one_person_several_devices() {
     .unwrap();
     bob2.link_join(&bob.link_start().unwrap()).await.unwrap();
     eventually("Bob's second device to be let in", || async {
-        bob2.state().rooms.iter().any(|r| r.id == code && r.status == "joined")
+        bob2.state()
+            .rooms
+            .iter()
+            .any(|r| r.id == code && r.status == "joined")
             && texts(&bob2, &code) == texts(&pc, &code)
     })
     .await;
@@ -108,12 +130,17 @@ async fn one_person_several_devices() {
     // Bob leaving on one device leaves on the other.
     let third = bob.create_room("Bob's").await.unwrap().id;
     eventually("Bob's room to reach his second device", || async {
-        bob2.state().rooms.iter().any(|r| r.id == third && r.status == "joined")
+        bob2.state()
+            .rooms
+            .iter()
+            .any(|r| r.id == third && r.status == "joined")
     })
     .await;
 
     // Removing a person removes every device of theirs, with one notice.
-    pc.remove_member(&code, &bob.id().to_string(), false).await.unwrap();
+    pc.remove_member(&code, &bob.id().to_string(), false)
+        .await
+        .unwrap();
     eventually("both of Bob's devices to be out", || async {
         room(&bob, &code).status == "removed" && room(&bob2, &code).status == "removed"
     })
@@ -121,7 +148,12 @@ async fn one_person_several_devices() {
     eventually("the phone to see one removal", || async {
         let all = texts(&phone, &code);
         all.iter().filter(|t| *t == "system:removed").count() == 1
-            && room(&phone, &code).members.iter().filter(|m| m.active).count() == 1
+            && room(&phone, &code)
+                .members
+                .iter()
+                .filter(|m| m.active)
+                .count()
+                == 1
     })
     .await;
 
@@ -147,7 +179,12 @@ async fn one_person_several_devices() {
     assert_eq!(phone.person(), PersonId::of_first_device(pc.id()));
     assert_eq!(phone.state().me.name.as_deref(), Some("Alicia"));
     eventually("the phone to reconnect", || async {
-        room(&phone, &code).members.iter().filter(|m| m.online).count() == 2
+        room(&phone, &code)
+            .members
+            .iter()
+            .filter(|m| m.online)
+            .count()
+            == 2
     })
     .await;
 
@@ -182,21 +219,34 @@ async fn owner_from_any_device() {
     .unwrap();
     phone.link_join(&pc.link_start().unwrap()).await.unwrap();
     eventually("the phone to be in the room", || async {
-        phone.state().rooms.iter().any(|r| r.id == code && r.status == "joined")
+        phone
+            .state()
+            .rooms
+            .iter()
+            .any(|r| r.id == code && r.status == "joined")
     })
     .await;
     let r = room(&phone, &code);
     assert!(r.mine && !r.is_owner);
     // Someone else's device is still not the owner.
-    assert!(bob.create_channel(&code, ChannelKind::Text, "nope").await.is_err());
+    assert!(bob
+        .create_channel(&code, ChannelKind::Text, "nope")
+        .await
+        .is_err());
 
     // With the PC there, the phone asks and the PC signs.
     eventually("the phone to add a channel", || async {
-        phone.create_channel(&code, ChannelKind::Text, "from-phone").await.is_ok()
+        phone
+            .create_channel(&code, ChannelKind::Text, "from-phone")
+            .await
+            .is_ok()
     })
     .await;
     eventually("Bob to see the phone's channel", || async {
-        room(&bob, &code).channels.iter().any(|c| c.name == "from-phone")
+        room(&bob, &code)
+            .channels
+            .iter()
+            .any(|c| c.name == "from-phone")
     })
     .await;
 
@@ -234,13 +284,22 @@ async fn owner_from_any_device() {
     pc.shutdown().await;
     drop(pc);
     eventually("the phone to add a channel on its own", || async {
-        phone.create_channel(&code, ChannelKind::Voice, "pc-off").await.is_ok()
+        phone
+            .create_channel(&code, ChannelKind::Voice, "pc-off")
+            .await
+            .is_ok()
     })
     .await;
-    phone.remove_member(&code, &bob.id().to_string(), false).await.unwrap();
+    phone
+        .remove_member(&code, &bob.id().to_string(), false)
+        .await
+        .unwrap();
     eventually("Bob to be removed by the phone", || async {
         room(&bob, &code).status == "removed"
-            && room(&carol, &code).channels.iter().any(|c| c.name == "pc-off")
+            && room(&carol, &code)
+                .channels
+                .iter()
+                .any(|c| c.name == "pc-off")
     })
     .await;
     // It also takes the join requests now, and holds people to the current code.
@@ -255,17 +314,23 @@ async fn owner_from_any_device() {
     .await;
     frank.join_room(&invite).await.unwrap();
     eventually("Frank's request to reach the phone", || async {
-        room(&phone, &code).join_requests.iter().any(|r| r.id == frank_id)
+        room(&phone, &code)
+            .join_requests
+            .iter()
+            .any(|r| r.id == frank_id)
     })
     .await;
     phone.approve_join(&code, &frank_id).await.unwrap();
     // Erin asked the PC. She gets her answer from the phone.
     phone.deny_join(&code, &erin_id).await.unwrap();
-    eventually("Frank to be in and Erin turned away, with the PC off", || async {
-        room(&frank, &code).status == "joined"
-            && room(&erin, &code).status == "denied"
-            && room(&phone, &code).join_requests.is_empty()
-    })
+    eventually(
+        "Frank to be in and Erin turned away, with the PC off",
+        || async {
+            room(&frank, &code).status == "joined"
+                && room(&erin, &code).status == "denied"
+                && room(&phone, &code).join_requests.is_empty()
+        },
+    )
     .await;
 
     // The PC takes over again, knowing what the phone decided.
@@ -286,22 +351,39 @@ async fn owner_from_any_device() {
     assert!(room(&pc, &code).join_requests.is_empty());
     eventually("people to reach the PC again", || async {
         gail.join_room(&invite).await.is_ok()
-            && room(&pc, &code).join_requests.iter().any(|r| r.id == gail.id().to_string())
+            && room(&pc, &code)
+                .join_requests
+                .iter()
+                .any(|r| r.id == gail.id().to_string())
     })
     .await;
-    pc.approve_join(&code, &gail.id().to_string()).await.unwrap();
-    eventually("Gail to be in", || async { room(&gail, &code).status == "joined" }).await;
+    pc.approve_join(&code, &gail.id().to_string())
+        .await
+        .unwrap();
+    eventually("Gail to be in", || async {
+        room(&gail, &code).status == "joined"
+    })
+    .await;
     // One log still: what the PC signs next follows what the phone signed.
-    pc.create_channel(&code, ChannelKind::Text, "back").await.unwrap();
+    pc.create_channel(&code, ChannelKind::Text, "back")
+        .await
+        .unwrap();
     eventually("everyone to have the same channels", || async {
         let names = |n: &Node| -> Vec<String> {
-            room(n, &code).channels.iter().map(|c| c.name.clone()).collect()
+            room(n, &code)
+                .channels
+                .iter()
+                .map(|c| c.name.clone())
+                .collect()
         };
         let want = names(&pc);
         want.len() == 5 && names(&phone) == want && names(&carol) == want && names(&gail) == want
     })
     .await;
-    assert_eq!(room(&pc, &code).members.iter().filter(|m| m.active).count(), 4);
+    assert_eq!(
+        room(&pc, &code).members.iter().filter(|m| m.active).count(),
+        4
+    );
 }
 
 /// Two of the owner's devices each sign the next room event while out of touch. Members
@@ -324,12 +406,19 @@ async fn a_split_room_log_is_repaired() {
     .unwrap();
     phone.link_join(&pc.link_start().unwrap()).await.unwrap();
     eventually("the phone to be in the room", || async {
-        phone.state().rooms.iter().any(|r| r.id == code && r.status == "joined")
+        phone
+            .state()
+            .rooms
+            .iter()
+            .any(|r| r.id == code && r.status == "joined")
     })
     .await;
     let names = |n: &Node| -> Vec<String> {
-        let mut names: Vec<String> =
-            room(n, &code).channels.iter().map(|c| c.name.clone()).collect();
+        let mut names: Vec<String> = room(n, &code)
+            .channels
+            .iter()
+            .map(|c| c.name.clone())
+            .collect();
         names.sort();
         names
     };
@@ -338,7 +427,10 @@ async fn a_split_room_log_is_repaired() {
     pc.shutdown().await;
     drop(pc);
     eventually("the phone to add a channel on its own", || async {
-        phone.create_channel(&code, ChannelKind::Text, "from-phone").await.is_ok()
+        phone
+            .create_channel(&code, ChannelKind::Text, "from-phone")
+            .await
+            .is_ok()
     })
     .await;
     eventually("Bob to see the phone's channel", || async {
@@ -351,7 +443,9 @@ async fn a_split_room_log_is_repaired() {
 
     // The PC, knowing nothing of that, signs another under the same number.
     let pc = node(dirs[0].path(), &lookup, "unused").await;
-    pc.create_channel(&code, ChannelKind::Text, "from-pc").await.unwrap();
+    pc.create_channel(&code, ChannelKind::Text, "from-pc")
+        .await
+        .unwrap();
     assert!(!names(&pc).contains(&"from-phone".to_string()));
 
     let phone = node(dirs[2].path(), &lookup, "unused").await;
@@ -367,7 +461,10 @@ async fn a_split_room_log_is_repaired() {
     .await;
     // And the room carries on as one: the next event reaches everyone.
     eventually("the phone to add another channel", || async {
-        phone.create_channel(&code, ChannelKind::Voice, "after").await.is_ok()
+        phone
+            .create_channel(&code, ChannelKind::Voice, "after")
+            .await
+            .is_ok()
     })
     .await;
     eventually("everyone to have it", || async {
@@ -404,12 +501,19 @@ async fn a_room_made_on_a_linked_device() {
     assert_eq!(made.members.len(), 1);
     assert_eq!(made.members[0].id, pc.id().to_string());
     assert!(made.members[0].is_owner);
-    phone.send_message(&code, general, "made on the phone").unwrap();
+    phone
+        .send_message(&code, general, "made on the phone")
+        .unwrap();
 
     // Her first device hears of the room from the phone and is in it, as her.
     eventually("the pc to be in the room", || async {
-        pc.state().rooms.iter().any(|r| r.id == code && r.status == "joined")
-            && texts(&pc, &code).last().is_some_and(|t| t == "text:made on the phone")
+        pc.state()
+            .rooms
+            .iter()
+            .any(|r| r.id == code && r.status == "joined")
+            && texts(&pc, &code)
+                .last()
+                .is_some_and(|t| t == "text:made on the phone")
     })
     .await;
     let seen = room(&pc, &code);
@@ -428,13 +532,17 @@ async fn a_room_made_on_a_linked_device() {
     join(&phone, &bob, &code).await;
     eventually("Bob to have the history", || async {
         let all = texts(&bob, &code);
-        all.contains(&"text:made on the phone".to_string()) && all.contains(&"text:from the pc".to_string())
+        all.contains(&"text:made on the phone".to_string())
+            && all.contains(&"text:from the pc".to_string())
     })
     .await;
     let r = room(&bob, &code);
     assert_eq!(r.members.len(), 2);
     let owner = r.members.iter().find(|m| m.is_owner).unwrap();
-    assert_eq!((owner.id.as_str(), owner.devices), (pc.id().to_string().as_str(), 2));
+    assert_eq!(
+        (owner.id.as_str(), owner.devices),
+        (pc.id().to_string().as_str(), 2)
+    );
     let ch = channel(&bob, &code, ChannelKind::Text);
     for m in bob.messages(&code, ch, None, 50).unwrap() {
         if m.text == "made on the phone" || m.text == "from the pc" {
@@ -442,5 +550,11 @@ async fn a_room_made_on_a_linked_device() {
         }
     }
     // One arrival notice for Alice, one for Bob.
-    assert_eq!(texts(&bob, &code).iter().filter(|t| *t == "system:joined").count(), 2);
+    assert_eq!(
+        texts(&bob, &code)
+            .iter()
+            .filter(|t| *t == "system:joined")
+            .count(),
+        2
+    );
 }

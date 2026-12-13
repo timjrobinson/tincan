@@ -212,7 +212,11 @@ mod tests {
     #[test]
     fn ids_are_kept_in_one_form() {
         let mut settings = Settings {
-            ignored: vec!["AB".repeat(32), format!(" {} ", "ab".repeat(32)), "cd".repeat(32)],
+            ignored: vec![
+                "AB".repeat(32),
+                format!(" {} ", "ab".repeat(32)),
+                "cd".repeat(32),
+            ],
             ..Settings::default()
         };
         settings.volumes.insert("EF".repeat(32), 50);
@@ -234,7 +238,10 @@ mod tests {
         assert_eq!(settings.ignored, ["ab".repeat(32)]);
         assert_eq!(settings.image_cache_mb, Settings::default().image_cache_mb);
         // Nothing readable at all: what a new device would start with.
-        let fallback = Settings { data_saver: true, ..Settings::default() };
+        let fallback = Settings {
+            data_saver: true,
+            ..Settings::default()
+        };
         assert!(Settings::from_stored(b"junk", fallback).data_saver);
     }
 }

@@ -65,7 +65,13 @@ impl Store {
              ORDER BY ts DESC, id DESC LIMIT ?",
         )?;
         let rows = stmt.query_map(
-            params![room.as_bytes(), channel, ts.min(i64::MAX as u64) as i64, id, limit as i64],
+            params![
+                room.as_bytes(),
+                channel,
+                ts.min(i64::MAX as u64) as i64,
+                id,
+                limit as i64
+            ],
             |r| {
                 Ok(MessageView {
                     id: r.get(0)?,

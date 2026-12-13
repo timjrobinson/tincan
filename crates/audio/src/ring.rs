@@ -60,7 +60,8 @@ impl Producer {
         for (i, s) in samples[..n].iter().enumerate() {
             ring.slots[written.wrapping_add(i) & (size - 1)].store(s.to_bits(), Ordering::Relaxed);
         }
-        ring.written.store(written.wrapping_add(n), Ordering::Release);
+        ring.written
+            .store(written.wrapping_add(n), Ordering::Release);
         n
     }
 }
@@ -75,9 +76,13 @@ impl Consumer {
         let ring = &*self.0;
         let size = ring.slots.len();
         let read = ring.read.load(Ordering::Relaxed);
-        let n = out.len().min(ring.written.load(Ordering::Acquire).wrapping_sub(read));
+        let n = out
+            .len()
+            .min(ring.written.load(Ordering::Acquire).wrapping_sub(read));
         for (i, o) in out[..n].iter_mut().enumerate() {
-            *o = f32::from_bits(ring.slots[read.wrapping_add(i) & (size - 1)].load(Ordering::Relaxed));
+            *o = f32::from_bits(
+                ring.slots[read.wrapping_add(i) & (size - 1)].load(Ordering::Relaxed),
+            );
         }
         ring.read.store(read.wrapping_add(n), Ordering::Release);
         n

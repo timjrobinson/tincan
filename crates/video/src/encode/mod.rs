@@ -14,7 +14,11 @@
 mod amf;
 #[cfg(feature = "card")]
 mod loader;
-#[cfg(all(feature = "card", any(target_os = "linux", windows), target_pointer_width = "64"))]
+#[cfg(all(
+    feature = "card",
+    any(target_os = "linux", windows),
+    target_pointer_width = "64"
+))]
 mod nvenc;
 mod probe;
 mod select;
@@ -72,7 +76,10 @@ pub(crate) fn level_for(width: usize, height: usize, fps: u32) -> u8 {
 
 /// Whether what an encoder gave holds a key frame: a unit of type 5 (a slice of an IDR
 /// picture) after a start code. For an encoder that does not say itself.
-#[cfg_attr(not(all(feature = "card", target_os = "linux", target_pointer_width = "64")), allow(dead_code))]
+#[cfg_attr(
+    not(all(feature = "card", target_os = "linux", target_pointer_width = "64")),
+    allow(dead_code)
+)]
 pub(crate) fn holds_key_frame(annex_b: &[u8]) -> bool {
     annex_b
         .windows(4)
@@ -144,7 +151,10 @@ impl Encoder {
             // A card can still refuse: a picture too large for it, or all its sessions in use.
             Some(card) => match card.open(width, height, fps) {
                 Ok(backend) => return Ok(Self::over(backend, width, height, None)),
-                Err(err) => Some(format!("{} would not take this stream: {err:#}", card.name())),
+                Err(err) => Some(format!(
+                    "{} would not take this stream: {err:#}",
+                    card.name()
+                )),
             },
             None => select::why_software(),
         };
@@ -158,8 +168,15 @@ impl Encoder {
     }
 
     #[cfg(feature = "codec")]
-    fn in_software(width: usize, height: usize, fps: u32, threads: usize, passed_over: Option<String>) -> Result<Self> {
-        let backend = software::Software::new(width, height, fps, threads).map_err(|err| Error::encoder(false, err))?;
+    fn in_software(
+        width: usize,
+        height: usize,
+        fps: u32,
+        threads: usize,
+        passed_over: Option<String>,
+    ) -> Result<Self> {
+        let backend = software::Software::new(width, height, fps, threads)
+            .map_err(|err| Error::encoder(false, err))?;
         Ok(Self::over(Box::new(backend), width, height, passed_over))
     }
 
@@ -168,7 +185,12 @@ impl Encoder {
         Err(Error::unsupported("this build has no software encoder"))
     }
 
-    pub(crate) fn over(backend: Box<dyn Backend>, width: usize, height: usize, passed_over: Option<String>) -> Self {
+    pub(crate) fn over(
+        backend: Box<dyn Backend>,
+        width: usize,
+        height: usize,
+        passed_over: Option<String>,
+    ) -> Self {
         Self {
             backend,
             size: (width, height),
@@ -213,7 +235,12 @@ impl Encoder {
     /// As `encode`, for a picture of the encoder's size still as the screen has it: the
     /// graphics card converts it, which spares the processor the work. Only with
     /// `takes_bgra`.
-    pub fn encode_bgra(&mut self, frame: Frame<'_>, ts: u64, key: bool) -> Result<Option<Encoded<'_>>> {
+    pub fn encode_bgra(
+        &mut self,
+        frame: Frame<'_>,
+        ts: u64,
+        key: bool,
+    ) -> Result<Option<Encoded<'_>>> {
         if !self.backend.accepts_bgra() {
             return Err(self.error("this encoder takes planes"));
         }
@@ -255,7 +282,11 @@ impl Encoder {
             return Err(self.error(err));
         }
         self.pending = true;
-        let result = if self.overlapped { before } else { self.collect()? };
+        let result = if self.overlapped {
+            before
+        } else {
+            self.collect()?
+        };
         Ok(self.encoded(result))
     }
 
@@ -283,7 +314,10 @@ impl Encoder {
 /// Both sides even and at least 2, which is what 4:2:0 needs.
 fn sized(width: usize, height: usize) -> Result<()> {
     if width < 2 || height < 2 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
-        return Err(Error::encoder(false, "the picture has a size that cannot be encoded"));
+        return Err(Error::encoder(
+            false,
+            "the picture has a size that cannot be encoded",
+        ));
     }
     Ok(())
 }
@@ -363,7 +397,10 @@ pub(crate) mod fake {
         }
 
         fn collect(&mut self, out: &mut Vec<u8>) -> anyhow::Result<Option<Meta>> {
-            let (ts, key, since) = self.waiting.take().ok_or_else(|| anyhow::anyhow!("nothing was handed over"))?;
+            let (ts, key, since) = self
+                .waiting
+                .take()
+                .ok_or_else(|| anyhow::anyhow!("nothing was handed over"))?;
             let mut log = self.log.lock().unwrap();
             if self.fail_collect == Some(log.collected) {
                 anyhow::bail!("made to fail");
@@ -390,7 +427,14 @@ mod tests {
     use super::{fake::Fake, *};
 
     fn planes(width: usize, height: usize) -> Planes {
-        Planes::new(width, height, vec![0; width * height], vec![0; width * height / 4], vec![0; width * height / 4]).unwrap()
+        Planes::new(
+            width,
+            height,
+            vec![0; width * height],
+            vec![0; width * height / 4],
+            vec![0; width * height / 4],
+        )
+        .unwrap()
     }
 
     #[test]
@@ -427,7 +471,10 @@ mod tests {
         assert!(encoder.encode(&Planes::empty(), 0, false).is_err());
         let pixels = vec![0u8; 64 * 36 * 4];
         let frame = Frame::new(&pixels, 64, 36, 64 * 4).unwrap();
-        assert!(matches!(encoder.encode_bgra(frame, 0, false), Err(Error::Encoder { hardware: true, .. })));
+        assert!(matches!(
+            encoder.encode_bgra(frame, 0, false),
+            Err(Error::Encoder { hardware: true, .. })
+        ));
         assert!(log.lock().unwrap().submitted.is_empty());
         assert!(Encoder::new(641, 360, 60, 1).is_err());
         assert!(Encoder::software(640, 0, 60, 1).is_err());
@@ -471,9 +518,22 @@ mod tests {
         take(encoder.set_overlapped(false).unwrap());
         assert!(encoder.set_overlapped(false).unwrap().is_none());
         take(encoder.encode(&picture, 5, false).unwrap());
-        assert_eq!(out, [(0, true), (1, false), (2, false), (3, true), (4, false), (5, false)]);
+        assert_eq!(
+            out,
+            [
+                (0, true),
+                (1, false),
+                (2, false),
+                (3, true),
+                (4, false),
+                (5, false)
+            ]
+        );
         let log = log.lock().unwrap();
-        assert_eq!((log.submitted.len(), log.collected, log.piled_up), (6, 6, 0));
+        assert_eq!(
+            (log.submitted.len(), log.collected, log.piled_up),
+            (6, 6, 0)
+        );
     }
 
     #[test]
@@ -488,19 +548,29 @@ mod tests {
             let mut encoder = Encoder::over(Box::new(fake), 64, 36, None);
             let picture = planes(64, 36);
             assert!(encoder.encode(&picture, 0, false).unwrap().is_some());
-            assert!(matches!(encoder.encode(&picture, 1, false), Err(Error::Encoder { hardware: true, .. })));
+            assert!(matches!(
+                encoder.encode(&picture, 1, false),
+                Err(Error::Encoder { hardware: true, .. })
+            ));
             let before = log.lock().unwrap().submitted.len();
             assert!(encoder.encode(&picture, 2, false).is_err());
             assert!(encoder.set_overlapped(true).unwrap().is_none());
             assert!(encoder.encode(&picture, 3, false).is_err());
-            assert_eq!(log.lock().unwrap().submitted.len(), before, "nothing reached it after it failed");
+            assert_eq!(
+                log.lock().unwrap().submitted.len(),
+                before,
+                "nothing reached it after it failed"
+            );
         }
     }
 
     #[test]
     fn says_what_it_is_and_why() {
         let (fake, _) = Fake::new(true);
-        assert_eq!(Encoder::over(Box::new(fake), 64, 36, None).description(), "the graphics card (a stand-in)");
+        assert_eq!(
+            Encoder::over(Box::new(fake), 64, 36, None).description(),
+            "the graphics card (a stand-in)"
+        );
         let (fake, _) = Fake::new(false);
         let encoder = Encoder::over(Box::new(fake), 64, 36, Some("NVIDIA: no such card".into()));
         assert_eq!(encoder.description(), "software (NVIDIA: no such card)");

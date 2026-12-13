@@ -171,7 +171,10 @@ impl SignedEvent {
 
     /// Verifies that this is the room's admission of the device `member`.
     pub fn verify_admit(&self, room: &RoomId, member: &DeviceId) -> Result<()> {
-        ensure!(self.author.is_room(room), "admission not signed by the room");
+        ensure!(
+            self.author.is_room(room),
+            "admission not signed by the room"
+        );
         match self.verify(room)?.body {
             EventBody::Admit { member: m, .. } | EventBody::AdmitDevice { device: m, .. }
                 if m == *member =>
@@ -235,8 +238,14 @@ impl DeviceCert {
 /// What a person types goes through [`clean_name`] first.
 pub fn check_name(name: &str) -> Result<()> {
     let n = name.trim().chars().count();
-    ensure!(n >= 1 && name.chars().count() <= MAX_NAME_LEN, "name must be 1-{MAX_NAME_LEN} characters");
-    ensure!(!name.chars().any(|c| c.is_control()), "name contains control characters");
+    ensure!(
+        n >= 1 && name.chars().count() <= MAX_NAME_LEN,
+        "name must be 1-{MAX_NAME_LEN} characters"
+    );
+    ensure!(
+        !name.chars().any(|c| c.is_control()),
+        "name contains control characters"
+    );
     Ok(())
 }
 
@@ -306,7 +315,12 @@ mod tests {
         payload.push(200);
         let author = id.as_author();
         let sig = room.sign(&signing_bytes(&id, &author, 0, &payload));
-        let ev = SignedEvent { author, seq: 0, payload, sig };
+        let ev = SignedEvent {
+            author,
+            seq: 0,
+            payload,
+            sig,
+        };
         assert!(ev.verify(&id).unwrap_err().is::<Unreadable>());
         // Tampered with, it is just a bad signature.
         let mut bad = ev.clone();

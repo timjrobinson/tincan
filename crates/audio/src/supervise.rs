@@ -117,7 +117,10 @@ mod tests {
             },
         );
         assert_eq!(opened, 3);
-        assert_eq!(*said.lock().unwrap(), vec!["Microphone disconnected. Trying another one."]);
+        assert_eq!(
+            *said.lock().unwrap(),
+            vec!["Microphone disconnected. Trying another one."]
+        );
     }
 
     #[test]
@@ -144,7 +147,10 @@ mod tests {
             },
         );
         assert_eq!(attempts, 4);
-        assert_eq!(*said.lock().unwrap(), vec!["Speakers unavailable: no speakers found"]);
+        assert_eq!(
+            *said.lock().unwrap(),
+            vec!["Speakers unavailable: no speakers found"]
+        );
     }
 
     #[test]

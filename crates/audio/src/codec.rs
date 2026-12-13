@@ -26,7 +26,8 @@ impl Encoder {
     pub fn new() -> Result<Self> {
         let mut opus = opus::Encoder::new(RATE, opus::Channels::Mono, opus::Application::Voip)
             .map_err(opus_err)?;
-        opus.set_bitrate(opus::Bitrate::Bits(32_000)).map_err(opus_err)?;
+        opus.set_bitrate(opus::Bitrate::Bits(32_000))
+            .map_err(opus_err)?;
         opus.set_inband_fec(true).map_err(opus_err)?;
         opus.set_packet_loss_perc(EXPECTED_LOSS).map_err(opus_err)?;
         // Send next to nothing during silence.
@@ -122,9 +123,11 @@ mod tests {
     fn reset_drops_what_was_waiting() {
         let mut enc = Encoder::new().unwrap();
         let mut sent = 0;
-        enc.push(&crate::tone(FRAME - 1, 0), |_, _| sent += 1).unwrap();
+        enc.push(&crate::tone(FRAME - 1, 0), |_, _| sent += 1)
+            .unwrap();
         enc.reset();
-        enc.push(&crate::tone(FRAME - 1, 0), |_, _| sent += 1).unwrap();
+        enc.push(&crate::tone(FRAME - 1, 0), |_, _| sent += 1)
+            .unwrap();
         assert_eq!(sent, 0, "a frame was made of samples from before the reset");
         enc.push(&crate::tone(1, 0), |_, _| sent += 1).unwrap();
         assert_eq!(sent, 1);
@@ -155,7 +158,8 @@ mod tests {
     fn a_lost_frame_is_recovered_from_the_next_packet() {
         let mut enc = Encoder::new().unwrap();
         let mut packets = Vec::new();
-        enc.push(&speech(FRAME * 60), |p, _| packets.push(p.to_vec())).unwrap();
+        enc.push(&speech(FRAME * 60), |p, _| packets.push(p.to_vec()))
+            .unwrap();
         assert_eq!(packets.len(), 60);
 
         let decode = |lost: Option<usize>, fec: bool| -> Vec<f32> {

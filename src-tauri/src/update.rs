@@ -6,11 +6,11 @@
 
 use std::time::Duration;
 
-use tincan_core::{ApiError, Session};
 use serde::Serialize;
 use serde_json::json;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_updater::{Update, UpdaterExt};
+use tincan_core::{ApiError, Session};
 use tokio::sync::Mutex;
 
 use crate::EVENT;
@@ -35,7 +35,9 @@ impl Pending {
     }
 
     fn version(&self) -> Option<String> {
-        self.ready().as_ref().map(|(update, _)| update.version.clone())
+        self.ready()
+            .as_ref()
+            .map(|(update, _)| update.version.clone())
     }
 }
 
@@ -100,7 +102,9 @@ pub async fn app_info(app: AppHandle) -> Result<AppInfo, ApiError> {
 /// Checks now. Returns the version ready to install, or nothing if already up to date.
 #[tauri::command]
 pub async fn check_update(app: AppHandle) -> Result<Option<String>, ApiError> {
-    fetch(&app).await.map_err(|err| crate::failure(format!("{err:#}")))
+    fetch(&app)
+        .await
+        .map_err(|err| crate::failure(format!("{err:#}")))
 }
 
 /// Installs the downloaded update and restarts into it.

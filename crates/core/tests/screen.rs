@@ -57,7 +57,9 @@ async fn showing_a_screen() {
     // comes before one is of no use to him and is not sent.
     let mut watching = b.stream_watch(&code, &alice).await.unwrap();
     eventually("Alice to have a viewer", || async {
-        a.state().voice.is_some_and(|v| v.viewers == [b.person().to_string()])
+        a.state()
+            .voice
+            .is_some_and(|v| v.viewers == [b.person().to_string()])
     })
     .await;
     let asked = *demand.borrow_and_update();

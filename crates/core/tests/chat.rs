@@ -48,7 +48,9 @@ async fn chat_between_three_friends() {
     .await;
     b.send_message(&code, general, "hi from bob").unwrap();
     eventually("Bob's message to reach Alice", || async {
-        texts(&a, &code).last().is_some_and(|t| t == "text:hi from bob")
+        texts(&a, &code)
+            .last()
+            .is_some_and(|t| t == "text:hi from bob")
     })
     .await;
     let r = room(&a, &code);
@@ -84,14 +86,19 @@ async fn chat_between_three_friends() {
         room(&b, &code).members.iter().filter(|m| m.online).count() == 2
     })
     .await;
-    b.send_message(&code, general, "while alice was out").unwrap();
+    b.send_message(&code, general, "while alice was out")
+        .unwrap();
     eventually("Carol to hear Bob directly", || async {
-        texts(&c, &code).last().is_some_and(|t| t == "text:while alice was out")
+        texts(&c, &code)
+            .last()
+            .is_some_and(|t| t == "text:while alice was out")
     })
     .await;
     let a = node(da.path(), &lookup, "Alice").await;
     eventually("Alice to catch up after restarting", || async {
-        texts(&a, &code).last().is_some_and(|t| t == "text:while alice was out")
+        texts(&a, &code)
+            .last()
+            .is_some_and(|t| t == "text:while alice was out")
     })
     .await;
     assert!(room(&a, &code).is_owner);
@@ -124,7 +131,10 @@ async fn chat_between_three_friends() {
     assert!(heard_c.try_recv().is_err());
     a.voice_set_muted(true);
     eventually("mute to show", || async {
-        room(&b, &code).voice.iter().any(|v| v.id == alice.to_string() && v.muted)
+        room(&b, &code)
+            .voice
+            .iter()
+            .any(|v| v.id == alice.to_string() && v.muted)
     })
     .await;
     a.voice_leave();
@@ -134,7 +144,9 @@ async fn chat_between_three_friends() {
     .await;
 
     // Removal: the owner's word is final and reaches everyone, including the one removed.
-    a.remove_member(&code, &c.id().to_string(), false).await.unwrap();
+    a.remove_member(&code, &c.id().to_string(), false)
+        .await
+        .unwrap();
     eventually("Carol to learn she was removed", || async {
         room(&c, &code).status == "removed"
     })
@@ -143,7 +155,9 @@ async fn chat_between_three_friends() {
     eventually("Bob to see Carol gone", || async {
         let r = room(&b, &code);
         r.members.iter().filter(|m| m.active).count() == 2
-            && texts(&b, &code).last().is_some_and(|t| t == "system:removed")
+            && texts(&b, &code)
+                .last()
+                .is_some_and(|t| t == "system:removed")
     })
     .await;
 

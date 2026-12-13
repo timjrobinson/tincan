@@ -159,7 +159,11 @@ impl Node {
     /// Starts watching what a device in our voice channel is showing. The frames come out
     /// of the receiver, beginning with a key frame; dropping it stops watching, and it
     /// ends by itself when they stop showing or cannot be reached.
-    pub async fn stream_watch(&self, room: &RoomId, device: &DeviceId) -> Result<mpsc::Receiver<VideoFrame>> {
+    pub async fn stream_watch(
+        &self,
+        room: &RoomId,
+        device: &DeviceId,
+    ) -> Result<mpsc::Receiver<VideoFrame>> {
         let inner = &self.0;
         let room = inner.room(room)?;
         let conn = lock(&room.peers)
@@ -173,8 +177,12 @@ impl Node {
             let reply: WatchReply = read_frame(&mut recv).await?;
             match reply {
                 WatchReply::Ok { codec } if codec == "h264" => anyhow::Ok((send, recv)),
-                WatchReply::Ok { .. } => bail!("their stream is in a form this version cannot show"),
-                WatchReply::No => bail!("their stream is not open to you: join their voice channel"),
+                WatchReply::Ok { .. } => {
+                    bail!("their stream is in a form this version cannot show")
+                }
+                WatchReply::No => {
+                    bail!("their stream is not open to you: join their voice channel")
+                }
             }
         })
         .await
@@ -229,7 +237,11 @@ impl Inner {
         // Decided in one go: where we are, what we show, where they are, who watches.
         let admitted = {
             let mut v = lock(&self.voice);
-            let showing = v.showing.is_some().then(|| v.channel_in(&room.id)).flatten();
+            let showing = v
+                .showing
+                .is_some()
+                .then(|| v.channel_in(&room.id))
+                .flatten();
             let allowed = showing.is_some()
                 && lock(&room.peers)
                     .get(&peer)
@@ -260,7 +272,13 @@ impl Inner {
         self.emit_my_voice();
 
         let sending = async {
-            write_frame(&mut send, &WatchReply::Ok { codec: "h264".into() }).await?;
+            write_frame(
+                &mut send,
+                &WatchReply::Ok {
+                    codec: "h264".into(),
+                },
+            )
+            .await?;
             while let Some(frame) = queue.next().await {
                 let head = video_head(frame.data.len(), frame.key, frame.ts);
                 timeout(VIDEO_WRITE_TIMEOUT, async {
@@ -281,7 +299,10 @@ impl Inner {
         // Unless they have asked again since and this is no longer their place.
         let gone = {
             let mut v = lock(&self.voice);
-            let ours = v.viewers.get(&peer).is_some_and(|w| Arc::ptr_eq(&w.queue, &queue));
+            let ours = v
+                .viewers
+                .get(&peer)
+                .is_some_and(|w| Arc::ptr_eq(&w.queue, &queue));
             if ours {
                 v.viewers.remove(&peer);
             }
@@ -289,7 +310,7 @@ impl Inner {
         };
         if let Some(left) = gone {
             let _ = left;
-        self.publish_viewers(false);
+            self.publish_viewers(false);
             self.emit_my_voice();
         }
         result

@@ -11,8 +11,14 @@ impl Inner {
     /// one while out of touch. Everyone keeps the one with the smaller signature, so logs
     /// come out the same; and since members acted on one or the other, an owner's device
     /// says both again (`heal_local`).
-    pub(super) fn room_dup(self: &Arc<Self>, room: &Arc<Room>, ev: SignedEvent, source: Option<DeviceId>) {
-        let Ok(Some(mine)) = lock(&self.store).event_at(&room.id, &room.id.as_author(), ev.seq) else {
+    pub(super) fn room_dup(
+        self: &Arc<Self>,
+        room: &Arc<Room>,
+        ev: SignedEvent,
+        source: Option<DeviceId>,
+    ) {
+        let Ok(Some(mine)) = lock(&self.store).event_at(&room.id, &room.id.as_author(), ev.seq)
+        else {
             return;
         };
         let (ours, theirs) = (mine.sig.to_bytes(), ev.sig.to_bytes());
@@ -95,9 +101,17 @@ impl Inner {
     /// of the two and has acted on it; after this everyone has acted on both, last and in
     /// the same order. Anything already said again since is left out, so doing this twice
     /// adds nothing.
-    pub(super) fn heal_local(self: &Arc<Self>, room: &Arc<Room>, a: SignedEvent, b: SignedEvent) -> Result<()> {
+    pub(super) fn heal_local(
+        self: &Arc<Self>,
+        room: &Arc<Room>,
+        a: SignedEvent,
+        b: SignedEvent,
+    ) -> Result<()> {
         ensure!(
-            a.author.is_room(&room.id) && b.author.is_room(&room.id) && a.seq == b.seq && a.sig != b.sig,
+            a.author.is_room(&room.id)
+                && b.author.is_room(&room.id)
+                && a.seq == b.seq
+                && a.sig != b.sig,
             "not two room events with one number"
         );
         let mut pair = [(a.verify(&room.id)?, a), (b.verify(&room.id)?, b)];

@@ -166,9 +166,15 @@ impl Inner {
     /// many of those. Dropping the result stops the count.
     pub(super) fn begin_handshake(&self, peer: DeviceId) -> Result<HandshakeGuard> {
         let mut all = lock(&self.handshakes);
-        ensure!(all.total < MAX_HANDSHAKES, "too many connections starting at once");
+        ensure!(
+            all.total < MAX_HANDSHAKES,
+            "too many connections starting at once"
+        );
         let each = all.each.entry(peer).or_insert(0);
-        ensure!(*each < MAX_HANDSHAKES_EACH, "too many connections from this endpoint");
+        ensure!(
+            *each < MAX_HANDSHAKES_EACH,
+            "too many connections from this endpoint"
+        );
         *each += 1;
         all.total += 1;
         Ok(HandshakeGuard {
@@ -202,7 +208,12 @@ impl Backoff {
 /// Of two connections between the same pair, opened at the same moment from both ends,
 /// which one both ends keep: the one dialled by the smaller ID. True if the new
 /// connection is the one to drop.
-pub(super) fn loses_tie(me: &DeviceId, peer: &DeviceId, new_we_dialed: bool, old_we_dialed: bool) -> bool {
+pub(super) fn loses_tie(
+    me: &DeviceId,
+    peer: &DeviceId,
+    new_we_dialed: bool,
+    old_we_dialed: bool,
+) -> bool {
     let dialer = |we: bool| if we { me } else { peer };
     dialer(new_we_dialed) > dialer(old_we_dialed)
 }

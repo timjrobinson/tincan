@@ -91,7 +91,12 @@ impl Inner {
                 seq = seq.checked_add(1).context("this device's log is full")?;
             }
         }
-        events.push(SignedEvent::create(&room.id, &self.secret, seq, &Event { ts, body })?);
+        events.push(SignedEvent::create(
+            &room.id,
+            &self.secret,
+            seq,
+            &Event { ts, body },
+        )?);
         let count = events.len();
         let outcome = self.apply_batch(room, events, None)?;
         ensure!(outcome.new == count, "could not be written. Try again");
@@ -297,7 +302,10 @@ impl Inner {
                     Ok(mut rebuilt) => {
                         rebuilt.join_requests = std::mem::take(&mut st.join_requests);
                         if let Some(admit) = st.admits.get(&self.me) {
-                            rebuilt.admits.entry(self.me).or_insert_with(|| admit.clone());
+                            rebuilt
+                                .admits
+                                .entry(self.me)
+                                .or_insert_with(|| admit.clone());
                         }
                         *st = rebuilt;
                     }
@@ -315,7 +323,10 @@ impl Inner {
                     Ok(mut rebuilt) => {
                         rebuilt.join_requests = std::mem::take(&mut st.join_requests);
                         for (device, admit) in &st.admits {
-                            rebuilt.admits.entry(*device).or_insert_with(|| admit.clone());
+                            rebuilt
+                                .admits
+                                .entry(*device)
+                                .or_insert_with(|| admit.clone());
                         }
                         *st = rebuilt;
                     }
@@ -453,7 +464,10 @@ impl Inner {
                         tokio::time::sleep(Duration::from_secs(1)).await;
                         let peer = {
                             let mut peers = lock(&r.peers);
-                            match peers.get(&member).is_some_and(|p| p.conn_id == conn_id && p.revoked) {
+                            match peers
+                                .get(&member)
+                                .is_some_and(|p| p.conn_id == conn_id && p.revoked)
+                            {
                                 true => peers.remove(&member),
                                 false => None,
                             }
@@ -564,7 +578,9 @@ impl Inner {
         let now = if repair { now_ms() } else { u64::MAX };
         store.each_event(&room, |ev| {
             for effect in st.fold(&ev, now) {
-                let Effect::Message(msg) = effect else { continue };
+                let Effect::Message(msg) = effect else {
+                    continue;
+                };
                 if !repair || failed.is_some() {
                     continue;
                 }
@@ -818,7 +834,10 @@ mod tests {
         let wait = |what: &'static str, cond: &dyn Fn() -> bool| {
             let started = std::time::Instant::now();
             while !cond() {
-                assert!(started.elapsed().as_secs() < 30, "timed out waiting for {what}");
+                assert!(
+                    started.elapsed().as_secs() < 30,
+                    "timed out waiting for {what}"
+                );
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
         };
@@ -829,7 +848,17 @@ mod tests {
                 .map(|m| m.text)
                 .collect()
         };
-        wait("bob to ask", &|| !alice.0.room(&id).unwrap().state.lock().unwrap().join_requests.is_empty());
+        wait("bob to ask", &|| {
+            !alice
+                .0
+                .room(&id)
+                .unwrap()
+                .state
+                .lock()
+                .unwrap()
+                .join_requests
+                .is_empty()
+        });
         alice.approve_join(&id, &bob.id()).await.unwrap();
         alice.send_message(&id, channel, "one").unwrap();
         wait("bob to be in", &|| texts(bob) == ["one"]);
@@ -846,7 +875,9 @@ mod tests {
         assert_eq!(texts(bob), ["one"]);
 
         // Bob hung up on the write that failed; once back he is sent it again.
-        wait("the message to come again", &|| texts(bob) == ["one", "two"]);
+        wait("the message to come again", &|| {
+            texts(bob) == ["one", "two"]
+        });
         assert_eq!(head(), before + 1);
         for node in nodes {
             node.shutdown().await;

@@ -36,7 +36,9 @@ impl Front {
     fn connect() -> anyhow::Result<Self> {
         let (conn, screen) = x11rb::connect(None).context("could not reach the display")?;
         let root = conn.setup().roots[screen].root;
-        let atom = |name: &str| -> anyhow::Result<Atom> { Ok(conn.intern_atom(false, name.as_bytes())?.reply()?.atom) };
+        let atom = |name: &str| -> anyhow::Result<Atom> {
+            Ok(conn.intern_atom(false, name.as_bytes())?.reply()?.atom)
+        };
         Ok(Self {
             active_window: atom("_NET_ACTIVE_WINDOW")?,
             state: atom("_NET_WM_STATE")?,
@@ -81,14 +83,21 @@ impl super::Front for Front {
         if window == 0 || !self.numbers(window, self.state)?.contains(&self.fullscreen) {
             return None;
         }
-        if self.numbers(window, self.pid).and_then(|v| v.first().copied()) == Some(std::process::id()) {
+        if self
+            .numbers(window, self.pid)
+            .and_then(|v| v.first().copied())
+            == Some(std::process::id())
+        {
             return None;
         }
         // WM_CLASS is two names, each ended by a zero: the second is the program's.
-        let class = self.words(window, AtomEnum::WM_CLASS.into()).unwrap_or_default();
+        let class = self
+            .words(window, AtomEnum::WM_CLASS.into())
+            .unwrap_or_default();
         let mut names = class.split(|b| *b == 0).filter(|part| !part.is_empty());
         let (instance, program) = (names.next(), names.next());
-        let program = String::from_utf8_lossy(program.or(instance).unwrap_or_default()).into_owned();
+        let program =
+            String::from_utf8_lossy(program.or(instance).unwrap_or_default()).into_owned();
         let instance = String::from_utf8_lossy(instance.unwrap_or_default()).into_owned();
         if !worth_showing(&program) || !worth_showing(&instance) {
             return None;
@@ -108,7 +117,12 @@ impl super::Front for Front {
         let size = self.conn.get_geometry(window).ok()?.reply().ok()?;
         let place = self
             .conn
-            .translate_coordinates(window, self.root, (size.width / 2) as i16, (size.height / 2) as i16)
+            .translate_coordinates(
+                window,
+                self.root,
+                (size.width / 2) as i16,
+                (size.height / 2) as i16,
+            )
             .ok()?
             .reply()
             .ok()?;
@@ -133,6 +147,8 @@ impl super::Front for Front {
             .get_window_attributes(window)
             .ok()
             .and_then(|cookie| cookie.reply().ok())
-            .is_some_and(|a| a.map_state != MapState::UNMAPPED || self.words(window, self.state).is_some())
+            .is_some_and(|a| {
+                a.map_state != MapState::UNMAPPED || self.words(window, self.state).is_some()
+            })
     }
 }

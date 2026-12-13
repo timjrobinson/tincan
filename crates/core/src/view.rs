@@ -165,16 +165,34 @@ pub struct MyVoiceView {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum UiEvent {
-    Profile { me: ProfileView },
-    Room { room: RoomView },
-    RoomRemoved { room_id: String },
-    Message { room_id: String, message: MessageView },
+    Profile {
+        me: ProfileView,
+    },
+    Room {
+        room: RoomView,
+    },
+    RoomRemoved {
+        room_id: String,
+    },
+    Message {
+        room_id: String,
+        message: MessageView,
+    },
     /// An image that was missing has arrived.
-    Image { room_id: String, hash: String },
-    MyVoice { voice: Option<MyVoiceView> },
-    Settings { settings: Settings },
+    Image {
+        room_id: String,
+        hash: String,
+    },
+    MyVoice {
+        voice: Option<MyVoiceView>,
+    },
+    Settings {
+        settings: Settings,
+    },
     /// A new device has taken the link code this device was offering.
-    LinkDone { code: String },
+    LinkDone {
+        code: String,
+    },
     /// The node has shut down: there will be no more events.
     Closed,
     /// What the interface has loaded may be out of date: fetch it again.

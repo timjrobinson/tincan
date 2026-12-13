@@ -11,7 +11,8 @@ const LAYOUT_HEIGHT: f64 = 800.0;
 pub fn active() -> bool {
     cfg!(target_os = "linux")
         && (std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_some()
-            || std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.eq_ignore_ascii_case("gamescope")))
+            || std::env::var("XDG_CURRENT_DESKTOP")
+                .is_ok_and(|d| d.eq_ignore_ascii_case("gamescope")))
 }
 
 fn fit(window: &WebviewWindow) {

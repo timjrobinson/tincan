@@ -33,7 +33,11 @@ async fn spam_is_kept_in_check() {
         .count();
     assert!((5..=12).contains(&sent), "{sent} messages went out at once");
     eventually("the burst to reach Alice", || async {
-        texts(&a, &code).iter().filter(|t| t.starts_with("text:spam")).count() == sent
+        texts(&a, &code)
+            .iter()
+            .filter(|t| t.starts_with("text:spam"))
+            .count()
+            == sent
     })
     .await;
 
@@ -41,20 +45,31 @@ async fn spam_is_kept_in_check() {
     // still gets it.
     let before = texts(&b, &code).len();
     let mallory = c.id().to_string();
-    b.set_settings(serde_json::json!({ "ignored": [mallory] })).unwrap();
-    assert!(b.set_settings(serde_json::json!({ "nonsense": 1 })).is_err());
+    b.set_settings(serde_json::json!({ "ignored": [mallory] }))
+        .unwrap();
+    assert!(b
+        .set_settings(serde_json::json!({ "nonsense": 1 }))
+        .is_err());
     tokio::time::sleep(Duration::from_millis(2100)).await;
     c.send_message(&code, general, "can you hear me").unwrap();
-    c.send_image(&code, general, &png(3, 20_000), 640, 480, "", &[]).await.unwrap();
+    c.send_image(&code, general, &png(3, 20_000), 640, 480, "", &[])
+        .await
+        .unwrap();
     eventually("Alice to get both", || async {
         last_image(&a, &code).is_some_and(|(_, here)| here)
     })
     .await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(texts(&b, &code).len(), before);
-    assert_eq!(std::fs::read_dir(dirs[1].path().join("images")).unwrap().count(), 0);
+    assert_eq!(
+        std::fs::read_dir(dirs[1].path().join("images"))
+            .unwrap()
+            .count(),
+        0
+    );
     // Changing his mind brings it all in.
-    b.set_settings(serde_json::json!({ "ignored": [] })).unwrap();
+    b.set_settings(serde_json::json!({ "ignored": [] }))
+        .unwrap();
     eventually("Bob to catch up on what he ignored", || async {
         texts(&b, &code) == texts(&a, &code) && last_image(&b, &code).is_some_and(|(_, here)| here)
     })
@@ -66,14 +81,19 @@ async fn spam_is_kept_in_check() {
         [&a, &b].iter().all(|n| {
             let all = texts(n, &code);
             all.last().is_some_and(|t| t == "system:removed")
-                && !all.iter().any(|t| t.contains("spam") || t.contains("hear me"))
+                && !all
+                    .iter()
+                    .any(|t| t.contains("spam") || t.contains("hear me"))
         })
     })
     .await;
     eventually("her picture to be deleted too", || async {
-        [0, 1]
-            .iter()
-            .all(|i| std::fs::read_dir(dirs[*i].path().join("images")).unwrap().count() == 0)
+        [0, 1].iter().all(|i| {
+            std::fs::read_dir(dirs[*i].path().join("images"))
+                .unwrap()
+                .count()
+                == 0
+        })
     })
     .await;
     eventually("Mallory to be out", || async {
@@ -84,7 +104,9 @@ async fn spam_is_kept_in_check() {
     tokio::time::sleep(Duration::from_millis(5)).await;
     b.send_message(&code, general, "quiet again").unwrap();
     eventually("Alice to hear Bob", || async {
-        texts(&a, &code).last().is_some_and(|t| t == "text:quiet again")
+        texts(&a, &code)
+            .last()
+            .is_some_and(|t| t == "text:quiet again")
     })
     .await;
 
@@ -185,11 +207,15 @@ async fn a_big_room_is_not_a_full_mesh() {
     }
 
     // A message still reaches everyone, through others where need be.
-    nodes[6].send_message(&code, general, "hello crowd").unwrap();
+    nodes[6]
+        .send_message(&code, general, "hello crowd")
+        .unwrap();
     eventually("the message to reach all seven", || async {
-        nodes
-            .iter()
-            .all(|n| texts(n, &code).last().is_some_and(|t| t == "text:hello crowd"))
+        nodes.iter().all(|n| {
+            texts(n, &code)
+                .last()
+                .is_some_and(|t| t == "text:hello crowd")
+        })
     })
     .await;
 

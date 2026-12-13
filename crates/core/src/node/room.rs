@@ -173,7 +173,8 @@ impl Inner {
                 peers
                     .iter()
                     .filter_map(|(id, p)| {
-                        p.voice.map(|channel| (*id, channel, p.muted, p.stream.clone()))
+                        p.voice
+                            .map(|channel| (*id, channel, p.muted, p.stream.clone()))
                     })
                     .collect(),
             )
@@ -320,7 +321,14 @@ impl Inner {
             // per room and version: older versions could lose such rows.
             let repair = store.kv_u64(&keys::projection(&row.id))? < PROJECTION;
             let mut st = store.atomic(|| {
-                let st = self.replay(&store, row.id, row.status, row.name.clone(), row.owner, repair)?;
+                let st = self.replay(
+                    &store,
+                    row.id,
+                    row.status,
+                    row.name.clone(),
+                    row.owner,
+                    repair,
+                )?;
                 if repair {
                     store.kv_set_u64(&keys::projection(&row.id), PROJECTION)?;
                 }
@@ -492,7 +500,10 @@ mod tests {
         let id = RoomId::from_key(SecretKey::generate().public());
         assert_eq!(parse_invite(&format!(" {id} ")), Some((id, None)));
         let code = format!("{id}0102030405060708").to_uppercase();
-        assert_eq!(parse_invite(&code), Some((id, Some([1, 2, 3, 4, 5, 6, 7, 8]))));
+        assert_eq!(
+            parse_invite(&code),
+            Some((id, Some([1, 2, 3, 4, 5, 6, 7, 8])))
+        );
         assert_eq!(parse_invite(&format!("{id}01")), None);
         assert_eq!(parse_invite("é".repeat(32).as_str()), None);
     }

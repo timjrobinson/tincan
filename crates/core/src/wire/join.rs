@@ -55,7 +55,9 @@ impl JoinRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum JoinReply {
     /// Sent straight away; the request is now waiting for the owner.
-    Info { room_name: String },
+    Info {
+        room_name: String,
+    },
     Approved {
         admit: SignedEvent,
         /// The device that answered, for the joiner to connect to first. The room's log
@@ -97,6 +99,9 @@ mod tests {
         .unwrap();
         assert_eq!(JoinRequest::decode(&v3).unwrap().token, Some([7; 8]));
         // And an older version reading the newest form sees what it knows.
-        assert_eq!(postcard::from_bytes::<JoinRequestV2>(&v3).unwrap().name, "c");
+        assert_eq!(
+            postcard::from_bytes::<JoinRequestV2>(&v3).unwrap().name,
+            "c"
+        );
     }
 }

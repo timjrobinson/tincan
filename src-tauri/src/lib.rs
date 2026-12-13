@@ -8,19 +8,19 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent};
 use tincan_core::{ApiError, NetMode, Node, Session};
 
 #[cfg(desktop)]
-mod update;
+mod stream;
 #[cfg(mobile)]
-#[path = "update_mobile.rs"]
-mod update;
+#[path = "stream_mobile.rs"]
+mod stream;
 #[cfg(desktop)]
 mod tray;
 #[cfg(desktop)]
 mod tv;
 #[cfg(desktop)]
-mod stream;
+mod update;
 #[cfg(mobile)]
-#[path = "stream_mobile.rs"]
-mod stream;
+#[path = "update_mobile.rs"]
+mod update;
 mod voice;
 mod watch;
 
@@ -117,16 +117,14 @@ pub fn run() {
     } else {
         builder
     };
-    let builder = builder
-        .plugin(tauri_plugin_opener::init())
-        .plugin(
-            // The window shows the app and nothing else. A link that gets past the
-            // interface (which opens links in the browser) must not load in its place:
-            // whatever is in the window can call every command.
-            tauri::plugin::Builder::<tauri::Wry>::new("stay")
-                .on_navigation(|_webview, url| ours(url))
-                .build(),
-        );
+    let builder = builder.plugin(tauri_plugin_opener::init()).plugin(
+        // The window shows the app and nothing else. A link that gets past the
+        // interface (which opens links in the browser) must not load in its place:
+        // whatever is in the window can call every command.
+        tauri::plugin::Builder::<tauri::Wry>::new("stay")
+            .on_navigation(|_webview, url| ours(url))
+            .build(),
+    );
     #[cfg(desktop)]
     let builder = builder
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -144,7 +142,11 @@ pub fn run() {
                 None => app.path().app_data_dir()?,
             };
             // A phone is likely to be on a metered connection: data saver starts on there.
-            let session = Arc::new(Session::new(data_dir.clone(), NetMode::Default, cfg!(mobile)));
+            let session = Arc::new(Session::new(
+                data_dir.clone(),
+                NetMode::Default,
+                cfg!(mobile),
+            ));
             app.manage(DataDir(data_dir));
             app.manage(session.clone());
             // With a password set there is no core until the window has given it. If it

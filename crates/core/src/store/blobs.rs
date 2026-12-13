@@ -34,7 +34,9 @@ pub struct NewBlob {
     pub now: u64,
 }
 
-fn hashes(rows: impl Iterator<Item = rusqlite::Result<(Vec<u8>, u32)>>) -> Result<Vec<(BlobHash, u32)>> {
+fn hashes(
+    rows: impl Iterator<Item = rusqlite::Result<(Vec<u8>, u32)>>,
+) -> Result<Vec<(BlobHash, u32)>> {
     let mut out = Vec::new();
     for row in rows {
         let (hash, size) = row?;
@@ -65,7 +67,16 @@ impl Store {
                  have = MAX(have, excluded.have),
                  servable = MAX(servable, excluded.servable),
                  mine = MAX(mine, excluded.mine)",
-            params![room.as_bytes(), hash, size, have, held && !have, now as i64, posted, posted],
+            params![
+                room.as_bytes(),
+                hash,
+                size,
+                have,
+                held && !have,
+                now as i64,
+                posted,
+                posted
+            ],
         )?;
         Ok(self.blob_ref(room, &hash)?.unwrap_or(BlobRef {
             size,
@@ -82,7 +93,12 @@ impl Store {
     /// Without `via` the file was here already, from another room: no room's members get
     /// it from us on the strength of that. Whoever only knows its hash must not be able
     /// to have the picture by posting the hash somewhere we both are.
-    pub fn set_blob_have(&self, hash: &BlobHash, via: Option<&RoomId>, now: u64) -> Result<Vec<RoomId>> {
+    pub fn set_blob_have(
+        &self,
+        hash: &BlobHash,
+        via: Option<&RoomId>,
+        now: u64,
+    ) -> Result<Vec<RoomId>> {
         self.atomic(|| {
             if let Some(via) = via {
                 self.db.execute(
@@ -179,9 +195,9 @@ impl Store {
 
     /// The images a room refers to that are neither here nor being held back.
     pub fn missing_blobs(&self, room: &RoomId) -> Result<Vec<(BlobHash, u32)>> {
-        let mut stmt = self
-            .db
-            .prepare("SELECT hash, size FROM room_blobs WHERE room_id = ? AND have = 0 AND held = 0")?;
+        let mut stmt = self.db.prepare(
+            "SELECT hash, size FROM room_blobs WHERE room_id = ? AND have = 0 AND held = 0",
+        )?;
         let rows = stmt.query_map([room.as_bytes()], |r| {
             Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, u32>(1)?))
         })?;
@@ -256,7 +272,19 @@ mod tests {
         assert_eq!(store.set_blob_have(&hash, Some(&a), 2).unwrap(), [a]);
         // Found on disk from elsewhere, with no room it came through: shown, not served.
         let other = [7u8; 32];
-        store.put_blob_ref(&a, NewBlob { hash: other, size: 3, have: false, held: false, posted: false, now: 1 }).unwrap();
+        store
+            .put_blob_ref(
+                &a,
+                NewBlob {
+                    hash: other,
+                    size: 3,
+                    have: false,
+                    held: false,
+                    posted: false,
+                    now: 1,
+                },
+            )
+            .unwrap();
         store.set_blob_have(&other, None, 2).unwrap();
         let kept = store.blob_ref(&a, &other).unwrap().unwrap();
         assert!(kept.have && !kept.servable);
@@ -271,7 +299,9 @@ mod tests {
         // Our own pictures go last when room is made.
         let (theirs, ours) = ([4u8; 32], [5u8; 32]);
         store.put_blob_ref(&a, blob(ours, true, true, 1)).unwrap();
-        store.put_blob_ref(&a, blob(theirs, true, false, 9)).unwrap();
+        store
+            .put_blob_ref(&a, blob(theirs, true, false, 9))
+            .unwrap();
         assert_eq!(store.oldest_blobs(2).unwrap(), [(other, 3), (theirs, 10)]);
     }
 }

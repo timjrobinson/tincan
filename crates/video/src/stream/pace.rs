@@ -19,7 +19,11 @@ pub(crate) struct Pacer {
 
 impl Pacer {
     pub fn new(every: Duration, now: Instant) -> Self {
-        Self { every, due: now, late: 0 }
+        Self {
+            every,
+            due: now,
+            late: 0,
+        }
     }
 
     /// Starts over from `now`: after a pause, or with a new encoder, what was late
@@ -102,7 +106,10 @@ impl Keys {
     /// Whether the picture about to be encoded, at `now`, should be asked to be a key
     /// frame. Counted from the asking: the key frame itself may come out a call later.
     pub fn take(&mut self, now: Instant) -> bool {
-        let key = self.wanted && self.last.is_none_or(|last| now.duration_since(last) >= KEY_GAP);
+        let key = self.wanted
+            && self
+                .last
+                .is_none_or(|last| now.duration_since(last) >= KEY_GAP);
         if key {
             self.last = Some(now);
         }
@@ -142,11 +149,17 @@ mod tests {
         // 12 ms over one picture: the next is already due, by 2 ms.
         assert_eq!(pacer.done(start + Duration::from_millis(12), QUICK), None);
         // Done quickly, it is back on the original beat.
-        assert_eq!(pacer.done(start + Duration::from_millis(14), QUICK), Some(start + EVERY * 2));
+        assert_eq!(
+            pacer.done(start + Duration::from_millis(14), QUICK),
+            Some(start + EVERY * 2)
+        );
         // 50 ms over the next: the beat starts over from there.
         let now = start + Duration::from_millis(70);
         assert_eq!(pacer.done(now, QUICK), None);
-        assert_eq!(pacer.done(now + Duration::from_millis(2), QUICK), Some(now + EVERY));
+        assert_eq!(
+            pacer.done(now + Duration::from_millis(2), QUICK),
+            Some(now + EVERY)
+        );
     }
 
     #[test]
@@ -189,7 +202,11 @@ mod tests {
         // up for it.
         for round in 0..200 {
             let late = round % 3 == 0;
-            now += if late { Duration::from_millis(11) } else { Duration::from_millis(9) };
+            now += if late {
+                Duration::from_millis(11)
+            } else {
+                Duration::from_millis(9)
+            };
             pacer.done(now, SLOW);
         }
         assert!(!pacer.behind());
@@ -201,7 +218,10 @@ mod tests {
         let mut pacer = Pacer::new(EVERY, start);
         let later = start + Duration::from_secs(5);
         pacer.restart(later);
-        assert_eq!(pacer.done(later + Duration::from_millis(2), QUICK), Some(later + EVERY));
+        assert_eq!(
+            pacer.done(later + Duration::from_millis(2), QUICK),
+            Some(later + EVERY)
+        );
     }
 
     #[test]

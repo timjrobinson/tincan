@@ -21,8 +21,8 @@ use std::{
 };
 
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter, Manager};
 use std::sync::atomic::AtomicU64;
+use tauri::{AppHandle, Emitter, Manager};
 
 use tincan_core::{ApiError, ChannelId, Node, UiEvent, VideoFrame};
 use tincan_video::{Detector, Game, Options, Stream};
@@ -143,11 +143,20 @@ pub async fn stream_info(app: AppHandle) -> Value {
 /// Starts showing a screen (the primary one unless `source` says which) to the voice
 /// channel we are in, under `title`.
 #[tauri::command]
-pub async fn stream_start(app: AppHandle, source: Option<String>, title: Option<String>) -> Result<(), ApiError> {
+pub async fn stream_start(
+    app: AppHandle,
+    source: Option<String>,
+    title: Option<String>,
+) -> Result<(), ApiError> {
     const OVERTAKEN: &str = "showing the screen was called off";
     let node = crate::node(&app).ok_or_else(crate::locked)?;
     let showing = app.state::<Arc<Showing>>().inner().clone();
-    let title = title.as_deref().map(str::trim).filter(|title| !title.is_empty()).unwrap_or("Screen").to_string();
+    let title = title
+        .as_deref()
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .unwrap_or("Screen")
+        .to_string();
     let Some(at) = place(&node) else {
         return Err(crate::failure("join a voice channel first"));
     };
@@ -212,7 +221,10 @@ pub async fn stream_start(app: AppHandle, source: Option<String>, title: Option<
             (Some(stream), Err(crate::failure(OVERTAKEN)))
         } else if died.load(Ordering::Relaxed) {
             // It has said why already (`stream_error`).
-            (Some(stream), Err(crate::failure("the screen could not be shown")))
+            (
+                Some(stream),
+                Err(crate::failure("the screen could not be shown")),
+            )
         } else {
             match announce(&node, &title) {
                 Ok(number) => {
@@ -249,7 +261,9 @@ pub async fn stream_stop(app: AppHandle) {
 
 pub fn spawn(node: Node, app: AppHandle) {
     let showing = app.state::<Arc<Showing>>().inner().clone();
-    showing.in_voice.store(node.state().voice.is_some(), Ordering::Relaxed);
+    showing
+        .in_voice
+        .store(node.state().voice.is_some(), Ordering::Relaxed);
     // A graphics card's encoder that took the program down when it was tried is
     // remembered here, and left alone until the next version.
     tincan_video::encode::keep_verdicts(
@@ -305,37 +319,40 @@ pub fn spawn(node: Node, app: AppHandle) {
     // Looking for a game in full screen, only while there is a channel to show it to.
     if tincan_video::supported() {
         let looking = showing.clone();
-        let games = std::thread::Builder::new().name("tincan-games".into()).spawn(move || {
-            let showing = looking;
-            let mut detector: Option<Detector> = None;
-            loop {
-                // Parked, not asleep, so that closing the program does not wait for it.
-                let until = Instant::now() + LOOK_EVERY;
-                while !showing.quit.load(Ordering::Relaxed) {
-                    match until.checked_duration_since(Instant::now()) {
-                        Some(left) if !left.is_zero() => std::thread::park_timeout(left),
-                        _ => break,
+        let games = std::thread::Builder::new()
+            .name("tincan-games".into())
+            .spawn(move || {
+                let showing = looking;
+                let mut detector: Option<Detector> = None;
+                loop {
+                    // Parked, not asleep, so that closing the program does not wait for it.
+                    let until = Instant::now() + LOOK_EVERY;
+                    while !showing.quit.load(Ordering::Relaxed) {
+                        match until.checked_duration_since(Instant::now()) {
+                            Some(left) if !left.is_zero() => std::thread::park_timeout(left),
+                            _ => break,
+                        }
+                    }
+                    if showing.quit.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let found = if showing.in_voice.load(Ordering::Relaxed) {
+                        if detector.is_none() {
+                            detector = Detector::new().ok();
+                        }
+                        detector.as_mut().and_then(|d| d.poll())
+                    } else {
+                        detector = None;
+                        None
+                    };
+                    let mut game = lock(&showing.game);
+                    if *game != found {
+                        *game = found;
+                        let _ =
+                            app.emit(EVENT, json!({ "type": "game", "game": game_view(&game) }));
                     }
                 }
-                if showing.quit.load(Ordering::Relaxed) {
-                    return;
-                }
-                let found = if showing.in_voice.load(Ordering::Relaxed) {
-                    if detector.is_none() {
-                        detector = Detector::new().ok();
-                    }
-                    detector.as_mut().and_then(|d| d.poll())
-                } else {
-                    detector = None;
-                    None
-                };
-                let mut game = lock(&showing.game);
-                if *game != found {
-                    *game = found;
-                    let _ = app.emit(EVENT, json!({ "type": "game", "game": game_view(&game) }));
-                }
-            }
-        });
+            });
         match games {
             Ok(games) => *lock(&showing.games) = Some(games),
             Err(err) => tracing::warn!("could not start looking for games: {err}"),

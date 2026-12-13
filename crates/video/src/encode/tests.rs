@@ -14,7 +14,11 @@ fn picture(width: usize, height: usize, stride: usize, step: usize) -> Vec<u8> {
     for (y, row) in frame.chunks_mut(stride).enumerate() {
         for (x, pixel) in row[..width * 4].chunks_exact_mut(4).enumerate() {
             let inside = (x + width - step * 4) % width < 64 && (40..104).contains(&y);
-            let colour = if inside { [40, 200, 250] } else { [(x / 4) as u8, (y / 2) as u8, 90] };
+            let colour = if inside {
+                [40, 200, 250]
+            } else {
+                [(x / 4) as u8, (y / 2) as u8, 90]
+            };
             pixel[..3].copy_from_slice(&colour);
         }
     }
@@ -35,7 +39,10 @@ fn off(plane: &[u8], stride: usize, sent: &[u8], width: usize) -> f64 {
 #[test]
 fn what_is_encoded_decodes_to_the_same_picture() {
     let (w, h) = (640, 360);
-    let mut encoders = vec![Encoder::software(w, h, 60, 1).unwrap(), Encoder::software(w, h, 60, 4).unwrap()];
+    let mut encoders = vec![
+        Encoder::software(w, h, 60, 1).unwrap(),
+        Encoder::software(w, h, 60, 4).unwrap(),
+    ];
     if hardware() {
         let encoder = Encoder::new(w, h, 60, 1).unwrap();
         assert!(encoder.is_hardware(), "{}", encoder.description());
@@ -50,10 +57,14 @@ fn what_is_encoded_decodes_to_the_same_picture() {
         let mut shown = 0;
         for step in 0..30 {
             let pixels = picture(w, h, w * 4, step);
-            let planes = converter.convert(&Frame::new(&pixels, w, h, w * 4).unwrap(), 1440).unwrap();
+            let planes = converter
+                .convert(&Frame::new(&pixels, w, h, w * 4).unwrap(), 1440)
+                .unwrap();
             // The first is a key frame without asking; another is asked for midway.
             let ts = step as u64 * 16_667;
-            let Some(Encoded { key, ts: at, data }) = encoder.encode(planes, ts, step == 20).unwrap() else {
+            let Some(Encoded { key, ts: at, data }) =
+                encoder.encode(planes, ts, step == 20).unwrap()
+            else {
                 continue;
             };
             assert_eq!(at, ts);
@@ -71,8 +82,16 @@ fn what_is_encoded_decodes_to_the_same_picture() {
             let (ys, us, vs) = decoded.strides();
             let mean = off(decoded.y(), ys, planes.y(), w);
             assert!(mean < 6.0, "frame {step} is off by {mean:.1} a pixel");
-            let mean = off(decoded.u(), us, planes.u(), w / 2).max(off(decoded.v(), vs, planes.v(), w / 2));
-            assert!(mean < 6.0, "frame {step} is off in colour by {mean:.1} a pixel");
+            let mean = off(decoded.u(), us, planes.u(), w / 2).max(off(
+                decoded.v(),
+                vs,
+                planes.v(),
+                w / 2,
+            ));
+            assert!(
+                mean < 6.0,
+                "frame {step} is off in colour by {mean:.1} a pixel"
+            );
         }
         assert_eq!(keys, 2);
         assert!(shown >= 25, "only {shown} frames came out");
@@ -88,7 +107,12 @@ fn the_card_converts_colours_as_we_do() {
         println!("no graphics card here that converts colours: nothing was tried");
         return;
     }
-    for colour in [[0u8, 255, 0, 255], [255, 0, 0, 255], [30, 60, 220, 255], [255, 255, 255, 255]] {
+    for colour in [
+        [0u8, 255, 0, 255],
+        [255, 0, 0, 255],
+        [30, 60, 220, 255],
+        [255, 255, 255, 255],
+    ] {
         let pixels: Vec<u8> = colour.iter().copied().cycle().take(w * h * 4).collect();
         let frame = Frame::new(&pixels, w, h, w * 4).unwrap();
         let mut converter = Converter::new(1);
@@ -97,9 +121,14 @@ fn the_card_converts_colours_as_we_do() {
         let mut decoder = Decoder::new().unwrap();
         let mut decoded = None;
         for step in 0..5 {
-            let encoded = encoder.encode_bgra(frame, step * 16_667, false).unwrap().unwrap();
+            let encoded = encoder
+                .encode_bgra(frame, step * 16_667, false)
+                .unwrap()
+                .unwrap();
             if let Some(picture) = decoder.decode(encoded.data).unwrap() {
-                let middle = |plane: &[u8], stride: usize, w: usize, h: usize| plane[stride * (h / 2) + w / 2] as i32;
+                let middle = |plane: &[u8], stride: usize, w: usize, h: usize| {
+                    plane[stride * (h / 2) + w / 2] as i32
+                };
                 let (ys, us, vs) = picture.strides();
                 decoded = Some([
                     middle(picture.y(), ys, w, h),
@@ -109,9 +138,16 @@ fn the_card_converts_colours_as_we_do() {
             }
         }
         let got = decoded.expect("nothing decoded");
-        let want = [planes.y()[0] as i32, planes.u()[0] as i32, planes.v()[0] as i32];
+        let want = [
+            planes.y()[0] as i32,
+            planes.u()[0] as i32,
+            planes.v()[0] as i32,
+        ];
         for (got, want) in got.iter().zip(want) {
-            assert!((got - want).abs() <= 3, "{colour:?} came out {got:?}, not {want:?}");
+            assert!(
+                (got - want).abs() <= 3,
+                "{colour:?} came out {got:?}, not {want:?}"
+            );
         }
     }
 }
@@ -135,7 +171,10 @@ fn the_card_takes_the_screen_row_for_row() {
         let pixels = picture(w, h, stride, step);
         let frame = Frame::new(&pixels, w, h, stride).unwrap();
         let planes = converter.convert(&frame, 1440).unwrap();
-        let encoded = encoder.encode_bgra(frame, step as u64 * 16_667, false).unwrap().unwrap();
+        let encoded = encoder
+            .encode_bgra(frame, step as u64 * 16_667, false)
+            .unwrap()
+            .unwrap();
         let Some(decoded) = decoder.decode(encoded.data).unwrap() else {
             continue;
         };
@@ -144,8 +183,16 @@ fn the_card_takes_the_screen_row_for_row() {
         let (ys, us, vs) = decoded.strides();
         let mean = off(decoded.y(), ys, planes.y(), size.0);
         assert!(mean < 6.0, "frame {step} is off by {mean:.1} a pixel");
-        let mean = off(decoded.u(), us, planes.u(), size.0 / 2).max(off(decoded.v(), vs, planes.v(), size.0 / 2));
-        assert!(mean < 6.0, "frame {step} is off in colour by {mean:.1} a pixel");
+        let mean = off(decoded.u(), us, planes.u(), size.0 / 2).max(off(
+            decoded.v(),
+            vs,
+            planes.v(),
+            size.0 / 2,
+        ));
+        assert!(
+            mean < 6.0,
+            "frame {step} is off in colour by {mean:.1} a pixel"
+        );
     }
     assert!(shown >= 10, "only {shown} frames came out");
 }
@@ -167,7 +214,9 @@ fn overlapped_pictures_come_one_call_late_on_the_card() {
     let mut shown = 0;
     for step in 0..30u64 {
         let pixels = picture(w, h, w * 4, step as usize);
-        let planes = converter.convert(&Frame::new(&pixels, w, h, w * 4).unwrap(), 1440).unwrap();
+        let planes = converter
+            .convert(&Frame::new(&pixels, w, h, w * 4).unwrap(), 1440)
+            .unwrap();
         let encoded = encoder.encode(planes, step * 1000, step == 10).unwrap();
         if step == 0 {
             assert!(encoded.is_none());
@@ -178,7 +227,10 @@ fn overlapped_pictures_come_one_call_late_on_the_card() {
         assert_eq!(encoded.key, step == 1 || step == 11, "call {step}");
         shown += decoder.decode(encoded.data).unwrap().is_some() as usize;
     }
-    let last = encoder.set_overlapped(false).unwrap().expect("the last picture");
+    let last = encoder
+        .set_overlapped(false)
+        .unwrap()
+        .expect("the last picture");
     assert_eq!(last.ts, 29_000);
     shown += decoder.decode(last.data).unwrap().is_some() as usize;
     assert!(shown >= 28, "only {shown} decoded");

@@ -5,13 +5,16 @@ use windows::{
     core::PWSTR,
     Win32::{
         Foundation::{CloseHandle, HWND, RECT},
-        Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST},
+        Graphics::Gdi::{
+            GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        },
         System::Threading::{
-            OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+            OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+            PROCESS_QUERY_LIMITED_INFORMATION,
         },
         UI::WindowsAndMessaging::{
-            GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
-            IsWindow, GWL_STYLE, WS_CAPTION,
+            GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowTextW,
+            GetWindowThreadProcessId, IsWindow, GWL_STYLE, WS_CAPTION,
         },
     },
 };
@@ -59,7 +62,14 @@ fn in_front() -> Option<(isize, Game)> {
         let mut class = [0u16; 128];
         let len = GetClassNameW(window, &mut class).max(0) as usize;
         let class = String::from_utf16_lossy(&class[..len]);
-        if ["Progman", "WorkerW", "Shell_TrayWnd", "Windows.UI.Core.CoreWindow"].contains(&class.as_str()) {
+        if [
+            "Progman",
+            "WorkerW",
+            "Shell_TrayWnd",
+            "Windows.UI.Core.CoreWindow",
+        ]
+        .contains(&class.as_str())
+        {
             return None;
         }
         let mut rect = RECT::default();
@@ -73,7 +83,10 @@ fn in_front() -> Option<(isize, Game)> {
             return None;
         }
         let screen = info.rcMonitor;
-        let covers = rect.left <= screen.left && rect.top <= screen.top && rect.right >= screen.right && rect.bottom >= screen.bottom;
+        let covers = rect.left <= screen.left
+            && rect.top <= screen.top
+            && rect.right >= screen.right
+            && rect.bottom >= screen.bottom;
         if !covers {
             return None;
         }
@@ -103,11 +116,21 @@ fn program_name(pid: u32) -> Option<String> {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut path = [0u16; 1024];
         let mut len = path.len() as u32;
-        let found = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(path.as_mut_ptr()), &mut len);
+        let found = QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(path.as_mut_ptr()),
+            &mut len,
+        );
         let _ = CloseHandle(process);
         found.ok()?;
         let path = String::from_utf16_lossy(&path[..len as usize]);
         let file = path.rsplit(['\\', '/']).next()?;
-        Some(file.strip_suffix(".exe").or_else(|| file.strip_suffix(".EXE")).unwrap_or(file).to_string())
+        Some(
+            file.strip_suffix(".exe")
+                .or_else(|| file.strip_suffix(".EXE"))
+                .unwrap_or(file)
+                .to_string(),
+        )
     }
 }

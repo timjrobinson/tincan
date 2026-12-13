@@ -14,13 +14,19 @@ use crate::{
 pub enum LinkMsg {
     /// A new device presenting the one-time code it was shown. Answered with `Grant` or
     /// `Refused`.
-    Claim { token: [u8; 16] },
+    Claim {
+        token: [u8; 16],
+    },
     /// The profile key, which makes the new device one of this person's.
-    Grant { profile: SecretBytes },
+    Grant {
+        profile: SecretBytes,
+    },
     Refused,
     /// First frame each way on a lasting connection. The person's first device is its own
     /// proof; the others show a certificate.
-    Hello { cert: Option<DeviceCert> },
+    Hello {
+        cert: Option<DeviceCert>,
+    },
     State(ProfileState),
     /// Something only a chatroom's owner can do, asked of another of their devices. Answered
     /// with `Done`. Version 0.3 drops the connection on these two, so they are only sent to
@@ -30,10 +36,16 @@ pub enum LinkMsg {
         room: RoomId,
         cmd: OwnerCmd,
     },
-    Done { id: u64, error: Option<String> },
+    Done {
+        id: u64,
+        error: Option<String>,
+    },
     /// The room-key events a device holds, sent when its count of them matches another's
     /// and its digest of them does not: somewhere the two differ.
-    RoomLog { room: RoomId, events: Vec<SignedEvent> },
+    RoomLog {
+        room: RoomId,
+        events: Vec<SignedEvent>,
+    },
 }
 
 impl LinkMsg {
@@ -117,15 +129,28 @@ pub struct JoinAsk {
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum OwnerCmd {
-    Approve { requester: DeviceId },
-    Deny { requester: DeviceId },
+    Approve {
+        requester: DeviceId,
+    },
+    Deny {
+        requester: DeviceId,
+    },
     /// `member` is a person: every device of theirs goes.
-    Remove { member: PersonId, purge: bool },
-    Channel { kind: ChannelKind, name: String },
+    Remove {
+        member: PersonId,
+        purge: bool,
+    },
+    Channel {
+        kind: ChannelKind,
+        name: String,
+    },
     /// Two different room events were signed with the same number, by two of the owner's
     /// devices out of touch with each other. Members hold one or the other, so what both
     /// say is said again, after everything else, for everyone.
-    Heal { a: SignedEvent, b: SignedEvent },
+    Heal {
+        a: SignedEvent,
+        b: SignedEvent,
+    },
 }
 
 #[cfg(test)]
@@ -141,7 +166,11 @@ mod tests {
             _Grant,
             _Refused,
             _Hello,
-            State(Option<(String, u64)>, Vec<(RoomId, bool, u64)>, Vec<DeviceId>),
+            State(
+                Option<(String, u64)>,
+                Vec<(RoomId, bool, u64)>,
+                Vec<DeviceId>,
+            ),
         }
         let room = SecretKey::generate();
         let id = RoomId::from_key(room.public());

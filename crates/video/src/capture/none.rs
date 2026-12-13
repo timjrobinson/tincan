@@ -18,12 +18,16 @@ pub struct Capturer;
 
 impl Capturer {
     pub fn open(_source: &str) -> Result<Self> {
-        Err(Error::unsupported("showing the screen is not built for this system yet"))
+        Err(Error::unsupported(
+            "showing the screen is not built for this system yet",
+        ))
     }
 }
 
 impl super::Screen for Capturer {
     fn frame(&mut self) -> Result<Frame<'_>> {
-        Err(Error::unsupported("showing the screen is not built for this system yet"))
+        Err(Error::unsupported(
+            "showing the screen is not built for this system yet",
+        ))
     }
 }

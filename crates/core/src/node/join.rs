@@ -38,7 +38,11 @@ impl Inner {
     }
 
     /// Owner side of a join request arriving on the room's endpoint.
-    pub(super) async fn accept_join(self: &Arc<Self>, room: &Arc<Room>, conn: Connection) -> Result<()> {
+    pub(super) async fn accept_join(
+        self: &Arc<Self>,
+        room: &Arc<Room>,
+        conn: Connection,
+    ) -> Result<()> {
         let requester = DeviceId::from_key(conn.remote_id());
         let starting = self.begin_handshake(requester)?;
         let (mut send, req) = timeout(HANDSHAKE_TIMEOUT, async {
@@ -68,7 +72,10 @@ impl Inner {
         // is in: only the holder of that key could have signed the other's certificate.
         let known = {
             let st = lock(&room.state);
-            let proven = st.devices_of(&person).iter().any(|d| st.person_of(d) == person);
+            let proven = st
+                .devices_of(&person)
+                .iter()
+                .any(|d| st.person_of(d) == person);
             !st.is_active(&requester)
                 && st.person_active(&person)
                 && (!person.is_device(&requester) || proven)
@@ -112,10 +119,12 @@ impl Inner {
                         .any(|r| r.person == person && r.requester != requester);
                 let declined = {
                     let declined = lock(&room.declined);
-                    declined.contains(&requester.as_asker()) || declined.contains(&person.as_asker())
+                    declined.contains(&requester.as_asker())
+                        || declined.contains(&person.as_asker())
                 };
-                let has_code = lock(&room.invite)
-                    .is_none_or(|token| req.token.is_some_and(|theirs| same_token(&theirs, &token)));
+                let has_code = lock(&room.invite).is_none_or(|token| {
+                    req.token.is_some_and(|theirs| same_token(&theirs, &token))
+                });
                 let open = room.accepting.load(Ordering::Relaxed);
                 if declined {
                     // The owner has answered this one. They are not asked again.
@@ -138,7 +147,12 @@ impl Inner {
                     // A full list gives up its oldest request: whoever is still asking
                     // asks again within seconds, and whoever is not makes way.
                     let evicted = (!asked && st.join_requests.len() >= MAX_JOIN_REQUESTS)
-                        .then(|| st.join_requests.iter().min_by_key(|r| r.ts).map(|r| r.requester))
+                        .then(|| {
+                            st.join_requests
+                                .iter()
+                                .min_by_key(|r| r.ts)
+                                .map(|r| r.requester)
+                        })
                         .flatten();
                     {
                         let store = lock(&self.store);
@@ -153,7 +167,11 @@ impl Inner {
                         st.join_requests.retain(|r| r.requester != old);
                         lock(&room.waiters).remove(&old);
                     }
-                    match st.join_requests.iter_mut().find(|r| r.requester == requester) {
+                    match st
+                        .join_requests
+                        .iter_mut()
+                        .find(|r| r.requester == requester)
+                    {
                         Some(r) => {
                             r.name = row.name;
                             r.person = row.person;
@@ -237,7 +255,12 @@ impl Inner {
     }
 
     /// Settles a join request: forgets it and answers anyone still waiting on it.
-    pub(super) fn close_request(&self, room: &Room, requester: &DeviceId, reply: JoinReply) -> Result<()> {
+    pub(super) fn close_request(
+        &self,
+        room: &Room,
+        requester: &DeviceId,
+        reply: JoinReply,
+    ) -> Result<()> {
         lock(&self.store).delete_join_request(&room.id, requester)?;
         lock(&room.state)
             .join_requests
@@ -264,9 +287,12 @@ impl Inner {
     pub(super) async fn try_join(self: &Arc<Self>, room: &Arc<Room>) -> Result<()> {
         let name = self.require_name()?;
         ensure!(!room.is_closed(), "this chatroom has been left");
-        let conn = timeout(CONNECT_TIMEOUT, self.endpoint.connect(room.id.key(), ALPN_JOIN))
-            .await
-            .context("timed out")??;
+        let conn = timeout(
+            CONNECT_TIMEOUT,
+            self.endpoint.connect(room.id.key(), ALPN_JOIN),
+        )
+        .await
+        .context("timed out")??;
         let (mut send, mut recv) = conn.open_bi().await?;
         let cert = lock(&self.identity).cert.clone();
         let token = *lock(&room.invite);

@@ -37,7 +37,9 @@ async fn a_password_is_asked_for_at_start() {
     // The same device, still holding its chatroom's key.
     assert_eq!(a.id(), id);
     assert!(room(&a, &code).is_owner);
-    a.create_channel(&code, ChannelKind::Text, "still-mine").await.unwrap();
+    a.create_channel(&code, ChannelKind::Text, "still-mine")
+        .await
+        .unwrap();
     a.set_password(Some("hunter2"), None).await.unwrap();
     a.shutdown().await;
     drop(a);

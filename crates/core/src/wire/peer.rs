@@ -13,9 +13,14 @@ use crate::{
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum PeerMsg {
     /// First frame in each direction: which room, and proof that the sender belongs to it.
-    Hello { room: RoomId, admit: SignedEvent },
+    Hello {
+        room: RoomId,
+        admit: SignedEvent,
+    },
     /// For each author, the next sequence number the sender is missing.
-    Have { heads: Vec<(Author, u64)> },
+    Have {
+        heads: Vec<(Author, u64)>,
+    },
     Events(Vec<SignedEvent>),
     /// The sender's voice state in this room. Never stored or forwarded.
     Voice {
@@ -48,10 +53,18 @@ impl PeerMsg {
 #[derive(Deserialize)]
 #[allow(dead_code)]
 enum PeerMsgV4 {
-    Hello { room: RoomId, admit: SignedEvent },
-    Have { heads: Vec<(Author, u64)> },
+    Hello {
+        room: RoomId,
+        admit: SignedEvent,
+    },
+    Have {
+        heads: Vec<(Author, u64)>,
+    },
     Events(Vec<SignedEvent>),
-    Voice { channel: Option<ChannelId>, muted: bool },
+    Voice {
+        channel: Option<ChannelId>,
+        muted: bool,
+    },
 }
 
 /// The one frame that asks to watch what a member is showing of their screen, on a stream
@@ -131,7 +144,13 @@ pub struct VoiceNote {
 }
 
 impl VoiceNote {
-    fn bytes(room: &RoomId, device: &DeviceId, channel: Option<ChannelId>, muted: bool, stamp: u64) -> Vec<u8> {
+    fn bytes(
+        room: &RoomId,
+        device: &DeviceId,
+        channel: Option<ChannelId>,
+        muted: bool,
+        stamp: u64,
+    ) -> Vec<u8> {
         let mut buf = [VOICE_DOMAIN, room.as_bytes(), device.as_bytes()].concat();
         buf.push(channel.is_some() as u8);
         buf.extend_from_slice(&channel.unwrap_or(0).to_le_bytes());
@@ -140,7 +159,13 @@ impl VoiceNote {
         buf
     }
 
-    pub fn create(room: &RoomId, key: &SecretKey, channel: Option<ChannelId>, muted: bool, stamp: u64) -> Self {
+    pub fn create(
+        room: &RoomId,
+        key: &SecretKey,
+        channel: Option<ChannelId>,
+        muted: bool,
+        stamp: u64,
+    ) -> Self {
         let device = DeviceId::from_key(key.public());
         Self {
             device,
@@ -185,11 +210,23 @@ mod tests {
             _Hello,
             _Have,
             _Events,
-            Voice { channel: Option<ChannelId>, muted: bool },
+            Voice {
+                channel: Option<ChannelId>,
+                muted: bool,
+            },
         }
         // What 0.4 sends stops after `muted`.
-        let old = postcard::to_stdvec(&Old::Voice { channel: Some(3), muted: true }).unwrap();
-        let PeerMsg::Voice { channel, muted, stream } = PeerMsg::decode(&old).unwrap() else {
+        let old = postcard::to_stdvec(&Old::Voice {
+            channel: Some(3),
+            muted: true,
+        })
+        .unwrap();
+        let PeerMsg::Voice {
+            channel,
+            muted,
+            stream,
+        } = PeerMsg::decode(&old).unwrap()
+        else {
             panic!("not a voice state");
         };
         assert_eq!((channel, muted, stream), (Some(3), true, None));
@@ -207,6 +244,9 @@ mod tests {
         // The request to watch can not be taken for a request for an image.
         assert!(postcard::from_bytes::<BlobRequest>(WATCH_REQUEST).is_err());
         assert_eq!(read_video_head(&video_head(77, true, 9)), (77, true, 9));
-        assert_eq!(read_video_head(&video_head(0, false, u64::MAX)), (0, false, u64::MAX));
+        assert_eq!(
+            read_video_head(&video_head(0, false, u64::MAX)),
+            (0, false, u64::MAX)
+        );
     }
 }

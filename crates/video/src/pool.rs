@@ -178,7 +178,10 @@ mod tests {
                     pool.run(count, &|index| {
                         done[index].fetch_add(1, Ordering::Relaxed);
                     });
-                    assert!(done.iter().all(|n| n.load(Ordering::Relaxed) == 1), "{threads} threads, {count} parts");
+                    assert!(
+                        done.iter().all(|n| n.load(Ordering::Relaxed) == 1),
+                        "{threads} threads, {count} parts"
+                    );
                 }
             }
         }

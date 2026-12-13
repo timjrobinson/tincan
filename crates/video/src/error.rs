@@ -41,7 +41,9 @@ impl Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Capture(message) | Self::Unsupported(message) | Self::Encoder { message, .. } => f.write_str(message),
+            Self::Capture(message) | Self::Unsupported(message) | Self::Encoder { message, .. } => {
+                f.write_str(message)
+            }
         }
     }
 }

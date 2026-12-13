@@ -29,7 +29,10 @@ impl Store {
         author: &Author,
         seq: u64,
     ) -> Result<Option<SignedEvent>> {
-        Ok(self.events_from(room, author, seq, 1)?.into_iter().find(|ev| ev.seq == seq))
+        Ok(self
+            .events_from(room, author, seq, 1)?
+            .into_iter()
+            .find(|ev| ev.seq == seq))
     }
 
     /// Puts an event in the place of the one stored under its number.
@@ -71,7 +74,12 @@ impl Store {
              ORDER BY seq LIMIT ?",
         )?;
         let rows = stmt.query_map(
-            params![room.as_bytes(), author.as_bytes(), from as i64, limit as i64],
+            params![
+                room.as_bytes(),
+                author.as_bytes(),
+                from as i64,
+                limit as i64
+            ],
             |r| r.get::<_, Vec<u8>>(0),
         )?;
         let mut out = Vec::new();

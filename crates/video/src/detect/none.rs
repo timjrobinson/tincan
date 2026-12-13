@@ -7,7 +7,9 @@ pub struct Front;
 
 impl Front {
     pub fn new() -> Result<Self> {
-        Err(Error::unsupported("showing the screen is not built for this system yet"))
+        Err(Error::unsupported(
+            "showing the screen is not built for this system yet",
+        ))
     }
 }
 

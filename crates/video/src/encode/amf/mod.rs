@@ -80,8 +80,10 @@ fn load() -> Result<Lib> {
     // SAFETY: the driver's own library, loaded by name from the system's own folder
     // (`loader::open`), and `AMFInit` has the signature its header gives.
     unsafe {
-        let library = loader::open(LIBRARY).map_err(|_| anyhow!("no AMD encoder on this computer"))?;
-        let init: unsafe extern "C" fn(u64, *mut *mut sys::AMFFactory) -> sys::AMF_RESULT = *library.get(b"AMFInit\0")?;
+        let library =
+            loader::open(LIBRARY).map_err(|_| anyhow!("no AMD encoder on this computer"))?;
+        let init: unsafe extern "C" fn(u64, *mut *mut sys::AMFFactory) -> sys::AMF_RESULT =
+            *library.get(b"AMFInit\0")?;
         let mut factory = ptr::null_mut();
         if init(VERSION, &mut factory) != sys::AMF_OK || factory.is_null() {
             bail!("the AMD encoder would not start");
@@ -103,7 +105,9 @@ pub fn problem() -> Option<String> {
             if let Err(err) = lib() {
                 return Some(format!("{err:#}"));
             }
-            probe::problem("amf", |w, h, fps| Ok(Box::new(Encoder::new(w, h, fps)?) as Box<dyn Backend>))
+            probe::problem("amf", |w, h, fps| {
+                Ok(Box::new(Encoder::new(w, h, fps)?) as Box<dyn Backend>)
+            })
         })
         .clone()
 }
@@ -179,14 +183,23 @@ impl Encoder {
         // From here `Drop` gives back whatever has been made. A call that says it
         // worked and gives nothing is a failure all the same: every use of what it
         // gave goes through that pointer.
-        ok(call!(lib.factory, CreateContext(&mut encoder.context)), "CreateContext")?;
+        ok(
+            call!(lib.factory, CreateContext(&mut encoder.context)),
+            "CreateContext",
+        )?;
         if encoder.context.is_null() {
             bail!("the AMD encoder gave no context");
         }
-        ok(call!(encoder.context, InitDX11(ptr::null_mut(), sys::AMF_DX11_0)), "InitDX11")?;
+        ok(
+            call!(encoder.context, InitDX11(ptr::null_mut(), sys::AMF_DX11_0)),
+            "InitDX11",
+        )?;
         let name = wide("AMFVideoEncoderVCE_AVC");
         ok(
-            call!(lib.factory, CreateComponent(encoder.context, name.as_ptr(), &mut encoder.encoder)),
+            call!(
+                lib.factory,
+                CreateComponent(encoder.context, name.as_ptr(), &mut encoder.encoder)
+            ),
             "CreateComponent",
         )?;
         if encoder.encoder.is_null() {
@@ -207,10 +220,16 @@ impl Encoder {
         // The usage comes first: it sets everything else to what suits it. Without these
         // the stream would not be the one wanted, so a refusal ends it.
         let needed = [
-            ("Usage", int(sys::AMF_VIDEO_ENCODER_USAGE_LOW_LATENCY as i64)),
+            (
+                "Usage",
+                int(sys::AMF_VIDEO_ENCODER_USAGE_LOW_LATENCY as i64),
+            ),
             ("FrameSize", picture),
             ("FrameRate", pace),
-            ("RateControlMethod", int(sys::AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD_CBR as i64)),
+            (
+                "RateControlMethod",
+                int(sys::AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD_CBR as i64),
+            ),
             ("TargetBitrate", int(bitrate)),
             // No key frames but the ones asked for, which is also what lets them be
             // asked for.
@@ -248,21 +267,33 @@ impl Encoder {
         ];
         for (name, value) in needed {
             let property = wide(name);
-            ok(call!(encoder.encoder, SetProperty(property.as_ptr(), value)), name)?;
+            ok(
+                call!(encoder.encoder, SetProperty(property.as_ptr(), value)),
+                name,
+            )?;
         }
         for (name, value) in wished {
             let property = wide(name);
             call!(encoder.encoder, SetProperty(property.as_ptr(), value));
         }
         ok(
-            call!(encoder.encoder, Init(sys::AMF_SURFACE_NV12, width as i32, height as i32)),
+            call!(
+                encoder.encoder,
+                Init(sys::AMF_SURFACE_NV12, width as i32, height as i32)
+            ),
             "Init",
         )?;
         Ok(encoder)
     }
 
     /// Copies the picture into the surface, as NV12, and gives it to the encoder.
-    fn hand_over(&mut self, surface: *mut sys::AMFSurface, picture: &Planes, ts: u64, key: bool) -> Result<()> {
+    fn hand_over(
+        &mut self,
+        surface: *mut sys::AMFSurface,
+        picture: &Planes,
+        ts: u64,
+        key: bool,
+    ) -> Result<()> {
         let (w, h) = self.size;
         let (luma, chroma) = (call!(surface, GetPlaneAt(0)), call!(surface, GetPlaneAt(1)));
         if luma.is_null() || chroma.is_null() {
@@ -290,19 +321,29 @@ impl Encoder {
             && uv_wide >= w / 2
             && uv_high >= h / 2;
         let room = |pitch: usize, rows: usize| pitch.checked_mul(rows - 1)?.checked_add(w);
-        let (Some(y_room), Some(uv_room), true) = (room(y_pitch, h), room(uv_pitch, h / 2), fits) else {
+        let (Some(y_room), Some(uv_room), true) = (room(y_pitch, h), room(uv_pitch, h / 2), fits)
+        else {
             bail!("the AMD encoder wants its pictures in a form this cannot make");
         };
         // SAFETY: each plane is at least as many rows as are written, `pitch` bytes
         // apart and at least `w` bytes wide, as just checked, so each holds the bytes
         // claimed here, and the two planes are different memory. `write_nv12` refuses
         // to write outside the slices it is given.
-        let (luma, chroma) = unsafe { (slice::from_raw_parts_mut(y, y_room), slice::from_raw_parts_mut(uv, uv_room)) };
+        let (luma, chroma) = unsafe {
+            (
+                slice::from_raw_parts_mut(y, y_room),
+                slice::from_raw_parts_mut(uv, uv_room),
+            )
+        };
         picture.write_nv12(luma, y_pitch, chroma, uv_pitch, w, h)?;
         call!(surface, SetPts(ts as i64));
         if key {
             let kind = int(sys::AMF_VIDEO_ENCODER_PICTURE_TYPE_IDR as i64);
-            for (name, value) in [("ForcePictureType", kind), ("InsertSPS", flag(true)), ("InsertPPS", flag(true))] {
+            for (name, value) in [
+                ("ForcePictureType", kind),
+                ("InsertSPS", flag(true)),
+                ("InsertPPS", flag(true)),
+            ] {
                 let property = wide(name);
                 ok(call!(surface, SetProperty(property.as_ptr(), value)), name)?;
             }
@@ -318,7 +359,6 @@ impl Encoder {
             thread::sleep(Duration::from_millis(1));
         }
     }
-
 }
 
 impl Backend for Encoder {
@@ -339,7 +379,13 @@ impl Backend for Encoder {
         ok(
             call!(
                 self.context,
-                AllocSurface(sys::AMF_MEMORY_HOST, sys::AMF_SURFACE_NV12, w as i32, h as i32, &mut surface)
+                AllocSurface(
+                    sys::AMF_MEMORY_HOST,
+                    sys::AMF_SURFACE_NV12,
+                    w as i32,
+                    h as i32,
+                    &mut surface
+                )
             ),
             "AllocSurface",
         )?;
@@ -370,13 +416,19 @@ impl Backend for Encoder {
             thread::sleep(Duration::from_millis(1));
         }
         let mut buffer: *mut sys::AMFBuffer = ptr::null_mut();
-        let result = call!(data, QueryInterface(&BUFFER, ptr::from_mut(&mut buffer).cast::<*mut c_void>()));
+        let result = call!(
+            data,
+            QueryInterface(&BUFFER, ptr::from_mut(&mut buffer).cast::<*mut c_void>())
+        );
         call!(data, Release());
         ok(result, "QueryInterface")?;
         if buffer.is_null() {
             bail!("the AMD encoder gave a result with nothing in it");
         }
-        let (bytes, length) = (call!(buffer, GetNative()).cast::<u8>(), call!(buffer, GetSize()));
+        let (bytes, length) = (
+            call!(buffer, GetNative()).cast::<u8>(),
+            call!(buffer, GetSize()),
+        );
         out.clear();
         if !bytes.is_null() {
             // SAFETY: the buffer holds `length` bytes there until it is released.

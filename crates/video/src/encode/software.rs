@@ -4,7 +4,10 @@
 
 use anyhow::{anyhow, bail, Result};
 use openh264::{
-    encoder::{BitRate, Complexity, EncoderConfig, FrameRate, FrameType, RateControlMode, UsageType, VuiConfig},
+    encoder::{
+        BitRate, Complexity, EncoderConfig, FrameRate, FrameType, RateControlMode, UsageType,
+        VuiConfig,
+    },
     formats::YUVSlices,
     OpenH264API, Timestamp,
 };
@@ -46,9 +49,18 @@ impl Software {
         })
     }
 
-    fn encode(&mut self, picture: &crate::picture::Planes, ts: u64, key: bool) -> Result<Option<Meta>> {
+    fn encode(
+        &mut self,
+        picture: &crate::picture::Planes,
+        ts: u64,
+        key: bool,
+    ) -> Result<Option<Meta>> {
         let (w, h) = self.size;
-        let source = YUVSlices::new((picture.y(), picture.u(), picture.v()), (w, h), (w, w / 2, w / 2));
+        let source = YUVSlices::new(
+            (picture.y(), picture.u(), picture.v()),
+            (w, h),
+            (w, w / 2, w / 2),
+        );
         let mut key = key;
         if !self.sliced {
             self.sliced = true;
@@ -86,18 +98,24 @@ impl Software {
         // take a pointer to exactly this structure.
         unsafe {
             let raw = self.inner.raw_api();
-            if raw.get_option(ENCODER_OPTION_SVC_ENCODE_PARAM_EXT, (&raw mut params).cast()) != 0 {
+            if raw.get_option(
+                ENCODER_OPTION_SVC_ENCODE_PARAM_EXT,
+                (&raw mut params).cast(),
+            ) != 0
+            {
                 return;
             }
             params.iMultipleThreadIdc = self.threads;
             params.sSpatialLayers[0].sSliceArgument.uiSliceMode = SM_FIXEDSLCNUM_SLICE;
             params.sSpatialLayers[0].sSliceArgument.uiSliceNum = self.threads as u32;
             // If it is refused the encoder carries on as it was, on one thread.
-            raw.set_option(ENCODER_OPTION_SVC_ENCODE_PARAM_EXT, (&raw mut params).cast());
+            raw.set_option(
+                ENCODER_OPTION_SVC_ENCODE_PARAM_EXT,
+                (&raw mut params).cast(),
+            );
         }
     }
 }
-
 
 impl Backend for Software {
     fn name(&self) -> &'static str {

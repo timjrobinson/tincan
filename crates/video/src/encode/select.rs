@@ -34,7 +34,11 @@ pub(crate) enum Card {
 
 /// The kinds there are to look for on this system, best known first.
 const CANDIDATES: &[Card] = &[
-    #[cfg(all(feature = "card", any(target_os = "linux", windows), target_pointer_width = "64"))]
+    #[cfg(all(
+        feature = "card",
+        any(target_os = "linux", windows),
+        target_pointer_width = "64"
+    ))]
     Card::Nvidia,
     #[cfg(all(feature = "card", target_os = "linux", target_pointer_width = "64"))]
     Card::Vaapi,
@@ -56,7 +60,11 @@ impl Card {
     /// prove itself (`probe`), and what those find is never looked into again.
     fn problem(self) -> Option<Problem> {
         match self {
-            #[cfg(all(feature = "card", any(target_os = "linux", windows), target_pointer_width = "64"))]
+            #[cfg(all(
+                feature = "card",
+                any(target_os = "linux", windows),
+                target_pointer_width = "64"
+            ))]
             Self::Nvidia => super::nvenc::problem(),
             #[cfg(all(feature = "card", target_os = "linux", target_pointer_width = "64"))]
             Self::Vaapi => super::vaapi::problem().map(Problem::lasting),
@@ -68,10 +76,17 @@ impl Card {
     }
 
     /// An encoder of this kind for one stream.
-    #[cfg_attr(not(all(feature = "card", target_pointer_width = "64")), allow(unused_variables))]
+    #[cfg_attr(
+        not(all(feature = "card", target_pointer_width = "64")),
+        allow(unused_variables)
+    )]
     pub fn open(self, width: usize, height: usize, fps: u32) -> anyhow::Result<Box<dyn Backend>> {
         match self {
-            #[cfg(all(feature = "card", any(target_os = "linux", windows), target_pointer_width = "64"))]
+            #[cfg(all(
+                feature = "card",
+                any(target_os = "linux", windows),
+                target_pointer_width = "64"
+            ))]
             Self::Nvidia => Ok(Box::new(super::nvenc::Encoder::new(width, height, fps)?)),
             #[cfg(all(feature = "card", target_os = "linux", target_pointer_width = "64"))]
             Self::Vaapi => Ok(Box::new(super::vaapi::Encoder::new(width, height, fps)?)),
@@ -147,16 +162,30 @@ impl Search {
     /// Tries what there is to try at `now`: every kind not tried yet, and every kind
     /// whose problem may have passed and was last tried `AGAIN` ago or more, up to the
     /// first that works. A kind that works, or whose problem lasts, is never tried again.
-    fn look(&mut self, candidates: &[Card], now: Instant, try_out: &mut dyn FnMut(Card) -> Option<Problem>) {
+    fn look(
+        &mut self,
+        candidates: &[Card],
+        now: Instant,
+        try_out: &mut dyn FnMut(Card) -> Option<Problem>,
+    ) {
         for (index, &card) in candidates.iter().enumerate() {
             match self.tried.get_mut(index) {
                 None => {
                     let problem = try_out(card);
-                    self.tried.push(Tried { card, problem, at: now });
+                    self.tried.push(Tried {
+                        card,
+                        problem,
+                        at: now,
+                    });
                 }
                 Some(tried) => {
                     let due = now.saturating_duration_since(tried.at) >= AGAIN;
-                    if due && tried.problem.as_ref().is_some_and(|problem| problem.passing) {
+                    if due
+                        && tried
+                            .problem
+                            .as_ref()
+                            .is_some_and(|problem| problem.passing)
+                    {
                         tried.problem = try_out(card);
                         tried.at = now;
                     }
@@ -170,7 +199,10 @@ impl Search {
 
     /// The first kind that works.
     fn card(&self) -> Option<Card> {
-        self.tried.iter().find(|tried| tried.problem.is_none()).map(|tried| tried.card)
+        self.tried
+            .iter()
+            .find(|tried| tried.problem.is_none())
+            .map(|tried| tried.card)
     }
 
     /// What is wrong with each kind that is passed over: those before the one that
@@ -179,7 +211,13 @@ impl Search {
         let reasons: Vec<String> = self
             .tried
             .iter()
-            .map_while(|tried| Some(format!("{}: {}", tried.card.name(), tried.problem.as_ref()?.why)))
+            .map_while(|tried| {
+                Some(format!(
+                    "{}: {}",
+                    tried.card.name(),
+                    tried.problem.as_ref()?.why
+                ))
+            })
             .collect();
         (!reasons.is_empty()).then(|| reasons.join("; "))
     }
@@ -252,7 +290,12 @@ mod tests {
                 None => println!("{}: works", tried.card.name()),
                 Some(problem) => {
                     assert!(!problem.why.is_empty());
-                    println!("{}: {} (passing: {})", tried.card.name(), problem.why, problem.passing);
+                    println!(
+                        "{}: {} (passing: {})",
+                        tried.card.name(),
+                        problem.why,
+                        problem.passing
+                    );
                 }
             }
         }
@@ -280,7 +323,12 @@ mod tests {
     }
 
     /// Looks at `after` seconds with stand-ins for the cards, and says which were tried.
-    fn look(search: &mut Search, start: Instant, after: u64, mut answer: impl FnMut(Card) -> Option<Problem>) -> Vec<Card> {
+    fn look(
+        search: &mut Search,
+        start: Instant,
+        after: u64,
+        mut answer: impl FnMut(Card) -> Option<Problem>,
+    ) -> Vec<Card> {
         let mut asked = Vec::new();
         search.look(BOTH, start + Duration::from_secs(after), &mut |card| {
             asked.push(card);
@@ -300,9 +348,15 @@ mod tests {
             Card::Nvidia => busy(),
             _ => Some(Problem::lasting("no such card")),
         };
-        assert_eq!(look(&mut search, start, 0, none), [Card::Nvidia, Card::Vaapi]);
+        assert_eq!(
+            look(&mut search, start, 0, none),
+            [Card::Nvidia, Card::Vaapi]
+        );
         assert_eq!(search.card(), None);
-        assert_eq!(search.why_not().unwrap(), "NVIDIA: no encoder free; VA-API: AMD or Intel: no such card");
+        assert_eq!(
+            search.why_not().unwrap(),
+            "NVIDIA: no encoder free; VA-API: AMD or Intel: no such card"
+        );
         // Asked again at once and a little later: nothing is tried.
         assert_eq!(look(&mut search, start, 0, none), []);
         assert_eq!(look(&mut search, start, 59, none), []);
@@ -315,7 +369,10 @@ mod tests {
         assert_eq!(search.card(), Some(Card::Nvidia));
         assert_eq!(search.why_not(), None);
         // It works: that stands.
-        assert_eq!(look(&mut search, start, 100_000, |_| panic!("tried again")), []);
+        assert_eq!(
+            look(&mut search, start, 100_000, |_| panic!("tried again")),
+            []
+        );
         assert_eq!(search.card(), Some(Card::Nvidia));
     }
 
@@ -326,9 +383,15 @@ mod tests {
         let mut search = Search { tried: Vec::new() };
         let gone = |_| Some(Problem::lasting("no such card"));
         assert_eq!(look(&mut search, start, 0, gone), BOTH);
-        assert_eq!(look(&mut search, start, 100_000, |_| panic!("tried again")), []);
+        assert_eq!(
+            look(&mut search, start, 100_000, |_| panic!("tried again")),
+            []
+        );
         assert_eq!(search.card(), None);
-        assert!(search.why_not().unwrap().starts_with("NVIDIA: no such card; "));
+        assert!(search
+            .why_not()
+            .unwrap()
+            .starts_with("NVIDIA: no such card; "));
     }
 
     /// While the first kind is busy the next one is used, without being tried twice;
@@ -356,8 +419,12 @@ mod tests {
     #[test]
     fn only_an_error_marked_as_passing_is_tried_again() {
         let plain = anyhow::anyhow!("no NVIDIA encoder on this computer");
-        assert_eq!(Problem::of(&plain), Problem::lasting("no NVIDIA encoder on this computer"));
-        let marked = anyhow::Error::new(Passing("out of memory".into())).context("the card would not start");
+        assert_eq!(
+            Problem::of(&plain),
+            Problem::lasting("no NVIDIA encoder on this computer")
+        );
+        let marked =
+            anyhow::Error::new(Passing("out of memory".into())).context("the card would not start");
         let problem = Problem::of(&marked);
         assert!(problem.passing);
         assert_eq!(problem.why, "the card would not start: out of memory");

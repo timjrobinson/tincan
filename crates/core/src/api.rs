@@ -50,17 +50,33 @@ pub struct Cursor {
 #[serde(tag = "cmd", content = "args", rename_all = "snake_case")]
 pub enum Command {
     GetState {},
-    SetName { name: String },
+    SetName {
+        name: String,
+    },
 
-    CreateRoom { name: String },
-    JoinRoom { code: String },
-    LeaveRoom { room: String },
+    CreateRoom {
+        name: String,
+    },
+    JoinRoom {
+        code: String,
+    },
+    LeaveRoom {
+        room: String,
+    },
     /// Which chatroom the person is looking at, if any.
-    SetFocus { room: Option<String> },
+    SetFocus {
+        room: Option<String>,
+    },
 
     // Only for a chatroom's owner. `requester` is a device, `member` a person.
-    ApproveJoin { room: String, requester: String },
-    DenyJoin { room: String, requester: String },
+    ApproveJoin {
+        room: String,
+        requester: String,
+    },
+    DenyJoin {
+        room: String,
+        requester: String,
+    },
     RemoveMember {
         room: String,
         member: String,
@@ -68,12 +84,27 @@ pub enum Command {
         #[serde(default)]
         purge: bool,
     },
-    CreateChannel { room: String, kind: ChannelKind, name: String },
-    ResetInvite { room: String },
-    SetAccepting { room: String, accepting: bool },
-    ForgetDeclined { room: String },
+    CreateChannel {
+        room: String,
+        kind: ChannelKind,
+        name: String,
+    },
+    ResetInvite {
+        room: String,
+    },
+    SetAccepting {
+        room: String,
+        accepting: bool,
+    },
+    ForgetDeclined {
+        room: String,
+    },
 
-    SendMessage { room: String, channel: ChannelId, text: String },
+    SendMessage {
+        room: String,
+        channel: ChannelId,
+        text: String,
+    },
     SendImage {
         room: String,
         channel: ChannelId,
@@ -92,27 +123,56 @@ pub enum Command {
         before: Option<Cursor>,
         limit: Option<usize>,
     },
-    GetImage { room: String, hash: String },
+    GetImage {
+        room: String,
+        hash: String,
+    },
     /// Asks for an image that was being held back.
-    FetchImage { room: String, hash: String },
+    FetchImage {
+        room: String,
+        hash: String,
+    },
 
-    VoiceJoin { room: String, channel: ChannelId },
+    VoiceJoin {
+        room: String,
+        channel: ChannelId,
+    },
     VoiceLeave {},
-    VoiceSetMuted { muted: bool },
+    VoiceSetMuted {
+        muted: bool,
+    },
 
     LinkStart {},
-    LinkCancel { code: Option<String> },
-    LinkJoin { code: String },
+    LinkCancel {
+        code: Option<String>,
+    },
+    LinkJoin {
+        code: String,
+    },
 
     GetSecurity {},
-    SetPassword { current: Option<String>, new: Option<String> },
+    SetPassword {
+        current: Option<String>,
+        new: Option<String>,
+    },
 
     GetSettings {},
     /// `settings`: an object with any of the fields of `Settings`.
-    SetSettings { settings: Value },
-    SetVolume { person: String, volume: u32 },
-    SetIgnored { person: String, ignored: bool },
-    SetRoomMuted { room: String, muted: bool },
+    SetSettings {
+        settings: Value,
+    },
+    SetVolume {
+        person: String,
+        volume: u32,
+    },
+    SetIgnored {
+        person: String,
+        ignored: bool,
+    },
+    SetRoomMuted {
+        room: String,
+        muted: bool,
+    },
 }
 
 /// Runs the command named `cmd` with the JSON `args` the interface sent.
@@ -121,8 +181,8 @@ pub async fn dispatch(node: &Node, cmd: &str, args: Value) -> Result<Value, ApiE
         Value::Null => json!({}),
         other => other,
     };
-    let command: Command = serde_json::from_value(json!({ "cmd": cmd, "args": args }))
-        .map_err(|err| ApiError {
+    let command: Command =
+        serde_json::from_value(json!({ "cmd": cmd, "args": args })).map_err(|err| ApiError {
             code: Code::Other.as_str(),
             message: format!("{cmd}: {err}"),
         })?;
@@ -149,28 +209,37 @@ pub async fn run(node: &Node, command: Command) -> Result<Value> {
             Value::Null
         }
 
-        ApproveJoin { room, requester } => {
-            done(node.approve_join(&parse_room(&room)?, &parse_device(&requester)?).await?)
-        }
-        DenyJoin { room, requester } => {
-            done(node.deny_join(&parse_room(&room)?, &parse_device(&requester)?).await?)
-        }
-        RemoveMember { room, member, purge } => done(
+        ApproveJoin { room, requester } => done(
+            node.approve_join(&parse_room(&room)?, &parse_device(&requester)?)
+                .await?,
+        ),
+        DenyJoin { room, requester } => done(
+            node.deny_join(&parse_room(&room)?, &parse_device(&requester)?)
+                .await?,
+        ),
+        RemoveMember {
+            room,
+            member,
+            purge,
+        } => done(
             node.remove_member(&parse_room(&room)?, &parse_person(&member)?, purge)
                 .await?,
         ),
-        CreateChannel { room, kind, name } => {
-            done(node.create_channel(&parse_room(&room)?, kind, &name).await?)
-        }
+        CreateChannel { room, kind, name } => done(
+            node.create_channel(&parse_room(&room)?, kind, &name)
+                .await?,
+        ),
         ResetInvite { room } => json!(node.reset_invite(&parse_room(&room)?)?),
         SetAccepting { room, accepting } => {
             done(node.set_accepting(&parse_room(&room)?, accepting)?)
         }
         ForgetDeclined { room } => done(node.forget_declined(&parse_room(&room)?)?),
 
-        SendMessage { room, channel, text } => {
-            done(node.send_message(&parse_room(&room)?, channel, &text)?)
-        }
+        SendMessage {
+            room,
+            channel,
+            text,
+        } => done(node.send_message(&parse_room(&room)?, channel, &text)?),
         SendImage {
             room,
             channel,
@@ -188,7 +257,10 @@ pub async fn run(node: &Node, command: Command) -> Result<Value> {
                 // A preview that does not decode is left out rather than failing the send.
                 thumb: BASE64.decode(&thumb).unwrap_or_default(),
             };
-            done(node.send_image(&parse_room(&room)?, channel, picture).await?)
+            done(
+                node.send_image(&parse_room(&room)?, channel, picture)
+                    .await?,
+            )
         }
         GetMessages {
             room,
@@ -225,9 +297,10 @@ pub async fn run(node: &Node, command: Command) -> Result<Value> {
         LinkJoin { code } => done(node.link_join(&code).await?),
 
         GetSecurity {} => json!({ "password": node.has_password()? }),
-        SetPassword { current, new } => {
-            done(node.set_password(current.as_deref(), new.as_deref()).await?)
-        }
+        SetPassword { current, new } => done(
+            node.set_password(current.as_deref(), new.as_deref())
+                .await?,
+        ),
 
         GetSettings {} => json!(node.settings()),
         SetSettings { settings } => json!(node.set_settings(settings)?),
@@ -249,22 +322,39 @@ mod tests {
 
     #[test]
     fn commands_are_read_as_the_interface_sends_them() {
-        assert!(matches!(parse("get_state", json!({})), Ok(Command::GetState {})));
+        assert!(matches!(
+            parse("get_state", json!({})),
+            Ok(Command::GetState {})
+        ));
         assert!(matches!(
             parse("remove_member", json!({ "room": "r", "member": "m" })),
             Ok(Command::RemoveMember { purge: false, .. })
         ));
         assert!(matches!(
-            parse("create_channel", json!({ "room": "r", "kind": "voice", "name": "n" })),
-            Ok(Command::CreateChannel { kind: ChannelKind::Voice, .. })
+            parse(
+                "create_channel",
+                json!({ "room": "r", "kind": "voice", "name": "n" })
+            ),
+            Ok(Command::CreateChannel {
+                kind: ChannelKind::Voice,
+                ..
+            })
         ));
         assert!(matches!(
             parse("link_cancel", json!({})),
             Ok(Command::LinkCancel { code: None })
         ));
         assert!(matches!(
-            parse("get_messages", json!({ "room": "r", "channel": 7, "before": { "ts": 1, "id": "a:1" } })),
-            Ok(Command::GetMessages { channel: 7, before: Some(_), limit: None, .. })
+            parse(
+                "get_messages",
+                json!({ "room": "r", "channel": 7, "before": { "ts": 1, "id": "a:1" } })
+            ),
+            Ok(Command::GetMessages {
+                channel: 7,
+                before: Some(_),
+                limit: None,
+                ..
+            })
         ));
         assert!(parse("no_such_thing", json!({})).is_err());
         assert!(parse("set_name", json!({})).is_err());

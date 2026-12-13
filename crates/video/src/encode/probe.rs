@@ -52,7 +52,8 @@ static NOTES: OnceLock<Notes> = OnceLock::new();
 const NOTES_FILE: &str = "encoder-check";
 
 /// What a note found means for the encoder it names.
-pub(crate) const LEFT_ALONE: &str = "it took the program down when last tried, and is left alone until an update";
+pub(crate) const LEFT_ALONE: &str =
+    "it took the program down when last tried, and is left alone until an update";
 
 /// Has the checks of the graphics card's encoders leave their notes in `dir` (the
 /// program's own data folder), so that one that took the program down is not tried at
@@ -70,7 +71,11 @@ pub(crate) fn noted<T>(name: &str, check: impl FnOnce() -> T) -> std::result::Re
 }
 
 /// `noted`, with the notes kept where `notes` says: nowhere, if it says nothing.
-pub(crate) fn noted_in<T>(notes: Option<&Notes>, name: &str, check: impl FnOnce() -> T) -> std::result::Result<T, String> {
+pub(crate) fn noted_in<T>(
+    notes: Option<&Notes>,
+    name: &str,
+    check: impl FnOnce() -> T,
+) -> std::result::Result<T, String> {
     // One check at a time, so that two cannot rewrite the file between them.
     static ONE: Mutex<()> = Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
@@ -101,7 +106,11 @@ pub(crate) fn noted_in<T>(notes: Option<&Notes>, name: &str, check: impl FnOnce(
             .filter(|note| *note != line && note.starts_with(&format!("{version} ")))
             .map(|note| format!("{note}\n"))
             .collect();
-        let _ = if kept.is_empty() { fs::remove_file(&path) } else { fs::write(&path, kept) };
+        let _ = if kept.is_empty() {
+            fs::remove_file(&path)
+        } else {
+            fs::write(&path, kept)
+        };
     }
     Ok(verdict)
 }
@@ -116,10 +125,13 @@ pub fn problem(
 ) -> Option<String> {
     noted(name, || {
         let (answer, result) = std::sync::mpsc::channel();
-        let started = std::thread::Builder::new().name("tincan-encoder-check".into()).spawn(move || {
-            let tried = make(SIZE.0, SIZE.1, 60).and_then(|backend| proves(&mut Encoder::over(backend, SIZE.0, SIZE.1, None)));
-            let _ = answer.send(tried.err().map(|err| format!("{err:#}")));
-        });
+        let started = std::thread::Builder::new()
+            .name("tincan-encoder-check".into())
+            .spawn(move || {
+                let tried = make(SIZE.0, SIZE.1, 60)
+                    .and_then(|backend| proves(&mut Encoder::over(backend, SIZE.0, SIZE.1, None)));
+                let _ = answer.send(tried.err().map(|err| format!("{err:#}")));
+            });
         if started.is_err() {
             return Some("the encoder could not be checked".into());
         }
@@ -137,7 +149,11 @@ fn picture(step: usize) -> Planes {
     for (i, y) in y.iter_mut().enumerate() {
         let (x, row) = (i % w, i / w);
         let inside = (x + w - step * 6) % w < 80 && (60..140).contains(&row);
-        *y = if inside { 210 } else { 40 + (x / 8) as u8 + (row / 4) as u8 };
+        *y = if inside {
+            210
+        } else {
+            40 + (x / 8) as u8 + (row / 4) as u8
+        };
     }
     for (i, (u, v)) in u.iter_mut().zip(&mut v).enumerate() {
         let (x, row) = (i % (w / 2), i / (w / 2));
@@ -166,7 +182,10 @@ pub(crate) fn proves(encoder: &mut Encoder) -> Result<()> {
             bail!("picture {next} came out as {}", encoded.ts / STEP);
         }
         if encoded.key != (next == 0 || next == KEY_AT) {
-            bail!("picture {next} is {}a key frame", if encoded.key { "" } else { "not " });
+            bail!(
+                "picture {next} is {}a key frame",
+                if encoded.key { "" } else { "not " }
+            );
         }
         if !encoded.data.starts_with(&[0, 0, 0, 1]) && !encoded.data.starts_with(&[0, 0, 1]) {
             bail!("picture {next} is not in the form expected");
@@ -271,7 +290,14 @@ mod tests {
     }
 
     fn copy(picture: &Planes) -> Planes {
-        Planes::new(picture.width(), picture.height(), picture.y().to_vec(), picture.u().to_vec(), picture.v().to_vec()).unwrap()
+        Planes::new(
+            picture.width(),
+            picture.height(),
+            picture.y().to_vec(),
+            picture.u().to_vec(),
+            picture.v().to_vec(),
+        )
+        .unwrap()
     }
 
     /// The check that an untried card's encoder has to pass lets through the encoders
@@ -282,16 +308,36 @@ mod tests {
         proves(&mut with(copy)).unwrap();
         proves(&mut Encoder::software(w, h, 60, 1).unwrap()).unwrap();
         proves(&mut Encoder::over(software(), w, h, None)).unwrap();
-        let swapped: fn(&Planes) -> Planes =
-            |p| Planes::new(p.width(), p.height(), p.y().to_vec(), p.v().to_vec(), p.u().to_vec()).unwrap();
+        let swapped: fn(&Planes) -> Planes = |p| {
+            Planes::new(
+                p.width(),
+                p.height(),
+                p.y().to_vec(),
+                p.v().to_vec(),
+                p.u().to_vec(),
+            )
+            .unwrap()
+        };
         let shifted: fn(&Planes) -> Planes = |p| {
             let mut y = p.y().to_vec();
             y.rotate_left(p.width() * 40 + 24);
             Planes::new(p.width(), p.height(), y, p.u().to_vec(), p.v().to_vec()).unwrap()
         };
-        let frozen: fn(&Planes) -> Planes =
-            |p| Planes::new(p.width(), p.height(), vec![p.y()[0]; p.y().len()], p.u().to_vec(), p.v().to_vec()).unwrap();
-        for (what, spoil) in [("colours swapped", swapped), ("moved", shifted), ("blank", frozen)] {
+        let frozen: fn(&Planes) -> Planes = |p| {
+            Planes::new(
+                p.width(),
+                p.height(),
+                vec![p.y()[0]; p.y().len()],
+                p.u().to_vec(),
+                p.v().to_vec(),
+            )
+            .unwrap()
+        };
+        for (what, spoil) in [
+            ("colours swapped", swapped),
+            ("moved", shifted),
+            ("blank", frozen),
+        ] {
             let outcome = proves(&mut with(spoil));
             println!("{what}: {outcome:?}");
             assert!(outcome.is_err(), "a picture {what} got through");
@@ -325,7 +371,12 @@ mod tests {
             }
         }
         for fault in 0..3 {
-            let mut encoder = Encoder::over(Box::new(Miscounts(software(), 0, fault)), SIZE.0, SIZE.1, None);
+            let mut encoder = Encoder::over(
+                Box::new(Miscounts(software(), 0, fault)),
+                SIZE.0,
+                SIZE.1,
+                None,
+            );
             let outcome = proves(&mut encoder);
             println!("fault {fault}: {outcome:?}");
             assert!(outcome.is_err());
@@ -335,8 +386,12 @@ mod tests {
     #[test]
     fn a_check_that_hangs_or_panics_fails() {
         assert!(problem("panics", |_, _, _| panic!("on purpose")).is_some());
-        assert!(problem("fails", |_, _, _| bail!("no such thing")).is_some_and(|why| why == "no such thing"));
-        assert!(problem("works", |w, h, fps| Ok(Box::new(crate::encode::software::Software::new(w, h, fps, 1)?) as Box<dyn Backend>)).is_none());
+        assert!(problem("fails", |_, _, _| bail!("no such thing"))
+            .is_some_and(|why| why == "no such thing"));
+        assert!(problem("works", |w, h, fps| Ok(
+            Box::new(crate::encode::software::Software::new(w, h, fps, 1)?) as Box<dyn Backend>
+        ))
+        .is_none());
     }
 
     /// A note left by a check that never returned keeps that encoder from being tried
@@ -359,10 +414,16 @@ mod tests {
         // A check that never came back left its note behind, among others.
         fs::write(&path, "0.9 good\n1.0 bad\n").unwrap();
         let mut ran = false;
-        assert_eq!(noted_in(Some(&notes), "bad", || ran = true), Err(LEFT_ALONE.into()));
+        assert_eq!(
+            noted_in(Some(&notes), "bad", || ran = true),
+            Err(LEFT_ALONE.into())
+        );
         assert!(!ran);
         // Another encoder is still tried, and tidies away the notes of older versions.
-        assert_eq!(noted_in(Some(&notes), "good", || Some("broken")), Ok(Some("broken")));
+        assert_eq!(
+            noted_in(Some(&notes), "good", || Some("broken")),
+            Ok(Some("broken"))
+        );
         assert_eq!(fs::read_to_string(&path).unwrap(), "1.0 bad\n");
         // With nowhere to keep notes every check runs, and nothing is written.
         assert_eq!(noted_in(None, "bad", || 1), Ok(1));

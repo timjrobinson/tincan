@@ -299,7 +299,11 @@ mod tests {
         assert_eq!(seq, 45);
         assert_eq!(mixer.speaking(), vec![7]);
         let loud = heard.iter().filter(|s| s.abs() > 0.1).count();
-        assert!(loud > heard.len() / 3, "only {loud} of {} samples audible", heard.len());
+        assert!(
+            loud > heard.len() / 3,
+            "only {loud} of {} samples audible",
+            heard.len()
+        );
         assert!(peak(&heard) <= 1.0);
     }
 
@@ -335,7 +339,10 @@ mod tests {
             heard.extend(play(&mut mixer, 1, now));
         }
         let audible = heard.iter().filter(|level| **level > 0.3).count();
-        assert!(audible >= 90, "{audible} of 100 frames audible after rejoining");
+        assert!(
+            audible >= 90,
+            "{audible} of 100 frames audible after rejoining"
+        );
 
         // And after a pause, from the very first packet.
         let later = now + Duration::from_secs(3);
@@ -351,7 +358,9 @@ mod tests {
         let mut mixer = Mixer::<u8>::default();
         // 3 and 4 swap places on the way, 6 arrives twice, and 2 turns up again at the end.
         for seq in [1u32, 2, 4, 3, 5, 6, 6, 7, 8, 2, 9, 10] {
-            mixer.push_at(1, seq, &voice[seq as usize - 1], now).unwrap();
+            mixer
+                .push_at(1, seq, &voice[seq as usize - 1], now)
+                .unwrap();
         }
         let stream = &mixer.streams[&1];
         assert_eq!(stream.last_seq, Some(10));
@@ -369,11 +378,15 @@ mod tests {
         let mut mixer = Mixer::<u8>::default();
         mixer.push_at(1, 1, &voice[0], now).unwrap();
         // Three numbers on, but half a second later: that was silence, not loss.
-        mixer.push_at(1, 4, &voice[1], now + Duration::from_millis(500)).unwrap();
+        mixer
+            .push_at(1, 4, &voice[1], now + Duration::from_millis(500))
+            .unwrap();
         assert_eq!(mixer.streams[&1].buf.len(), FRAME * 2);
         // The same hole straight away is loss, and is filled.
         mixer.push_at(2, 1, &voice[0], now).unwrap();
-        mixer.push_at(2, 4, &voice[1], now + Duration::from_millis(60)).unwrap();
+        mixer
+            .push_at(2, 4, &voice[1], now + Duration::from_millis(60))
+            .unwrap();
         assert_eq!(mixer.streams[&2].buf.len(), FRAME * 4);
     }
 
@@ -427,7 +440,9 @@ mod tests {
             }
         }
         let cutoff = mixer.cutoff().unwrap();
-        let heard: Vec<u8> = (0..12).filter(|p| mixer.streams[p].rank() >= cutoff).collect();
+        let heard: Vec<u8> = (0..12)
+            .filter(|p| mixer.streams[p].rank() >= cutoff)
+            .collect();
         assert_eq!(heard, vec![4, 5, 6, 7, 8, 9, 10, 11]);
         // Everyone's buffer is used up all the same, so nobody falls behind unheard.
         let mut out = vec![0.0; FRAME * 6];
@@ -448,9 +463,18 @@ mod tests {
                 mixer.push_at(peer, i as u32 + 1, p, now).unwrap();
             }
         }
-        assert_eq!(mixer.streams.values().filter(|s| s.last_loud.is_some()).count(), 3);
+        assert_eq!(
+            mixer
+                .streams
+                .values()
+                .filter(|s| s.last_loud.is_some())
+                .count(),
+            3
+        );
         let cutoff = mixer.cutoff().unwrap();
-        let heard: Vec<u8> = (0..20).filter(|p| mixer.streams[p].rank() >= cutoff).collect();
+        let heard: Vec<u8> = (0..20)
+            .filter(|p| mixer.streams[p].rank() >= cutoff)
+            .collect();
         assert_eq!(heard.len(), MAX_MIXED);
         assert!([0, 1, 2].iter().all(|p| heard.contains(p)));
     }

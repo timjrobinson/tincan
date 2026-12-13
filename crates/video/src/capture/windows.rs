@@ -19,8 +19,8 @@ use windows_capture::{
     graphics_capture_api::{GraphicsCaptureApi, InternalCaptureControl},
     monitor::Monitor,
     settings::{
-        ColorFormat, CursorCaptureSettings, DirtyRegionSettings, DrawBorderSettings, MinimumUpdateIntervalSettings,
-        SecondaryWindowSettings, Settings,
+        ColorFormat, CursorCaptureSettings, DirtyRegionSettings, DrawBorderSettings,
+        MinimumUpdateIntervalSettings, SecondaryWindowSettings, Settings,
     },
 };
 
@@ -93,9 +93,17 @@ impl GraphicsCaptureApiHandler for Handler {
         Ok(Self(ctx.flags))
     }
 
-    fn on_frame_arrived(&mut self, frame: &mut CapturedFrame, _control: InternalCaptureControl) -> std::result::Result<(), Self::Error> {
+    fn on_frame_arrived(
+        &mut self,
+        frame: &mut CapturedFrame,
+        _control: InternalCaptureControl,
+    ) -> std::result::Result<(), Self::Error> {
         let mut buffer = frame.buffer().map_err(|err| err.to_string())?;
-        let (width, height, stride) = (buffer.width() as usize, buffer.height() as usize, buffer.row_pitch() as usize);
+        let (width, height, stride) = (
+            buffer.width() as usize,
+            buffer.height() as usize,
+            buffer.row_pitch() as usize,
+        );
         let pixels = buffer.as_raw_buffer();
         let mut latest = self.0.latest.lock().unwrap_or_else(|e| e.into_inner());
         latest.data.clear();
@@ -109,7 +117,11 @@ impl GraphicsCaptureApiHandler for Handler {
     }
 
     fn on_closed(&mut self) -> std::result::Result<(), Self::Error> {
-        self.0.latest.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
+        self.0
+            .latest
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .closed = true;
         self.0.fresh.notify_all();
         Ok(())
     }
@@ -127,8 +139,11 @@ pub struct Capturer {
 impl Capturer {
     /// Opens a screen by its `Source::id`: that screen, or nothing.
     pub fn open(source: &str) -> Result<Self> {
-        let all = Monitor::enumerate().map_err(|err| Error::capture(format!("could not list the screens: {err}")))?;
-        let monitor = *pick(&all, source, |monitor| source_id(monitor).unwrap_or_default())?;
+        let all = Monitor::enumerate()
+            .map_err(|err| Error::capture(format!("could not list the screens: {err}")))?;
+        let monitor = *pick(&all, source, |monitor| {
+            source_id(monitor).unwrap_or_default()
+        })?;
         let shared = Arc::new(Shared::default());
         // Without the yellow border Windows draws round what is captured, where this
         // Windows lets a program say so (11, and late versions of 10).
@@ -170,7 +185,12 @@ impl Capturer {
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
         }
-        if latest.closed || self.control.as_ref().is_none_or(|control| control.is_finished()) {
+        if latest.closed
+            || self
+                .control
+                .as_ref()
+                .is_none_or(|control| control.is_finished())
+        {
             bail!("the screen is no longer being captured");
         }
         if latest.count != self.seen {

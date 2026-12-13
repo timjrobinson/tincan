@@ -390,7 +390,11 @@ mod tests {
                 anyhow::bail!("no threads left");
             }
             let on = choice.input.as_deref().unwrap_or("default");
-            self.0.log.lock().unwrap().push(format!("open {on} muted={muted}"));
+            self.0
+                .log
+                .lock()
+                .unwrap()
+                .push(format!("open {on} muted={muted}"));
             *self.0.wires.lock().unwrap() = Some((mix, on_packet, on_error));
             Ok(FakeSound(self.0.clone()))
         }
@@ -585,7 +589,9 @@ mod tests {
         assert_eq!(*rig.sent.lock().unwrap(), [vec![1, 2, 3]]);
         assert_eq!(
             rig.events(),
-            [Event::Error("Microphone unavailable: no microphone found".into())]
+            [Event::Error(
+                "Microphone unavailable: no microphone found".into()
+            )]
         );
     }
 
@@ -613,7 +619,9 @@ mod tests {
         assert!(!rig.session.active());
         assert_eq!(
             rig.events(),
-            [Event::Error("Sound could not be started: no threads left".into())]
+            [Event::Error(
+                "Sound could not be started: no threads left".into()
+            )]
         );
         rig.shared.refuse.store(false, Ordering::Relaxed);
         rig.session.set_voice(at("den", false));
@@ -642,7 +650,10 @@ mod tests {
         assert_eq!(*events.lock().unwrap(), [Event::Speaking(vec![9])]);
         handle.stop();
         // Stopping left the call: the devices are closed, and stopping twice is harmless.
-        assert_eq!(*shared.log.lock().unwrap(), ["open default muted=false", "close"]);
+        assert_eq!(
+            *shared.log.lock().unwrap(),
+            ["open default muted=false", "close"]
+        );
         handle.stop();
         handle.voice(at("den", false));
         assert!(handle.packet(1, 1, &[0xf8, 0xff, 0xfe], 1.0).is_ok());

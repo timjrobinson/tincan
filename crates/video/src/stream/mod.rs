@@ -99,7 +99,9 @@ impl Stream {
                     // A panic anywhere below (a driver's library, a bug here) would
                     // otherwise end the thread without a word, and the stream would go
                     // on being announced with nothing behind it.
-                    let outcome = catch_unwind(AssertUnwindSafe(|| run(&mut rig, &options, &shared, &mut frame)));
+                    let outcome = catch_unwind(AssertUnwindSafe(|| {
+                        run(&mut rig, &options, &shared, &mut frame)
+                    }));
                     *lock(&shared.encoding) = None;
                     match outcome {
                         Ok(Ok(())) => {}
@@ -114,7 +116,9 @@ impl Stream {
                         }
                     }
                 })
-                .map_err(|err| Error::unsupported(format!("could not start showing the screen: {err}")))?
+                .map_err(|err| {
+                    Error::unsupported(format!("could not start showing the screen: {err}"))
+                })?
         };
         Ok(Self {
             shared,
@@ -161,7 +165,14 @@ trait Rig {
     fn screen(&mut self, source: &str) -> Result<Box<dyn Screen>>;
     /// The best encoder there is for this stream, or with `software` one that leaves the
     /// graphics card alone.
-    fn encoder(&mut self, width: usize, height: usize, fps: u32, threads: usize, software: bool) -> Result<Encoder>;
+    fn encoder(
+        &mut self,
+        width: usize,
+        height: usize,
+        fps: u32,
+        threads: usize,
+        software: bool,
+    ) -> Result<Encoder>;
     /// Whether an encoder asked for without `software` is expected to be the card's.
     fn hardware(&mut self) -> bool;
 }
@@ -173,7 +184,14 @@ impl Rig for Real {
         capture::open(source)
     }
 
-    fn encoder(&mut self, width: usize, height: usize, fps: u32, threads: usize, software: bool) -> Result<Encoder> {
+    fn encoder(
+        &mut self,
+        width: usize,
+        height: usize,
+        fps: u32,
+        threads: usize,
+        software: bool,
+    ) -> Result<Encoder> {
         if software {
             Encoder::software(width, height, fps, threads)
         } else {
@@ -189,14 +207,22 @@ impl Rig for Real {
 /// Waits until `deadline`, or until the stream is told to stop: whichever is first.
 fn wait_until(deadline: Instant, shared: &Shared) {
     while !shared.stop.load(Ordering::Relaxed) {
-        let Some(left) = deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()) else {
+        let Some(left) = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|left| !left.is_zero())
+        else {
             return;
         };
         thread::park_timeout(left);
     }
 }
 
-fn run(rig: &mut dyn Rig, options: &Options, shared: &Shared, frame: &mut dyn FnMut(bool, u64, &[u8])) -> Result<()> {
+fn run(
+    rig: &mut dyn Rig,
+    options: &Options,
+    shared: &Shared,
+    frame: &mut dyn FnMut(bool, u64, &[u8]),
+) -> Result<()> {
     let fps = options.fps.clamp(5, 60);
     let every = Duration::from_secs(1) / fps;
     // Enough threads to keep up, few enough to leave the game its processor.
@@ -253,7 +279,10 @@ fn run(rig: &mut dyn Rig, options: &Options, shared: &Shared, frame: &mut dyn Fn
             }
             let mut lines = lines_for(software);
             let mut size = fit(picture.width(), picture.height(), lines);
-            if encoder.as_ref().is_none_or(|(_, made_for)| *made_for != size) {
+            if encoder
+                .as_ref()
+                .is_none_or(|(_, made_for)| *made_for != size)
+            {
                 encoder = None;
                 let mut made = rig.encoder(size.0, size.1, fps, threads, card_failed.is_some())?;
                 let mut what = made.description();
@@ -316,7 +345,10 @@ fn run(rig: &mut dyn Rig, options: &Options, shared: &Shared, frame: &mut dyn Fn
                 }
             }
             Err(Error::Unsupported(why)) => return Err(Error::Unsupported(why)),
-            Err(Error::Encoder { hardware: true, message }) if card_failed.is_none() => {
+            Err(Error::Encoder {
+                hardware: true,
+                message,
+            }) if card_failed.is_none() => {
                 // Once: the next encoder is made without the card, and if that fails
                 // too it counts like any other failure.
                 card_failed = Some(message);
@@ -406,18 +438,37 @@ mod tests {
                 return Err(err.clone());
             }
             let (w, h) = plan.size;
-            Ok(Box::new(Canvas(self.0.clone(), vec![0x55; w * h * 4], (w, h))))
+            Ok(Box::new(Canvas(
+                self.0.clone(),
+                vec![0x55; w * h * 4],
+                (w, h),
+            )))
         }
 
-        fn encoder(&mut self, width: usize, height: usize, fps: u32, _threads: usize, software: bool) -> Result<Encoder> {
+        fn encoder(
+            &mut self,
+            width: usize,
+            height: usize,
+            fps: u32,
+            _threads: usize,
+            software: bool,
+        ) -> Result<Encoder> {
             assert_eq!(fps, 60);
             let mut plan = self.0.lock().unwrap();
             plan.encoders.push((width, height, software));
             let on_card = plan.card && !software && !plan.card_refuses;
             let (mut fake, log) = Fake::new(on_card);
             fake.bgra = on_card;
-            fake.fail_collect = if on_card { plan.card_fails_at } else { plan.software_fails_at };
-            fake.takes = if on_card { plan.card_takes } else { Duration::ZERO };
+            fake.fail_collect = if on_card {
+                plan.card_fails_at
+            } else {
+                plan.software_fails_at
+            };
+            fake.takes = if on_card {
+                plan.card_takes
+            } else {
+                Duration::ZERO
+            };
             plan.logs.push(log);
             let why = (plan.card_refuses && !software).then(|| "the card is busy".to_string());
             Ok(Encoder::over(Box::new(fake), width, height, why))
@@ -475,7 +526,9 @@ mod tests {
 
     impl Show {
         fn frames(&self, count: usize) -> Vec<(bool, u64)> {
-            (0..count).map(|_| self.frames.recv_timeout(SOON).expect("a picture")).collect()
+            (0..count)
+                .map(|_| self.frames.recv_timeout(SOON).expect("a picture"))
+                .collect()
         }
 
         fn still_going(&self) {
@@ -493,10 +546,16 @@ mod tests {
         let frames = show.frames(10);
         assert!(frames[0].0, "the first picture is a key frame");
         assert!(frames[1..].iter().all(|(key, _)| !key), "and the only one");
-        assert!(frames.windows(2).all(|pair| pair[0].1 < pair[1].1), "in order");
+        assert!(
+            frames.windows(2).all(|pair| pair[0].1 < pair[1].1),
+            "in order"
+        );
         // About 60 a second: ten pictures take a sixth of a second, give or take.
         let took = frames[9].1 - frames[0].1;
-        assert!((100_000..400_000).contains(&took), "ten pictures took {took} µs");
+        assert!(
+            (100_000..400_000).contains(&took),
+            "ten pictures took {took} µs"
+        );
         assert_eq!(show.stream.encoding().as_deref(), Some("software"));
 
         // Nobody watching: the screen is let go of, and the next viewer starts with a
@@ -518,7 +577,13 @@ mod tests {
 
     #[test]
     fn a_screen_at_its_own_size_goes_to_the_card_as_it_is() {
-        let show = show(Plan { card: true, ..small() }, None);
+        let show = show(
+            Plan {
+                card: true,
+                ..small()
+            },
+            None,
+        );
         show.stream.set_viewers(1);
         show.frames(5);
         let plan = show.plan.lock().unwrap();
@@ -527,9 +592,18 @@ mod tests {
         assert_eq!(log.bgra, log.submitted.len());
         drop(log);
         drop(plan);
-        assert_eq!(show.stream.encoding().as_deref(), Some("the graphics card (a stand-in)"));
+        assert_eq!(
+            show.stream.encoding().as_deref(),
+            Some("the graphics card (a stand-in)")
+        );
         // Scaled down, it is converted here first.
-        let scaled = self::show(Plan { card: true, ..small() }, Some(18));
+        let scaled = self::show(
+            Plan {
+                card: true,
+                ..small()
+            },
+            Some(18),
+        );
         scaled.stream.set_viewers(1);
         scaled.frames(5);
         let plan = scaled.plan.lock().unwrap();
@@ -557,7 +631,10 @@ mod tests {
         assert_eq!(plan.opened, 1, "the screen was not to blame");
         drop(plan);
         let what = show.stream.encoding().unwrap();
-        assert!(what.starts_with("software (the graphics card's encoder failed: made to fail"), "{what}");
+        assert!(
+            what.starts_with("software (the graphics card's encoder failed: made to fail"),
+            "{what}"
+        );
         show.still_going();
     }
 
@@ -577,7 +654,10 @@ mod tests {
         assert_eq!(why, "made to fail");
         let plan = show.plan.lock().unwrap();
         assert_eq!(plan.encoders[0], (64, 36, false));
-        assert!(plan.encoders[1..].iter().all(|e| *e == (64, 36, true)), "the card is not gone back to");
+        assert!(
+            plan.encoders[1..].iter().all(|e| *e == (64, 36, true)),
+            "the card is not gone back to"
+        );
         assert_eq!(plan.encoders.len(), 1 + MAX_FAILURES as usize);
     }
 
@@ -596,7 +676,10 @@ mod tests {
         );
         show.stream.set_viewers(1);
         show.frames(4);
-        assert_eq!(show.plan.lock().unwrap().encoders, [(360, 2160, false), (240, 1440, true)]);
+        assert_eq!(
+            show.plan.lock().unwrap().encoders,
+            [(360, 2160, false), (240, 1440, true)]
+        );
         drop(show);
         // A card that will not take this stream: software, at software's size, and it
         // says why.
@@ -611,16 +694,35 @@ mod tests {
         );
         show.stream.set_viewers(1);
         show.frames(3);
-        assert_eq!(show.plan.lock().unwrap().encoders, [(360, 2160, false), (240, 1440, true)]);
-        assert_eq!(show.stream.encoding().as_deref(), Some("software (the card is busy)"));
+        assert_eq!(
+            show.plan.lock().unwrap().encoders,
+            [(360, 2160, false), (240, 1440, true)]
+        );
+        assert_eq!(
+            show.stream.encoding().as_deref(),
+            Some("software (the card is busy)")
+        );
         drop(show);
         // No card at all, and what the caller asks for is kept to either way.
-        let show = self::show(Plan { size, ..Default::default() }, None);
+        let show = self::show(
+            Plan {
+                size,
+                ..Default::default()
+            },
+            None,
+        );
         show.stream.set_viewers(1);
         show.frames(2);
         assert_eq!(show.plan.lock().unwrap().encoders, [(240, 1440, false)]);
         drop(show);
-        let show = self::show(Plan { size, card: true, ..Default::default() }, Some(720));
+        let show = self::show(
+            Plan {
+                size,
+                card: true,
+                ..Default::default()
+            },
+            Some(720),
+        );
         show.stream.set_viewers(1);
         show.frames(2);
         assert_eq!(show.plan.lock().unwrap().encoders, [(120, 720, false)]);
@@ -628,18 +730,28 @@ mod tests {
 
     #[test]
     fn a_screen_that_fails_is_opened_again_and_one_that_stays_gone_ends_the_stream() {
-        let show = show(Plan { fail_reads: 3, ..small() }, Some(1080));
+        let show = show(
+            Plan {
+                fail_reads: 3,
+                ..small()
+            },
+            Some(1080),
+        );
         show.stream.set_viewers(1);
         // Long enough for the failures to be forgotten.
         assert!(show.frames(70)[0].0);
         assert_eq!(show.plan.lock().unwrap().opened, 4);
         show.still_going();
         // Gone for good: the stream says so, and never opens anything else.
-        show.plan.lock().unwrap().gone = Some(Error::capture("the screen being shown is no longer there"));
+        show.plan.lock().unwrap().gone =
+            Some(Error::capture("the screen being shown is no longer there"));
         show.plan.lock().unwrap().fail_reads = 1;
         let why = show.failed.recv_timeout(SOON).expect("the stream gives up");
         assert_eq!(why, "the screen being shown is no longer there");
-        assert_eq!(show.plan.lock().unwrap().opened, 4 + MAX_FAILURES as usize - 1);
+        assert_eq!(
+            show.plan.lock().unwrap().opened,
+            4 + MAX_FAILURES as usize - 1
+        );
         // Nothing comes after it gave up.
         while show.frames.try_recv().is_ok() {}
         thread::sleep(Duration::from_millis(100));
@@ -656,7 +768,10 @@ mod tests {
             Some(1080),
         );
         show.stream.set_viewers(1);
-        assert_eq!(show.failed.recv_timeout(SOON).unwrap(), "not built for this system");
+        assert_eq!(
+            show.failed.recv_timeout(SOON).unwrap(),
+            "not built for this system"
+        );
         assert_eq!(show.plan.lock().unwrap().opened, 1);
     }
 
@@ -670,8 +785,14 @@ mod tests {
             Some(1080),
         );
         show.stream.set_viewers(1);
-        let why = show.failed.recv_timeout(SOON).expect("the stream says it stopped");
-        assert_eq!(why, "showing the screen stopped unexpectedly: the screen blew up");
+        let why = show
+            .failed
+            .recv_timeout(SOON)
+            .expect("the stream says it stopped");
+        assert_eq!(
+            why,
+            "showing the screen stopped unexpectedly: the screen blew up"
+        );
         // And stopping it afterwards is still fine.
         drop(show.stream);
     }
@@ -691,7 +812,10 @@ mod tests {
         let frames = show.frames(60);
         show.still_going();
         let what = show.stream.encoding().unwrap();
-        assert_eq!(what, "the graphics card (a stand-in), a picture behind to keep up");
+        assert_eq!(
+            what,
+            "the graphics card (a stand-in), a picture behind to keep up"
+        );
         // Every picture handed over came out, in order, none twice.
         assert!(frames.windows(2).all(|pair| pair[0].1 < pair[1].1));
         let plan = show.plan.lock().unwrap();
@@ -702,26 +826,49 @@ mod tests {
         // The same card, quick: left alone.
         drop(log);
         drop(plan);
-        let quick = self::show(Plan { card: true, ..small() }, Some(1080));
+        let quick = self::show(
+            Plan {
+                card: true,
+                ..small()
+            },
+            Some(1080),
+        );
         quick.stream.set_viewers(1);
         quick.frames(40);
-        assert_eq!(quick.stream.encoding().as_deref(), Some("the graphics card (a stand-in)"));
+        assert_eq!(
+            quick.stream.encoding().as_deref(),
+            Some("the graphics card (a stand-in)")
+        );
     }
 
     #[test]
     fn stopping_does_not_wait_out_a_pause() {
         // In the wait between two tries at a screen that fails.
-        let show = show(Plan { fail_reads: 1000, ..small() }, Some(1080));
+        let show = show(
+            Plan {
+                fail_reads: 1000,
+                ..small()
+            },
+            Some(1080),
+        );
         show.stream.set_viewers(1);
         thread::sleep(Duration::from_millis(50));
         let began = Instant::now();
         drop(show.stream);
-        assert!(began.elapsed() < Duration::from_millis(200), "took {:?}", began.elapsed());
+        assert!(
+            began.elapsed() < Duration::from_millis(200),
+            "took {:?}",
+            began.elapsed()
+        );
         // And while idle.
         let show = self::show(small(), Some(1080));
         thread::sleep(Duration::from_millis(50));
         let began = Instant::now();
         drop(show.stream);
-        assert!(began.elapsed() < Duration::from_millis(200), "took {:?}", began.elapsed());
+        assert!(
+            began.elapsed() < Duration::from_millis(200),
+            "took {:?}",
+            began.elapsed()
+        );
     }
 }

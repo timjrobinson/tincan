@@ -201,7 +201,10 @@ pub enum Check {
 pub enum Effect {
     Message(Message),
     /// Forget what `member` wrote from `from` onwards.
-    Trim { member: DeviceId, from: u64 },
+    Trim {
+        member: DeviceId,
+        from: u64,
+    },
     Admitted(DeviceId),
     Removed(DeviceId),
     /// Something other than a message changed.
@@ -383,7 +386,10 @@ impl RoomState {
                 | EventBody::AdmitDevice { .. }
                 | EventBody::Remove { .. }
         );
-        ensure!(room_only == from_room, "event type not allowed for this author");
+        ensure!(
+            room_only == from_room,
+            "event type not allowed for this author"
+        );
         Ok(Check::New(event))
     }
 
@@ -430,7 +436,9 @@ impl RoomState {
                         name,
                     } => (device, *person, name),
                     // Admitted as nobody else's: its own person.
-                    EventBody::Admit { member, name } => (member, PersonId::of_first_device(*member), name),
+                    EventBody::Admit { member, name } => {
+                        (member, PersonId::of_first_device(*member), name)
+                    }
                     _ => unreachable!(),
                 };
                 // Keep the newest: someone let back in replays their earlier admissions too.
@@ -591,7 +599,11 @@ mod tests {
     }
 
     /// Folds events in as a peer would, and returns the authors of the messages they made.
-    fn feed(st: &mut RoomState, room: &SecretKey, events: &[(&SecretKey, EventBody)]) -> Vec<String> {
+    fn feed(
+        st: &mut RoomState,
+        room: &SecretKey,
+        events: &[(&SecretKey, EventBody)],
+    ) -> Vec<String> {
         let id = room_id(room);
         let mut authors = Vec::new();
         for (key, body) in events {
@@ -638,22 +650,59 @@ mod tests {
             &mut st,
             &room,
             &[
-                (&room, EventBody::RoomMeta { name: "r".into(), owner: device(&owner) }),
-                (&room, EventBody::Channel { id: 7, kind: ChannelKind::Text, name: "general".into() }),
-                (&room, EventBody::Admit { member: device(&victim), name: "Victim".into() }),
+                (
+                    &room,
+                    EventBody::RoomMeta {
+                        name: "r".into(),
+                        owner: device(&owner),
+                    },
+                ),
+                (
+                    &room,
+                    EventBody::Channel {
+                        id: 7,
+                        kind: ChannelKind::Text,
+                        name: "general".into(),
+                    },
+                ),
+                (
+                    &room,
+                    EventBody::Admit {
+                        member: device(&victim),
+                        name: "Victim".into(),
+                    },
+                ),
                 // The owner's own device, passed off as the victim's. It cannot show a
                 // certificate, or only one it signed itself.
                 (&room, as_victim(&fake)),
-                (&fake, EventBody::Cert { cert: DeviceCert::create(&fake, device(&fake)) }),
+                (
+                    &fake,
+                    EventBody::Cert {
+                        cert: DeviceCert::create(&fake, device(&fake)),
+                    },
+                ),
                 (&fake, say("as the victim?")),
-                (&fake, EventBody::Profile { name: "Renamed".into() }),
+                (
+                    &fake,
+                    EventBody::Profile {
+                        name: "Renamed".into(),
+                    },
+                ),
                 // A real second device of the victim says nothing before its certificate.
                 (&room, as_victim(&phone)),
-                (&phone, EventBody::Cert { cert: DeviceCert::create(&victim, device(&phone)) }),
+                (
+                    &phone,
+                    EventBody::Cert {
+                        cert: DeviceCert::create(&victim, device(&phone)),
+                    },
+                ),
                 (&phone, say("really me")),
             ],
         );
-        assert_eq!(authors, [fake.public().to_string(), victim.public().to_string()]);
+        assert_eq!(
+            authors,
+            [fake.public().to_string(), victim.public().to_string()]
+        );
         assert_eq!(st.names[&person(&victim)].name, "Victim");
         // Still counted and removed with the person it was admitted as.
         assert_eq!(st.devices_of(&person(&victim)).len(), 3);
@@ -667,24 +716,90 @@ mod tests {
     fn the_order_events_arrive_in_does_not_matter() {
         use rand::{seq::SliceRandom, Rng};
         let room = SecretKey::generate();
-        let (ann, ben, phone) = (SecretKey::generate(), SecretKey::generate(), SecretKey::generate());
-        let say = |text: &str| EventBody::Message { channel: 7, text: text.into() };
+        let (ann, ben, phone) = (
+            SecretKey::generate(),
+            SecretKey::generate(),
+            SecretKey::generate(),
+        );
+        let say = |text: &str| EventBody::Message {
+            channel: 7,
+            text: text.into(),
+        };
         let rename = |name: &str| EventBody::Profile { name: name.into() };
         // (author, when the author's clock says it was written, what)
         let script: Vec<(&SecretKey, u64, EventBody)> = vec![
-            (&room, 1, EventBody::RoomMeta { name: "r".into(), owner: device(&ann) }),
-            (&room, 2, EventBody::Channel { id: 7, kind: ChannelKind::Text, name: "general".into() }),
-            (&room, 3, EventBody::Admit { member: device(&ann), name: "Ann".into() }),
-            (&room, 4, EventBody::Admit { member: device(&ben), name: "Ben".into() }),
-            (&room, 5, EventBody::AdmitDevice { device: device(&phone), person: person(&ann), name: "Ann".into() }),
-            (&room, 6, EventBody::Channel { id: 8, kind: ChannelKind::Voice, name: "Talk".into() }),
-            (&room, 7, EventBody::Channel { id: 7, kind: ChannelKind::Text, name: "main".into() }),
+            (
+                &room,
+                1,
+                EventBody::RoomMeta {
+                    name: "r".into(),
+                    owner: device(&ann),
+                },
+            ),
+            (
+                &room,
+                2,
+                EventBody::Channel {
+                    id: 7,
+                    kind: ChannelKind::Text,
+                    name: "general".into(),
+                },
+            ),
+            (
+                &room,
+                3,
+                EventBody::Admit {
+                    member: device(&ann),
+                    name: "Ann".into(),
+                },
+            ),
+            (
+                &room,
+                4,
+                EventBody::Admit {
+                    member: device(&ben),
+                    name: "Ben".into(),
+                },
+            ),
+            (
+                &room,
+                5,
+                EventBody::AdmitDevice {
+                    device: device(&phone),
+                    person: person(&ann),
+                    name: "Ann".into(),
+                },
+            ),
+            (
+                &room,
+                6,
+                EventBody::Channel {
+                    id: 8,
+                    kind: ChannelKind::Voice,
+                    name: "Talk".into(),
+                },
+            ),
+            (
+                &room,
+                7,
+                EventBody::Channel {
+                    id: 7,
+                    kind: ChannelKind::Text,
+                    name: "main".into(),
+                },
+            ),
             (&ann, 10, say("one")),
             (&ann, 30, rename("Annie")),
             (&ann, 31, say("two")),
             // Dated before the one above, written after it.
             (&ann, 5, say("three")),
-            (&phone, 9, EventBody::Cert { cert: DeviceCert::create(&ann, device(&phone)) }),
+            (
+                &phone,
+                9,
+                EventBody::Cert {
+                    cert: DeviceCert::create(&ann, device(&phone)),
+                },
+            ),
             (&phone, 20, say("from the phone")),
             // The same moment as Ann's own rename, and one later than both.
             (&phone, 30, rename("Anna")),
@@ -699,7 +814,8 @@ mod tests {
             .into_iter()
             .map(|(key, ts, body)| {
                 let seq = next.entry(key.public()).or_insert(0);
-                let ev = SignedEvent::create(&room_id(&room), key, *seq, &Event { ts, body }).unwrap();
+                let ev =
+                    SignedEvent::create(&room_id(&room), key, *seq, &Event { ts, body }).unwrap();
                 *seq += 1;
                 ev
             })
@@ -711,13 +827,21 @@ mod tests {
             let mut st = RoomState::new(Status::Joined, "?".into(), None);
             let mut queues: Vec<Vec<&SignedEvent>> = Vec::new();
             for key in [&room, &ann, &ben, &phone] {
-                queues.push(events.iter().filter(|ev| ev.author.key() == key.public()).rev().collect());
+                queues.push(
+                    events
+                        .iter()
+                        .filter(|ev| ev.author.key() == key.public())
+                        .rev()
+                        .collect(),
+                );
             }
             let mut said = Vec::new();
             let mut stuck = 0;
             while queues.iter().any(|q| !q.is_empty()) {
                 let at = pick(queues.len());
-                let Some(ev) = queues[at].last().copied() else { continue };
+                let Some(ev) = queues[at].last().copied() else {
+                    continue;
+                };
                 // Not acceptable yet (its author is not known to be a member): later.
                 let Ok(Check::New(event)) = st.check(&room_id(&room), ev) else {
                     stuck += 1;
@@ -727,7 +851,14 @@ mod tests {
                 queues[at].pop();
                 for effect in st.reduce(ev, &event, 1_000) {
                     if let Effect::Message(m) = effect {
-                        said.push((m.author.to_string(), m.seq, m.person.to_string(), m.kind, m.text, m.ts));
+                        said.push((
+                            m.author.to_string(),
+                            m.seq,
+                            m.person.to_string(),
+                            m.kind,
+                            m.text,
+                            m.ts,
+                        ));
                     }
                 }
             }
@@ -743,10 +874,22 @@ mod tests {
             let members: Vec<_> = st
                 .members
                 .iter()
-                .map(|(k, m)| (k.to_string(), m.person.to_string(), m.proven, m.active, m.cutoff, m.min_seq))
+                .map(|(k, m)| {
+                    (
+                        k.to_string(),
+                        m.person.to_string(),
+                        m.proven,
+                        m.active,
+                        m.cutoff,
+                        m.min_seq,
+                    )
+                })
                 .collect();
             let channels: Vec<_> = st.channels.iter().map(|c| (c.id, c.name.clone())).collect();
-            format!("{} {:?}\n{heads:?}\n{names:?}\n{members:?}\n{channels:?}\n{said:?}", st.name, st.owner)
+            format!(
+                "{} {:?}\n{heads:?}\n{names:?}\n{members:?}\n{channels:?}\n{said:?}",
+                st.name, st.owner
+            )
         };
 
         // As at start: all of one author's, the room's first.
@@ -772,14 +915,15 @@ mod tests {
             let arrived = run(&mut |n| {
                 let total: usize = weights[..n].iter().sum();
                 let mut at = rng.random_range(0..total);
-                (0..n).find(|i| match at.checked_sub(weights[*i]) {
-                    Some(left) => {
-                        at = left;
-                        false
-                    }
-                    None => true,
-                })
-                .unwrap()
+                (0..n)
+                    .find(|i| match at.checked_sub(weights[*i]) {
+                        Some(left) => {
+                            at = left;
+                            false
+                        }
+                        None => true,
+                    })
+                    .unwrap()
             });
             assert_eq!(arrived, rebuilt);
         }

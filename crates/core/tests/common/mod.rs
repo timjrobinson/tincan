@@ -8,8 +8,8 @@
 use std::{future::Future, ops::Deref, path::Path, time::Duration};
 
 use tincan_core::{
-    parse_device, parse_hash, parse_person, parse_room, ChannelKind, Config, ImageView, MemoryLookup,
-    MessageView, NetMode, Node, Picture, RoomView, VideoFrame,
+    parse_device, parse_hash, parse_person, parse_room, ChannelKind, Config, ImageView,
+    MemoryLookup, MessageView, NetMode, Node, Picture, RoomView, VideoFrame,
 };
 use tokio::sync::mpsc;
 
@@ -61,11 +61,15 @@ impl Client {
     }
 
     pub async fn approve_join(&self, room: &str, requester: &str) -> Result<()> {
-        self.0.approve_join(&parse_room(room)?, &parse_device(requester)?).await
+        self.0
+            .approve_join(&parse_room(room)?, &parse_device(requester)?)
+            .await
     }
 
     pub async fn deny_join(&self, room: &str, requester: &str) -> Result<()> {
-        self.0.deny_join(&parse_room(room)?, &parse_device(requester)?).await
+        self.0
+            .deny_join(&parse_room(room)?, &parse_device(requester)?)
+            .await
     }
 
     pub async fn remove_member(&self, room: &str, member: &str, purge: bool) -> Result<()> {
@@ -96,7 +100,9 @@ impl Client {
             text: text.to_string(),
             thumb: thumb.to_vec(),
         };
-        self.0.send_image(&parse_room(room)?, channel, picture).await
+        self.0
+            .send_image(&parse_room(room)?, channel, picture)
+            .await
     }
 
     pub async fn image(&self, room: &str, hash: &str) -> Result<(&'static str, Vec<u8>)> {
@@ -112,7 +118,8 @@ impl Client {
     }
 
     pub fn set_focus(&self, room: Option<&str>) {
-        self.0.set_focus(room.and_then(|room| parse_room(room).ok()))
+        self.0
+            .set_focus(room.and_then(|room| parse_room(room).ok()))
     }
 
     pub fn reset_invite(&self, room: &str) -> Result<RoomView> {
@@ -132,8 +139,14 @@ impl Client {
         Ok(self.0.link_start()?.code)
     }
 
-    pub async fn stream_watch(&self, room: &str, device: &str) -> Result<mpsc::Receiver<VideoFrame>> {
-        self.0.stream_watch(&parse_room(room)?, &parse_device(device)?).await
+    pub async fn stream_watch(
+        &self,
+        room: &str,
+        device: &str,
+    ) -> Result<mpsc::Receiver<VideoFrame>> {
+        self.0
+            .stream_watch(&parse_room(room)?, &parse_device(device)?)
+            .await
     }
 }
 
@@ -216,7 +229,10 @@ pub async fn join(owner: &Client, joiner: &Client, code: &str) {
     let me = joiner.id().to_string();
     let room_id = &code[..64];
     eventually("join request to reach the owner", || async {
-        room(owner, room_id).join_requests.iter().any(|r| r.id == me)
+        room(owner, room_id)
+            .join_requests
+            .iter()
+            .any(|r| r.id == me)
     })
     .await;
     owner.approve_join(room_id, &me).await.unwrap();

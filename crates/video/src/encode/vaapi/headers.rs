@@ -204,7 +204,11 @@ impl Bits {
 
     /// A signed one.
     fn se(&mut self, value: i32) {
-        self.ue(if value > 0 { value as u32 * 2 - 1 } else { value.unsigned_abs() * 2 });
+        self.ue(if value > 0 {
+            value as u32 * 2 - 1
+        } else {
+            value.unsigned_abs() * 2
+        });
     }
 
     /// What was written as a unit of the stream: a start code, the byte saying what it
@@ -278,7 +282,10 @@ mod tests {
             let sets = shape(width & !1, height).parameter_sets();
             let mut decoder = Decoder::new().unwrap();
             // No picture comes of headers alone, and no complaint either.
-            assert!(decoder.decode(&sets).unwrap().is_none(), "{width} by {height}");
+            assert!(
+                decoder.decode(&sets).unwrap().is_none(),
+                "{width} by {height}"
+            );
         }
     }
 
@@ -315,7 +322,11 @@ mod tests {
                 bytes.push(byte);
                 escapes.push(taken);
             }
-            Self { bytes, at: 0, escapes }
+            Self {
+                bytes,
+                at: 0,
+                escapes,
+            }
         }
 
         fn bits(&mut self, count: u32) -> u32 {
@@ -336,12 +347,20 @@ mod tests {
 
         fn se(&mut self) -> i32 {
             let code = self.ue();
-            if code % 2 == 1 { code.div_ceil(2) as i32 } else { -((code / 2) as i32) }
+            if code % 2 == 1 {
+                code.div_ceil(2) as i32
+            } else {
+                -((code / 2) as i32)
+            }
         }
 
         /// Where the reader is, counted in bits of the unit as it was written.
         fn place(&self) -> u32 {
-            let before = if self.at == 0 { 0 } else { self.escapes[(self.at - 1) / 8] };
+            let before = if self.at == 0 {
+                0
+            } else {
+                self.escapes[(self.at - 1) / 8]
+            };
             ((5 + before) * 8 + self.at) as u32
         }
     }
@@ -353,9 +372,19 @@ mod tests {
     #[test]
     fn a_slice_header_reads_back_as_it_was_written() {
         for profile in [66, 77, 100] {
-            let shape = Shape { profile, ..shape(1920, 1080) };
+            let shape = Shape {
+                profile,
+                ..shape(1920, 1080)
+            };
             for key in [true, false] {
-                for (frame_num, key_id) in [(0, 0), (1, 5), (0x0100, 1), (0x8000, 65535), (0xFFFF, 2), (0x0003, 0)] {
+                for (frame_num, key_id) in [
+                    (0, 0),
+                    (1, 5),
+                    (0x0100, 1),
+                    (0x8000, 65535),
+                    (0xFFFF, 2),
+                    (0x0003, 0),
+                ] {
                     let (unit, length) = shape.slice(key, frame_num, key_id);
                     let what = format!("profile {profile}, key {key}, frame {frame_num}");
                     assert_eq!(unit[4], if key { 0x65 } else { 0x41 }, "{what}");
@@ -381,7 +410,12 @@ mod tests {
                     assert_eq!(read.se(), 0, "slice_beta_offset_div2, {what}");
                     assert_eq!(read.place(), length, "where it ends, {what}");
                     // And nothing in it could be taken for the start of another unit.
-                    assert!(!unit[4..].windows(3).any(|w| w == [0, 0, 0] || w == [0, 0, 1]), "{what}");
+                    assert!(
+                        !unit[4..]
+                            .windows(3)
+                            .any(|w| w == [0, 0, 0] || w == [0, 0, 1]),
+                        "{what}"
+                    );
                 }
             }
         }

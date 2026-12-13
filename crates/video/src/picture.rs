@@ -33,7 +33,9 @@ impl<'a> Frame<'a> {
                 height,
                 stride,
             }),
-            _ => Err(Error::capture("the screen gave a picture that is not the size it says")),
+            _ => Err(Error::capture(
+                "the screen gave a picture that is not the size it says",
+            )),
         }
     }
 
@@ -72,12 +74,26 @@ pub struct Planes {
 
 impl Planes {
     pub fn new(width: usize, height: usize, y: Vec<u8>, u: Vec<u8>, v: Vec<u8>) -> Result<Self> {
-        let sized = width >= 2 && height >= 2 && width.is_multiple_of(2) && height.is_multiple_of(2);
+        let sized =
+            width >= 2 && height >= 2 && width.is_multiple_of(2) && height.is_multiple_of(2);
         let full = width.checked_mul(height);
-        if !sized || full != Some(y.len()) || full.map(|n| n / 4) != Some(u.len()) || u.len() != v.len() {
-            return Err(Error::encoder(false, "a picture's planes are not the size it says"));
+        if !sized
+            || full != Some(y.len())
+            || full.map(|n| n / 4) != Some(u.len())
+            || u.len() != v.len()
+        {
+            return Err(Error::encoder(
+                false,
+                "a picture's planes are not the size it says",
+            ));
         }
-        Ok(Self { width, height, y, u, v })
+        Ok(Self {
+            width,
+            height,
+            y,
+            u,
+            v,
+        })
     }
 
     /// No picture yet: what a buffer is before `resize` first gives it a size. It is
@@ -94,7 +110,9 @@ impl Planes {
 
     /// Makes it a picture of this size (even, at least 2 each way), keeping its memory.
     pub(crate) fn resize(&mut self, width: usize, height: usize) {
-        debug_assert!(width >= 2 && height >= 2 && width.is_multiple_of(2) && height.is_multiple_of(2));
+        debug_assert!(
+            width >= 2 && height >= 2 && width.is_multiple_of(2) && height.is_multiple_of(2)
+        );
         self.width = width;
         self.height = height;
         self.y.resize(width * height, 0);
@@ -143,7 +161,11 @@ impl Planes {
         rows: usize,
     ) -> Result<()> {
         let (w, h) = (self.width, self.height);
-        let room = |pitch: usize, rows: usize| pitch.checked_mul(rows.checked_sub(1)?)?.checked_add(columns);
+        let room = |pitch: usize, rows: usize| {
+            pitch
+                .checked_mul(rows.checked_sub(1)?)?
+                .checked_add(columns)
+        };
         let fits = w >= 2
             && h >= 2
             && columns >= w
@@ -155,7 +177,10 @@ impl Planes {
             && room(luma_pitch, rows).is_some_and(|n| luma.len() >= n)
             && room(chroma_pitch, rows / 2).is_some_and(|n| chroma.len() >= n);
         if !fits {
-            return Err(Error::encoder(true, "the graphics card wants its pictures in a form this cannot make"));
+            return Err(Error::encoder(
+                true,
+                "the graphics card wants its pictures in a form this cannot make",
+            ));
         }
         for row in 0..rows {
             let from = &self.y[row.min(h - 1) * w..][..w];
@@ -198,7 +223,10 @@ impl Planes {
     pub(crate) fn write_i420(&self, to: &mut [u8], pitch: usize) -> Result<()> {
         let (w, h) = (self.width, self.height);
         if self.i420_len(pitch).is_none_or(|needed| to.len() < needed) {
-            return Err(Error::encoder(true, "the graphics card gave no room for the picture"));
+            return Err(Error::encoder(
+                true,
+                "the graphics card gave no room for the picture",
+            ));
         }
         let half = pitch.div_ceil(2);
         let planes = [
@@ -218,14 +246,24 @@ impl Planes {
 /// Copies `rows` rows of `width` bytes from rows `from_stride` apart to rows `to_pitch`
 /// apart. Refuses, writing nothing, unless both sides hold that many.
 #[cfg_attr(not(feature = "card"), allow(dead_code))]
-pub(crate) fn copy_rows(from: &[u8], from_stride: usize, to: &mut [u8], to_pitch: usize, width: usize, rows: usize) -> Result<()> {
+pub(crate) fn copy_rows(
+    from: &[u8],
+    from_stride: usize,
+    to: &mut [u8],
+    to_pitch: usize,
+    width: usize,
+    rows: usize,
+) -> Result<()> {
     let room = |pitch: usize| pitch.checked_mul(rows.checked_sub(1)?)?.checked_add(width);
     let fits = from_stride >= width
         && to_pitch >= width
         && room(from_stride).is_some_and(|n| from.len() >= n)
         && room(to_pitch).is_some_and(|n| to.len() >= n);
     if !fits {
-        return Err(Error::encoder(true, "the graphics card gave no room for the picture"));
+        return Err(Error::encoder(
+            true,
+            "the graphics card gave no room for the picture",
+        ));
     }
     for row in 0..rows {
         to[row * to_pitch..][..width].copy_from_slice(&from[row * from_stride..][..width]);
@@ -241,7 +279,9 @@ mod tests {
     fn numbered(width: usize, height: usize) -> Planes {
         let y = (0..width * height).map(|i| (i % 251) as u8).collect();
         let u = (0..width * height / 4).map(|i| (i % 127) as u8).collect();
-        let v = (0..width * height / 4).map(|i| 128 + (i % 127) as u8).collect();
+        let v = (0..width * height / 4)
+            .map(|i| 128 + (i % 127) as u8)
+            .collect();
         Planes::new(width, height, y, u, v).unwrap()
     }
 
@@ -252,23 +292,47 @@ mod tests {
         // The last row may stop where its pixels do.
         assert!(Frame::new(&data[..23], 3, 2, 12).is_err());
         assert!(Frame::new(&[0u8; 16 + 12], 3, 2, 16).is_ok());
-        assert!(Frame::new(&data, 3, 2, 8).is_err(), "rows narrower than the picture");
+        assert!(
+            Frame::new(&data, 3, 2, 8).is_err(),
+            "rows narrower than the picture"
+        );
         assert!(Frame::new(&data, 3, 3, 12).is_err(), "too few rows");
         assert!(Frame::new(&data, 0, 2, 12).is_err());
         assert!(Frame::new(&data, 3, 0, 12).is_err());
-        assert!(Frame::new(&data, usize::MAX / 2, 2, usize::MAX).is_err(), "sizes that overflow");
+        assert!(
+            Frame::new(&data, usize::MAX / 2, 2, usize::MAX).is_err(),
+            "sizes that overflow"
+        );
     }
 
     #[test]
     fn planes_have_to_be_the_size_they_say() {
         let plane = |n: usize| vec![0u8; n];
         assert!(Planes::new(4, 2, plane(8), plane(2), plane(2)).is_ok());
-        assert!(Planes::new(4, 2, plane(9), plane(2), plane(2)).is_err(), "y too long");
-        assert!(Planes::new(4, 2, plane(8), plane(3), plane(2)).is_err(), "u too long");
-        assert!(Planes::new(4, 2, plane(8), plane(2), plane(1)).is_err(), "v too short");
-        assert!(Planes::new(3, 2, plane(6), plane(1), plane(1)).is_err(), "odd width");
-        assert!(Planes::new(4, 0, plane(0), plane(0), plane(0)).is_err(), "no rows");
-        assert!(Planes::new(usize::MAX - 1, 4, plane(8), plane(2), plane(2)).is_err(), "overflow");
+        assert!(
+            Planes::new(4, 2, plane(9), plane(2), plane(2)).is_err(),
+            "y too long"
+        );
+        assert!(
+            Planes::new(4, 2, plane(8), plane(3), plane(2)).is_err(),
+            "u too long"
+        );
+        assert!(
+            Planes::new(4, 2, plane(8), plane(2), plane(1)).is_err(),
+            "v too short"
+        );
+        assert!(
+            Planes::new(3, 2, plane(6), plane(1), plane(1)).is_err(),
+            "odd width"
+        );
+        assert!(
+            Planes::new(4, 0, plane(0), plane(0), plane(0)).is_err(),
+            "no rows"
+        );
+        assert!(
+            Planes::new(usize::MAX - 1, 4, plane(8), plane(2), plane(2)).is_err(),
+            "overflow"
+        );
     }
 
     #[test]
@@ -279,14 +343,21 @@ mod tests {
         let (columns, rows, lp, cp) = (8, 8, 11, 13);
         let mut luma = vec![0xEE; lp * (rows - 1) + columns + 5];
         let mut chroma = vec![0xEE; cp * (rows / 2 - 1) + columns + 5];
-        picture.write_nv12(&mut luma, lp, &mut chroma, cp, columns, rows).unwrap();
+        picture
+            .write_nv12(&mut luma, lp, &mut chroma, cp, columns, rows)
+            .unwrap();
         for row in 0..rows {
             let line = &luma[row * lp..][..columns];
             let from = &picture.y()[row.min(3) * 6..][..6];
             assert_eq!(&line[..6], from, "row {row}");
             assert_eq!(&line[6..], &[from[5]; 2], "the edge repeats on row {row}");
             if row + 1 < rows {
-                assert!(luma[row * lp + columns..(row + 1) * lp].iter().all(|&b| b == 0xEE), "padding of row {row}");
+                assert!(
+                    luma[row * lp + columns..(row + 1) * lp]
+                        .iter()
+                        .all(|&b| b == 0xEE),
+                    "padding of row {row}"
+                );
             }
         }
         for row in 0..rows / 2 {
@@ -294,25 +365,45 @@ mod tests {
             let at = row.min(1) * 3;
             for x in 0..columns / 2 {
                 assert_eq!(line[x * 2], picture.u()[at + x.min(2)], "u at {x},{row}");
-                assert_eq!(line[x * 2 + 1], picture.v()[at + x.min(2)], "v at {x},{row}");
+                assert_eq!(
+                    line[x * 2 + 1],
+                    picture.v()[at + x.min(2)],
+                    "v at {x},{row}"
+                );
             }
         }
         assert!(luma[lp * (rows - 1) + columns..].iter().all(|&b| b == 0xEE));
-        assert!(chroma[cp * (rows / 2 - 1) + columns..].iter().all(|&b| b == 0xEE));
+        assert!(chroma[cp * (rows / 2 - 1) + columns..]
+            .iter()
+            .all(|&b| b == 0xEE));
     }
 
     #[test]
     fn nv12_refuses_a_surface_too_small() {
         let picture = numbered(6, 4);
         let (mut luma, mut chroma) = (vec![0u8; 6 * 4], vec![0u8; 6 * 2]);
-        picture.write_nv12(&mut luma, 6, &mut chroma, 6, 6, 4).unwrap();
+        picture
+            .write_nv12(&mut luma, 6, &mut chroma, 6, 6, 4)
+            .unwrap();
         // One byte short, a pitch narrower than a row, fewer columns than the picture.
-        assert!(picture.write_nv12(&mut luma[..23], 6, &mut chroma, 6, 6, 4).is_err());
-        assert!(picture.write_nv12(&mut luma, 6, &mut chroma[..11], 6, 6, 4).is_err());
-        assert!(picture.write_nv12(&mut luma, 5, &mut chroma, 6, 6, 4).is_err());
-        assert!(picture.write_nv12(&mut luma, 6, &mut chroma, 6, 4, 4).is_err());
-        assert!(picture.write_nv12(&mut luma, 6, &mut chroma, 6, 6, 2).is_err());
-        assert!(picture.write_nv12(&mut luma, usize::MAX, &mut chroma, 6, 6, 4).is_err());
+        assert!(picture
+            .write_nv12(&mut luma[..23], 6, &mut chroma, 6, 6, 4)
+            .is_err());
+        assert!(picture
+            .write_nv12(&mut luma, 6, &mut chroma[..11], 6, 6, 4)
+            .is_err());
+        assert!(picture
+            .write_nv12(&mut luma, 5, &mut chroma, 6, 6, 4)
+            .is_err());
+        assert!(picture
+            .write_nv12(&mut luma, 6, &mut chroma, 6, 4, 4)
+            .is_err());
+        assert!(picture
+            .write_nv12(&mut luma, 6, &mut chroma, 6, 6, 2)
+            .is_err());
+        assert!(picture
+            .write_nv12(&mut luma, usize::MAX, &mut chroma, 6, 6, 4)
+            .is_err());
     }
 
     #[test]

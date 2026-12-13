@@ -50,8 +50,7 @@ impl Inner {
         // Data saver: a room's address is kept up only while the room is.
         self.awake(room)
             && !lock(&self.siblings).iter().any(|(id, s)| {
-                s.modern
-                    && (Some(*id) == made_on || s.keys.contains(&room.id) && *id < self.me)
+                s.modern && (Some(*id) == made_on || s.keys.contains(&room.id) && *id < self.me)
             })
     }
 

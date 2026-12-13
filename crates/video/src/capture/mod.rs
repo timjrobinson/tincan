@@ -53,8 +53,12 @@ pub(crate) fn pick<'a, T>(all: &'a [T], id: &str, id_of: impl Fn(&T) -> String) 
     let mut matching = all.iter().filter(|screen| id_of(screen) == id);
     match (matching.next(), matching.next()) {
         (Some(screen), None) => Ok(screen),
-        (None, _) => Err(crate::Error::capture("the screen being shown is no longer there")),
-        (Some(_), Some(_)) => Err(crate::Error::capture("more than one screen goes by that name now: choose again")),
+        (None, _) => Err(crate::Error::capture(
+            "the screen being shown is no longer there",
+        )),
+        (Some(_), Some(_)) => Err(crate::Error::capture(
+            "more than one screen goes by that name now: choose again",
+        )),
     }
 }
 

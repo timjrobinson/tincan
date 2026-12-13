@@ -14,7 +14,11 @@ impl Store {
             .db
             .prepare("SELECT room_id, joined, ts FROM profile_rooms")?;
         let rows = stmt.query_map([], |r| {
-            Ok((RoomId::from_key(key(r.get(0)?)?), r.get(1)?, r.get::<_, i64>(2)? as u64))
+            Ok((
+                RoomId::from_key(key(r.get(0)?)?),
+                r.get(1)?,
+                r.get::<_, i64>(2)? as u64,
+            ))
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
