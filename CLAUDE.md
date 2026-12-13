@@ -60,7 +60,7 @@ builds and is several times slower, so install `nasm` before judging speed).
 | `crates/core` | `tincan-core` | Identity, rooms, signed event log, sync, join approval, voice transport, storage, the command surface and the `Session` both shells run. No UI, no audio devices. |
 | `crates/audio` | `tincan-audio` | Opus encode/decode with loss recovery, jitter buffer and mixer, resampler, and the voice session (when devices run, what is dropped on mute/switch/leave, who is speaking), all testable without a sound card. Microphone and speakers (cpal) behind the `device` feature. |
 | `crates/video` | `tincan-video` | Showing a screen: BGRA to YUV with scaling, H.264 encoding (the graphics card's encoder where it has one that works, else OpenH264). Screen capture and full-screen game detection behind the `device` feature (X11, Windows). |
-| `src-tauri` | `tincan` | Desktop shell (Tauri 2). One command, one event, plus the glue between core voice and audio devices, and between screen capture and the core. |
+| `src-tauri` | `tincan` | Desktop shell (Tauri 2). One command for the whole core and one event, a handful of commands of its own (updates, sound devices, streams), plus the glue between core voice and audio devices, and between screen capture and the core. |
 | `crates/devserver` | `tincan-dev` | Development shell: serves `dist/` and the same API over HTTP + server-sent events on localhost. No audio. |
 | `src` | | The interface: React 19 + TypeScript + Vite. Hand-written CSS, no component library. |
 | `site` | | The website: one static page with its own fonts (`site/fonts`, OFL), published to GitHub Pages by `.github/workflows/pages.yml`. |
@@ -211,10 +211,10 @@ Events that are validly signed and authorised are always stored, even if they ma
 
 ### Protocols
 
-Two ALPNs, both length-prefixed postcard frames on one bidirectional stream.
+Three ALPNs, all length-prefixed postcard frames on one bidirectional stream.
 
 `tincan/join/1`, joiner to the room's endpoint:
-1. Joiner sends `JoinRequest { name }`.
+1. Joiner sends `JoinRequest { name, cert, token }` (the last two optional).
 2. Owner replies `Info { room_name }` and records the request (persisted, shown in the UI).
 3. On approval the owner appends an `Admit` event and replies `Approved { admit, owner,
    room_name }`; on refusal `Denied`. If the joiner has disconnected they get the answer on
@@ -268,7 +268,11 @@ Two ALPNs, both length-prefixed postcard frames on one bidirectional stream.
    task per joined room) fetches whatever `room_blobs` lists as missing, from any connected
    peer, when an image event or a new connection wakes it. Bytes are checked against the hash
    and size, sniffed for type (`image_mime`: PNG, JPEG, GIF, WebP only) and stored as files in
-   `images/` in the data dir. A peer only serves images the room's log refers to.
+   `images/` in the data dir. A peer only serves images the room's log refers to, and only
+   where it posted them itself or got them from a member of that room (`servable`): a
+   picture already on disk from another chatroom is shown but not handed out, or whoever
+   knew only its hash could have the picture by posting the hash. One peer at a time is
+   asked, and one slower than `BLOB_SLOWEST` is given up on for that picture.
 
 `tincan/link/1`, between devices of one person, on the device's main endpoint:
 - Linking: an existing device makes a one-time code (`link_start`: its endpoint ID plus a
@@ -280,9 +284,9 @@ Two ALPNs, both length-prefixed postcard frames on one bidirectional stream.
 - Staying in step: devices keep a connection to each other (`profile_loop`), open with
   `Hello { cert }`, and exchange `State`: the name with its timestamp, the set of devices, and
   a last-writer-wins list of `(room, joined, ts)` (table `profile_rooms`). A room new to a
-  device is joined (with its certificate); a tombstone makes it leave. A device that holds a
-  room's key ignores tombstones for it and re-asserts the room, so leaving on a phone cannot
-  delete a chatroom its PC owns. Devices also learn of each other from room state.
+  device is joined (with its certificate); a tombstone makes it leave. The device a room
+  was made on ignores tombstones for it and re-asserts the room, so leaving on a phone cannot
+  delete a chatroom its PC owns (a device with only a copy of the key does leave). Devices also learn of each other from room state.
 - Owner actions from any device: approving, declining, removing and adding a channel go
   through `owner_do`. Room events are one numbered sequence with nothing to detect two
   different events at one number, so two devices signing at once would leave members with
@@ -340,11 +344,20 @@ the receiver slows down, declines to fetch or hides; or the owner removes.
 - Each member connection has token buckets (`Bucket`) for sync requests, voice-state
   changes and voice frames, and each device has one budget per room for events and bytes
   received (`Budget`, in `Room.budgets`), so reconnecting or sending through several peers
-  does not buy a fresh allowance. Over budget the reader sleeps, so the
-  excess waits in the sender's QUIC buffers. Bursts are large enough for real catching up.
-- Catching a peer up is one task per connection (`send_missing`), feeding a 2-slot queue;
+  does not buy a fresh allowance. Over budget the reader sleeps for as long as the debt
+  takes, so the excess waits in the sender's QUIC buffers. Events: 20,000 at once, then
+  200 a second; one we already hold costs a tenth.
+- A device new to a room asks the first member it reaches for the history and the others
+  a few seconds later (`FIRST_HAVE_STAGGER`), so that it is not sent the whole of it by
+  everyone at once. How long a very large history (100,000 events) takes to arrive has
+  not been measured.
+- Catching a peer up is one task per connection (`sync_loop`), feeding a 2-slot queue;
   new events go through a bounded queue of their own and a peer that overflows it is
   disconnected. Frames are cut by bytes (`BATCH_BYTES`), not only by count.
+- A device does not write while a member says it holds more of that device's log than the
+  device itself has (`own_claim`: it would reuse a number). So that nobody can stop
+  another writing by saying so over and over, a claim holds for `OWN_CLAIM_TTL` from when
+  that member first made it and the member is not heard on it again for ten minutes.
 - Images are fetched unasked only if within `auto_image_bytes`, newer than `auto_image_age`
   and within the poster's daily allowance; otherwise the `room_blobs` row is `held` and the
   UI shows the preview with a button (`fetch_image`). `get_image` and `send_image` refuse
@@ -429,7 +442,12 @@ changes, at most every `KEY_GAP`); it reads no clock, so it is tested.
 - `encode::Encoder` is the one place that checks sizes, overlaps (`set_overlapped`; turning
   it off returns the picture still held) and refuses to go on after an error. NVENC,
   VA-API, AMF and OpenH264 are each a `Backend` (`submit`, `collect`). `encode/select.rs`
-  tries the cards in order and keeps each one's reason for `describe()`. H.264 either way,
+  tries the cards in order and keeps each one's reason for `describe()`. What it finds
+  stands until the program is started again, except a failure that may pass (the card out
+  of memory, all its encoder sessions taken, busy: `Problem::passing`, decided from the
+  NVENC status or CUDA code in `nvenc/mod.rs`), which is tried again when a stream starts
+  a minute or more later (`AGAIN`); so `hardware()` can turn from no to yes while running.
+  Never provoked on a real card. H.264 either way,
   no periodic key frames, at `bitrate_for`: about 6 Mbit/s for 1080p at 60, 9 for 1440p,
   17 for 4K. `TINCAN_SOFTWARE_ENCODER` set to anything forces software.
 - On an NVIDIA card: NVENC (`encode/nvenc/`), on Linux and Windows. Nothing is linked: the
@@ -440,7 +458,7 @@ changes, at most every `KEY_GAP`); it reads no clock, so it is tested.
   is generated (below). A screen sent at its own size goes to the card as BGRA and the card
   converts it (`encode_bgra`; a test holds its colours to `Converter`'s); only a scaled
   one is converted here first, and that scaling then costs more than everything else.
-- On an AMD card (`codec::Card::Amd`, module `amd`): VA-API on Linux (`encode/vaapi/`, Mesa's
+- On an AMD card: VA-API on Linux (`encode/vaapi/`, Mesa's
   `radeonsi`; `libva` and `libva-drm` opened when first wanted, the card found by
   trying `/dev/dri/renderD*`), AMD's AMF on Windows (`encode/amf/`, `amfrt64.dll` from the
   driver, a Direct3D 11 context). Tried only when there is no NVIDIA encoder. Both take
@@ -454,7 +472,12 @@ changes, at most every `KEY_GAP`); it reads no clock, so it is tested.
   what went wrong. A note is left in the data folder (`encoder-check`, via
   `encode::keep_verdicts`, which the shell calls with the app's data dir and version)
   before the check and removed after, so an encoder that took the whole program down is
-  left alone until the next version. VA-API tries every `/dev/dri/renderD*` node this way
+  left alone until the next version. NVENC is not put through the check, but the driver is
+  first called between the same notes (`probe::noted`, name `nvenc`; about 10 ms around a
+  half-second start, and nothing is written on a computer without the driver's
+  libraries), so a driver that crashes the app when NVENC is opened does so once; the
+  price is that the app being killed in that half second also leaves NVENC off until the
+  next version. VA-API tries every `/dev/dri/renderD*` node this way
   and uses the first that passes.
   It cannot catch what only shows at full size or after minutes, nor how fast the card is.
 - VA-API hands the stream's bookkeeping to its caller, so `vaapi/mod.rs` does what
@@ -601,9 +624,13 @@ the mixer; the mixer plays the 8 most recent speakers at most.
 - Secrets (`SecretBytes`: device, profile and room keys, the vault key) are wiped when
   dropped and never printed. With a password set a key found unsealed in the database is
   refused, not used. Deriving the key from the password runs off the async threads.
-- Text from other people that ends up on screen is cut down where it comes in:
-  `clean_name` for names, `clean_label` for channel names, stream titles and room names
-  (control and invisible characters out, length capped).
+- Text from other people that ends up on screen loses what cannot be seen and what
+  turns the text around it: `clean_name` for a name as typed (and a join request's),
+  `shown_name` for one that arrives in an event (the event itself cannot be refused for
+  its name, so the reducer cleans it, the same for everyone), `clean_label` for stream
+  titles. Channel names are only checked as they always were (`check_name`).
+- The window shows the app and nothing else: a plugin in `src-tauri/src/lib.rs` (`ours`)
+  refuses any other address, since whatever is in the window can call every command.
 - `reduce` is also used to rebuild state from disk at startup (room-key events first, then
   each member's), so it must not depend on arrival order: e.g. `Admit` only sets the display
   name for a member not seen before, so a later `Profile` wins either way.
@@ -676,13 +703,21 @@ the mixer; the mixer plays the 8 most recent speakers at most.
   functions in the component's table are the other way round than on Linux, so
   bindings made for Linux would call the wrong ones. The objects `amf/mod.rs` never
   looks inside were made opaque and are declared by hand at the top of the file.
-- To try streaming without a second machine or windows popping up: run two copies of
-  `target/debug/tincan` (with vite on :1420) on an `Xvfb` display with different
-  `TINCAN_DATA_DIR`s, with `XDG_RUNTIME_DIR` pointed at an empty directory and
-  `PULSE_SERVER=unix:/nonexistent` so they cannot open the real microphone and speakers
-  and howl at each other. Seed the two identities and their chatroom first with
-  `tincan-dev` and `curl`. `xdotool` clicks and `ffmpeg -f x11grab` screenshots do the rest;
-  a window marked `_NET_WM_STATE_FULLSCREEN` with `xprop` stands in for a game.
+- To run the desktop app without a second machine or windows popping up: two copies of
+  `target/debug/tincan` on an `Xvfb` display with different `TINCAN_DATA_DIR`s, with
+  `XDG_RUNTIME_DIR` pointed at an empty directory and `PULSE_SERVER=unix:/nonexistent` so
+  they cannot open the real microphone and speakers and howl at each other, and
+  `WEBKIT_DISABLE_DMABUF_RENDERER=1 WEBKIT_DISABLE_COMPOSITING_MODE=1
+  LIBGL_ALWAYS_SOFTWARE=1` or the windows stay blank there. Build with `npm run build &&
+  cargo build -p tincan --features tauri/custom-protocol`: the interface is then inside
+  the binary and no vite is needed (a plain debug build loads `localhost:1420`, and a
+  vite left running from before an `npm ci` answers 504 for every dependency, which
+  shows as an empty window). Seed the two identities and their chatroom first with
+  `tincan-dev` and `curl`, and stop it before starting the app on the same folder (one
+  copy a folder). `xdotool` clicks and `ffmpeg -f x11grab` screenshots do the rest; a
+  window marked `_NET_WM_STATE_FULLSCREEN` with `xprop` stands in for a game. Without a
+  window manager the windows open on top of each other: `xdotool windowmove`. If `Xvfb`
+  is not installed, `apt download xvfb` and `dpkg -x` give a binary that runs as it is.
 - **No `title` attributes and no `<select>`.** WebKitGTK draws both as separate system
   windows, and Steam's game mode (gamescope) treats a new window as the app's window and
   rearranges the screen. Use `data-tip` (shown by `Tips` in `src/ui/`) and `Picker`. ESLint refuses both.
@@ -814,7 +849,8 @@ the mixer; the mixer plays the 8 most recent speakers at most.
   restart, renames, voice frames reaching only the same channel, mute, remove and re-admit.
   `images.rs`: images arriving, including from a member with the owner gone; held images
   and previews. `devices.rs`: linking devices in both directions, automatic admission,
-  rename and room list sync between devices, removing a person with two devices; owner
+  rename and room list sync between devices, removing a person with two devices; a room
+  made on a linked device; owner
   actions from a linked device, with the device the room was made on both running and
   gone, the linked device taking join requests meanwhile and handing them back; a room log
   split between two owner devices and repaired. `limits.rs`: the posting limit, ignoring
@@ -822,7 +858,9 @@ the mixer; the mixer plays the 8 most recent speakers at most.
   seven data-saver devices as a partial mesh, with voice presence and audio across it.
   `password.rs`. `screen.rs` (`showing_a_screen`): who may watch, key frames first, a
   viewer who falls behind, stopping. Add to them when changing the protocol or the reducer.
-- Core unit tests sit beside what they test: the reducer, decoders of old wire forms,
+- Core unit tests sit beside what they test: the reducer, also that it comes to the same
+  state whatever order events arrive in; a write the database refuses, of our own events
+  and of a peer's; decoders of old wire forms,
   random bytes into every decoder and the picture-header reader, settings, the vault,
   error codes, and a write the database refuses leaving nothing behind.
 - `crates/audio` unit tests cover: the codec round trip with a lost packet, recovery of a
@@ -846,17 +884,17 @@ the mixer; the mixer plays the 8 most recent speakers at most.
   orderings; the stream player; linkify; the image cache; focus in dialogs (jsdom); and
   pins the key picture for four IDs. Not covered: Composer, Lightbox, Lock, anything
   Tauri-only.
-- `crates/devserver` has one test: which Host and Origin headers are answered.
-- Wanted and not written: the reducer fed one set of events in every order, a room
-  created on a linked device, a failed write of events that came from a peer (the local
-  case is `a_failed_write_leaves_no_trace` in `node/log.rs`).
-- Since the codebase was restructured the desktop app has only been compiled (`cargo clippy -p
-  tincan`), not run: voice through the new audio session, streaming through the new video
-  crate and the reworked shell are checked by their unit tests, `mic-check` and
-  `screen-check`, and the interface by a headless browser against two `tincan-dev`
-  instances (naming, creating, joining, approving, messages, a picture, channels, unread,
-  reload, settings, menus, narrow layout). Run the app before releasing. What follows was
-  true of the code before that.
+- `crates/devserver` has one test: which Host and Origin headers are answered. `src-tauri`
+  has two: stream watches arriving out of order, and which addresses the window may load.
+- Wanted and not written: a room with tens of thousands of events joined by a new device;
+  the per-device budgets and a member's false claims about our log at the level of whole
+  clients; `Session`; a removal while images are being fetched.
+- The desktop app as it is now was run on Linux/X11, two copies on a virtual display (see
+  the gotcha above for how): approving a join, messages, both in a voice channel (with no
+  sound devices), showing the screen on the graphics card, watching, stopping, and
+  leaving voice while being watched. Not run since the restructuring: sound through real
+  devices in the app (`mic-check` did open them), a detected full-screen window, the
+  updater, the tray. What follows was true of the code before.
 - Streaming was run end to end on Linux/X11 (two copies of the app on a virtual display).
   In software: start from the button and from a detected full-screen window, watch, full
   window, stop, leave voice. On the graphics card: start from the button and watch, also
@@ -868,6 +906,54 @@ the mixer; the mixer plays the 8 most recent speakers at most.
 - Never run at all: encoding on an AMD card, on either system (see *Showing a screen*).
   The first person to stream from one is the test; `screen-check` on their computer
   says which encoder it got and, if software, why.
+
+## Known gaps
+
+Found by reading the code against three reviews and left as they are, because each needs
+a decision about the protocol or cannot be tried here. Narrow, but real.
+
+- **Two owner devices that both acted while out of touch.** The repair says both events
+  again, so a `Remove` said again after the person was let back in removes them again;
+  the event that lost stays in a member's `messages` as a notice; automatic admission of
+  a person's further device is signed where the request arrives, not through
+  `owner_route`.
+- **A member's own log is never checked for two events under one number.** A device is
+  kept from causing it (`fresh`, `own_claim`), but: a peer that holds none of our log
+  clears `fresh` like any other; a claim lapses after 30 s while `Have`s go once a minute;
+  a database put back from a copy is not `fresh` at all.
+- **The invite token and "not taking requests" are only told by the device the room was
+  made on.** A device linked later, given the key by another device while that one is
+  off, stands in taking requests on the bare room ID. The owner still has to approve.
+- **A person's first device hearing of a room from a linked one** asks without a
+  certificate (it has none) and, if the room has an invite token, without that: it is
+  denied, which is final for it, and dismissing that entry tells the linked device to
+  leave too. Rooms made on a linked device by 0.4 keep the device as their member.
+- **Leaving a room and making one are each two writes.** A crash between them leaves a
+  room the other devices were told we left, or a room with no events.
+- **A removed device that comes back after more than 512 room events** is not told it was
+  removed. **A re-admission that arrives more than half a second after the removal** is
+  not seen: the room is off the network by then, and they join again by code.
+- **Pictures.** A file that is damaged rather than missing is shown as broken and served.
+  After losing the image folder everything is fetched again whatever the data-saver
+  settings say. The cache limit will delete the only copy of a picture we posted once
+  nothing else is left to delete.
+- **A message can be dated as far back as its author likes** (only the future is
+  clamped), so a modified client can put messages above everyone's history.
+- **A watcher's window that stops reading** lets frames pile up in memory in the shell:
+  the Tauri channel does not push back.
+- **Starting replays every event of every room**, under the store's lock.
+- **The dev server** answers any local program that sends no `Origin`.
+- **Video.** Rearranging monitors mid-stream can end the stream (each RandR event counts
+  as a failed read). A card that hangs, rather than fails, holds the stream's thread, and
+  stopping waits for it. On Windows stopping can take two or three seconds; VA-API's
+  per-segment status is not read. None of the Windows and AMD paths has run.
+- **Audio.** Up to 200 ms of microphone recorded in one channel can be sent to the next
+  on switching. Three packets arriving in reverse order are taken for a restart.
+- **Releases.** The three build jobs each hold the signing key and write access; `publish`
+  detects a damaged draft, it does not prevent one. On Windows an update that fails to
+  install restarts the app without saying why.
+- **`Inner` and `Room` are long lists of separately locked fields.** The lock order is
+  in prose only. `Policy.doze` is set and never read.
 
 ## Not built yet
 
