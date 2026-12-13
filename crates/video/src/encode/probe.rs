@@ -7,7 +7,9 @@
 //! A hang or a panic counts as failing. A driver that takes the whole program down
 //! cannot be caught, so a note is left on disk before the check and removed after it
 //! (`keep_verdicts`): a note found there means the last try never came back, and the
-//! encoder is not tried again until the program is updated.
+//! encoder is not tried again until the program is updated. NVENC, which has run and
+//! is not put through the check, is still opened for the first time between such notes
+//! (`noted`): a driver can take the program down there as well.
 //!
 //! What this cannot catch: anything that only shows at full size or after minutes, and
 //! how fast the card is.
@@ -45,31 +47,41 @@ const CLOSE: f64 = 10.0;
 const PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Where the notes are kept, and what tells one version of the program from the next.
-static NOTES: OnceLock<(PathBuf, String)> = OnceLock::new();
+pub(crate) type Notes = (PathBuf, String);
+static NOTES: OnceLock<Notes> = OnceLock::new();
 const NOTES_FILE: &str = "encoder-check";
 
-/// Has the checks of untried encoders leave their notes in `dir` (the program's own data
-/// folder), so that one that took the program down is not tried at every start. `version`
-/// is the program's: a new one tries again. To be called once, before the first stream;
-/// without it every start tries afresh.
+/// What a note found means for the encoder it names.
+pub(crate) const LEFT_ALONE: &str = "it took the program down when last tried, and is left alone until an update";
+
+/// Has the checks of the graphics card's encoders leave their notes in `dir` (the
+/// program's own data folder), so that one that took the program down is not tried at
+/// every start. `version` is the program's: a new one tries again. To be called once,
+/// before the first stream; without it every start tries afresh.
 pub fn keep_verdicts(dir: impl Into<PathBuf>, version: &str) {
     let _ = NOTES.set((dir.into(), version.replace(['\n', '\r'], " ")));
 }
 
-/// Runs `check` between leaving a note under `name` and removing it. If the note is
-/// already there, the check is not run: the last time, it never returned.
-fn noted(name: &str, check: impl FnOnce() -> Option<String>) -> Option<String> {
+/// Runs `check` between leaving a note under `name` and removing it, and gives what it
+/// gave. If the note is already there the check is not run, and `LEFT_ALONE` is the
+/// answer: the last time, it never returned.
+pub(crate) fn noted<T>(name: &str, check: impl FnOnce() -> T) -> std::result::Result<T, String> {
+    noted_in(NOTES.get(), name, check)
+}
+
+/// `noted`, with the notes kept where `notes` says: nowhere, if it says nothing.
+pub(crate) fn noted_in<T>(notes: Option<&Notes>, name: &str, check: impl FnOnce() -> T) -> std::result::Result<T, String> {
     // One check at a time, so that two cannot rewrite the file between them.
     static ONE: Mutex<()> = Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-    let Some((dir, version)) = NOTES.get() else {
-        return check();
+    let Some((dir, version)) = notes else {
+        return Ok(check());
     };
     let path = dir.join(NOTES_FILE);
     let line = format!("{version} {name}");
     let notes = fs::read_to_string(&path).unwrap_or_default();
     if notes.lines().any(|note| note == line) {
-        return Some("it took the program down when last tried, and is left alone until an update".into());
+        return Err(LEFT_ALONE.into());
     }
     let left = fs::OpenOptions::new()
         .create(true)
@@ -91,7 +103,7 @@ fn noted(name: &str, check: impl FnOnce() -> Option<String>) -> Option<String> {
             .collect();
         let _ = if kept.is_empty() { fs::remove_file(&path) } else { fs::write(&path, kept) };
     }
-    verdict
+    Ok(verdict)
 }
 
 /// Makes an encoder with `make` and says what is wrong with it, if anything. On a thread
@@ -115,6 +127,7 @@ pub fn problem(
             .recv_timeout(PATIENCE)
             .unwrap_or_else(|_| Some("the encoder did not get through its check".into()))
     })
+    .unwrap_or_else(Some)
 }
 
 /// Something that moves over something that does not.
@@ -327,32 +340,32 @@ mod tests {
     }
 
     /// A note left by a check that never returned keeps that encoder from being tried
-    /// again, until the version changes. (The folder is this test's alone: the notes
-    /// are kept in one place for the whole program, which here is the test run.)
+    /// again, until the version changes. (The notes are given a folder of this test's
+    /// own: the program's one place for them is never set in a test run, so that the
+    /// encoders the other tests try leave nothing anywhere.)
     #[test]
     fn an_encoder_that_took_the_program_down_is_left_alone() {
         let dir = std::env::temp_dir().join(format!("tincan-video-notes-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
-        keep_verdicts(&dir, "1.0");
+        let notes = (dir.clone(), "1.0".to_string());
         let path = dir.join(NOTES_FILE);
         // While a check runs its note is there; afterwards it is gone.
-        let seen = noted("good", || {
+        let seen = noted_in(Some(&notes), "good", || {
             assert_eq!(fs::read_to_string(&path).unwrap(), "1.0 good\n");
-            None
+            7
         });
-        assert_eq!(seen, None);
+        assert_eq!(seen, Ok(7));
         assert!(!path.exists());
         // A check that never came back left its note behind, among others.
         fs::write(&path, "0.9 good\n1.0 bad\n").unwrap();
         let mut ran = false;
-        assert!(noted("bad", || {
-            ran = true;
-            None
-        })
-        .is_some());
+        assert_eq!(noted_in(Some(&notes), "bad", || ran = true), Err(LEFT_ALONE.into()));
         assert!(!ran);
         // Another encoder is still tried, and tidies away the notes of older versions.
-        assert_eq!(noted("good", || Some("broken".into())), Some("broken".into()));
+        assert_eq!(noted_in(Some(&notes), "good", || Some("broken")), Ok(Some("broken")));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "1.0 bad\n");
+        // With nowhere to keep notes every check runs, and nothing is written.
+        assert_eq!(noted_in(None, "bad", || 1), Ok(1));
         assert_eq!(fs::read_to_string(&path).unwrap(), "1.0 bad\n");
         let _ = fs::remove_dir_all(&dir);
     }

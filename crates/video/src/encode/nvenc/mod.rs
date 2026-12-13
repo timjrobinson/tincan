@@ -19,19 +19,23 @@ mod sys;
 use std::{
     ffi::{c_int, c_uint, c_void},
     ptr, slice,
-    sync::OnceLock,
+    sync::{Mutex, OnceLock},
 };
 
 use anyhow::{anyhow, bail, Result};
 use libloading::Library;
 
-use super::{bitrate_for, level_for, loader, Backend, Input, Meta};
+use super::{
+    bitrate_for, level_for, loader, probe,
+    select::{Passing, Problem},
+    Backend, Input, Meta,
+};
 use crate::picture::copy_rows;
 
 #[cfg(windows)]
-const LIBRARIES: (&str, &str) = ("nvEncodeAPI64.dll", "nvcuda.dll");
+const LIBRARIES_NAMED: (&str, &str) = ("nvEncodeAPI64.dll", "nvcuda.dll");
 #[cfg(not(windows))]
-const LIBRARIES: (&str, &str) = ("libnvidia-encode.so.1", "libcuda.so.1");
+const LIBRARIES_NAMED: (&str, &str) = ("libnvidia-encode.so.1", "libcuda.so.1");
 
 const fn guid(a: u32, b: u16, c: u16, d: [u8; 8]) -> sys::GUID {
     sys::GUID {
@@ -57,13 +61,12 @@ type Context = *mut c_void;
 
 struct Driver {
     api: sys::NV_ENCODE_API_FUNCTION_LIST,
+    init: unsafe extern "C" fn(c_uint) -> c_int,
     device_get: unsafe extern "C" fn(*mut c_int, c_int) -> c_int,
     ctx_create: unsafe extern "C" fn(*mut Context, c_uint, c_int) -> c_int,
     ctx_push: unsafe extern "C" fn(Context) -> c_int,
     ctx_pop: unsafe extern "C" fn(*mut Context) -> c_int,
     ctx_destroy: unsafe extern "C" fn(Context) -> c_int,
-    /// Kept so the functions above stay loaded, for as long as the program runs.
-    _libraries: (Library, Library),
 }
 
 // SAFETY: plain function pointers into libraries that are never unloaded; both interfaces
@@ -71,17 +74,55 @@ struct Driver {
 unsafe impl Send for Driver {}
 unsafe impl Sync for Driver {}
 
+/// The driver's two libraries, which stay loaded for as long as the program runs. A
+/// computer without them has no NVIDIA card, or no driver for it, and that is known
+/// from here without anything of the driver's having been called.
+fn libraries() -> Result<&'static (Library, Library)> {
+    static LIBRARIES: OnceLock<std::result::Result<(Library, Library), String>> = OnceLock::new();
+    loader::once(&LIBRARIES, || {
+        // SAFETY: these are the driver's own libraries, loaded by name from where the
+        // system keeps them (`loader::open`).
+        unsafe {
+            let encode = loader::open(LIBRARIES_NAMED.0).map_err(|_| anyhow!("no NVIDIA encoder on this computer"))?;
+            let cuda = loader::open(LIBRARIES_NAMED.1).map_err(|_| anyhow!("no CUDA on this computer"))?;
+            Ok((encode, cuda))
+        }
+    })
+}
+
+/// The driver, ready to make encoders. What can be wrong up to the point where CUDA is
+/// started does not change while the program runs, and is found out once. CUDA not
+/// starting can be for want of memory or because the card is taken, so that is tried
+/// again whenever this is asked, until it has started or failed for good.
 fn driver() -> Result<&'static Driver> {
     static DRIVER: OnceLock<std::result::Result<Driver, String>> = OnceLock::new();
-    loader::once(&DRIVER, load)
+    static STARTED: Mutex<Option<std::result::Result<(), String>>> = Mutex::new(None);
+    let driver = loader::once(&DRIVER, load)?;
+    let mut started = STARTED.lock().unwrap_or_else(|e| e.into_inner());
+    match &*started {
+        Some(Ok(())) => {}
+        Some(Err(why)) => bail!("{why}"),
+        None => {
+            // SAFETY: `cuInit` takes flags, of which there are none, and may be called
+            // again after it failed.
+            match cuda(unsafe { (driver.init)(0) }, "CUDA would not start") {
+                Ok(()) => *started = Some(Ok(())),
+                Err(err) => {
+                    if !Problem::of(&err).passing {
+                        *started = Some(Err(format!("{err:#}")));
+                    }
+                    return Err(err);
+                }
+            }
+        }
+    }
+    Ok(driver)
 }
 
 fn load() -> Result<Driver> {
-    // SAFETY: these are the driver's own libraries, loaded by name from where the system
-    // keeps them (`loader::open`), and the symbols have the signatures their headers give.
+    let (encode, cuda) = libraries()?;
+    // SAFETY: the symbols have the signatures the libraries' headers give.
     unsafe {
-        let encode = loader::open(LIBRARIES.0).map_err(|_| anyhow!("no NVIDIA encoder on this computer"))?;
-        let cuda = loader::open(LIBRARIES.1).map_err(|_| anyhow!("no CUDA on this computer"))?;
         let max_version: unsafe extern "C" fn(*mut u32) -> sys::NVENCSTATUS =
             *encode.get(b"NvEncodeAPIGetMaxSupportedVersion\0")?;
         let create: unsafe extern "C" fn(*mut sys::NV_ENCODE_API_FUNCTION_LIST) -> sys::NVENCSTATUS =
@@ -99,30 +140,94 @@ fn load() -> Result<Driver> {
         if create(&mut api) != sys::NV_ENC_SUCCESS {
             bail!("the NVIDIA encoder would not start");
         }
-        let init: unsafe extern "C" fn(c_uint) -> c_int = *cuda.get(b"cuInit\0")?;
-        if init(0) != 0 {
-            bail!("CUDA would not start");
-        }
         Ok(Driver {
             api,
+            init: *cuda.get(b"cuInit\0")?,
             device_get: *cuda.get(b"cuDeviceGet\0")?,
             ctx_create: *cuda.get(b"cuCtxCreate_v2\0")?,
             ctx_push: *cuda.get(b"cuCtxPushCurrent_v2\0")?,
             ctx_pop: *cuda.get(b"cuCtxPopCurrent_v2\0")?,
             ctx_destroy: *cuda.get(b"cuCtxDestroy_v2\0")?,
-            _libraries: (encode, cuda),
         })
     }
 }
 
+/// Whether a failure of the encoder's is one that may be gone the next time, going by
+/// the status it gave. The card out of memory, which is also what it says when all the
+/// encoders it allows at once are taken (newer drivers say "incompatible client key"
+/// for that); the encoder busy; and "generic", which is what is left when the driver
+/// has no name for what went wrong, so nothing says it will go wrong again. Every other
+/// status is about the card, the driver or what was asked of it, none of which change
+/// while the program runs.
+fn passing(status: sys::NVENCSTATUS) -> bool {
+    matches!(
+        status,
+        sys::NV_ENC_ERR_OUT_OF_MEMORY
+            | sys::NV_ENC_ERR_INCOMPATIBLE_CLIENT_KEY
+            | sys::NV_ENC_ERR_ENCODER_BUSY
+            | sys::NV_ENC_ERR_LOCK_BUSY
+            | sys::NV_ENC_ERR_GENERIC
+    )
+}
+
+/// The error for a function of the encoder's that gave `status`, saying which.
+fn failed(function: &str, status: sys::NVENCSTATUS) -> anyhow::Error {
+    let what = format!("the NVIDIA encoder failed ({function}: {status})");
+    if passing(status) {
+        anyhow::Error::new(Passing(what))
+    } else {
+        anyhow!(what)
+    }
+}
+
+/// CUDA's numbers for: out of memory, the card given over to another program alone
+/// (or its one place taken), and a failure it has no name for, which is what a card
+/// gives after the computer has slept until its driver is loaded again.
+const CUDA_PASSING: [c_int; 3] = [2, 46, 999];
+
+/// Turns what a function of CUDA's gave into an error that says `what` went wrong,
+/// marked as one that may pass where the number is one of `CUDA_PASSING`.
+fn cuda(code: c_int, what: &str) -> Result<()> {
+    if code == 0 {
+        return Ok(());
+    }
+    let what = format!("{what} (CUDA: {code})");
+    if CUDA_PASSING.contains(&code) {
+        Err(anyhow::Error::new(Passing(what)))
+    } else {
+        Err(anyhow!(what))
+    }
+}
+
+/// The name this encoder's notes go under (`probe::noted`).
+const NOTE: &str = "nvenc";
+
 /// What keeps this computer from encoding this way, if anything does: one encoder is
-/// started and stopped to find out, the first time this is asked, and the answer stands
-/// until the program is started again.
-pub fn problem() -> Option<String> {
-    static PROBLEM: OnceLock<Option<String>> = OnceLock::new();
-    PROBLEM
-        .get_or_init(|| Encoder::new(1280, 720, 60).err().map(|err| format!("{err:#}")))
-        .clone()
+/// started and stopped to find out, each time this is asked. `select` is what asks, and
+/// keeps the answer: for good, unless the problem is one that may pass.
+///
+/// A computer without the driver's libraries is told so at once. Otherwise the driver is
+/// called for the first time here, and one that takes the program down at that would
+/// take it down at every start: so it is called between a note left on disk and its
+/// removal, as the encoders that have never run are, and a note found there keeps this
+/// encoder from being tried until the program is updated. That is one small file
+/// written and removed (10 ms, measured) around something that takes close to half a
+/// second, once each time the program runs on a computer where the encoder works.
+pub fn problem() -> Option<Problem> {
+    if let Err(err) = libraries() {
+        return Some(Problem::of(&err));
+    }
+    tried(probe::noted(NOTE, || Encoder::new(1280, 720, 60).map(drop)))
+}
+
+/// What trying to start an encoder between notes came to.
+fn tried(outcome: std::result::Result<Result<()>, String>) -> Option<Problem> {
+    match outcome {
+        Ok(Ok(())) => None,
+        Ok(Err(err)) => Some(Problem::of(&err)),
+        // Not something that passes: the note stays until the program is updated.
+        Err(left_alone) => Some(Problem::lasting(left_alone)),
+    }
 }
 
 /// Makes the context the thread's current one until dropped.
@@ -171,7 +276,7 @@ macro_rules! call {
         if status == sys::NV_ENC_SUCCESS {
             Ok(())
         } else {
-            Err(anyhow!("the NVIDIA encoder failed ({}: {status})", stringify!($name)))
+            Err(failed(stringify!($name), status))
         }
     }};
 }
@@ -187,9 +292,8 @@ impl Encoder {
         let mut device = 0;
         // SAFETY: CUDA has been initialised; both calls fill in what they are pointed at.
         unsafe {
-            if (driver.device_get)(&mut device, 0) != 0 || (driver.ctx_create)(&mut context, 0, device) != 0 {
-                bail!("the graphics card could not be reached");
-            }
+            cuda((driver.device_get)(&mut device, 0), "there is no NVIDIA graphics card to reach")?;
+            cuda((driver.ctx_create)(&mut context, 0, device), "the graphics card could not be reached")?;
         }
         // Creating a context leaves it current: `Current` pops it when this function ends.
         let _current = Current(driver);
@@ -445,6 +549,102 @@ impl Drop for Encoder {
                 drop(current);
             }
             (self.driver.ctx_destroy)(self.context);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    /// Which failures are worth another try goes by what the driver says went wrong.
+    #[test]
+    fn a_card_that_is_busy_or_full_may_pass_and_one_that_is_missing_does_not() {
+        for status in [
+            sys::NV_ENC_ERR_OUT_OF_MEMORY,
+            sys::NV_ENC_ERR_INCOMPATIBLE_CLIENT_KEY,
+            sys::NV_ENC_ERR_ENCODER_BUSY,
+            sys::NV_ENC_ERR_LOCK_BUSY,
+            sys::NV_ENC_ERR_GENERIC,
+        ] {
+            let problem = Problem::of(&failed("nvEncOpenEncodeSessionEx", status));
+            assert!(problem.passing, "{status}");
+            assert_eq!(problem.why, format!("the NVIDIA encoder failed (nvEncOpenEncodeSessionEx: {status})"));
+        }
+        for status in [
+            sys::NV_ENC_ERR_NO_ENCODE_DEVICE,
+            sys::NV_ENC_ERR_UNSUPPORTED_DEVICE,
+            sys::NV_ENC_ERR_INVALID_ENCODERDEVICE,
+            sys::NV_ENC_ERR_INVALID_DEVICE,
+            sys::NV_ENC_ERR_DEVICE_NOT_EXIST,
+            sys::NV_ENC_ERR_INVALID_PARAM,
+            sys::NV_ENC_ERR_UNSUPPORTED_PARAM,
+            sys::NV_ENC_ERR_INVALID_VERSION,
+            sys::NV_ENC_ERR_UNIMPLEMENTED,
+        ] {
+            let problem = Problem::of(&failed("nvEncOpenEncodeSessionEx", status));
+            assert!(!problem.passing, "{status}");
+            assert!(problem.why.contains(&status.to_string()));
+        }
+        assert!(cuda(0, "nothing").is_ok());
+        for (code, passes) in [(2, true), (46, true), (999, true), (100, false), (101, false), (803, false)] {
+            let problem = Problem::of(&cuda(code, "CUDA would not start").unwrap_err());
+            assert_eq!(problem.passing, passes, "{code}");
+            assert_eq!(problem.why, format!("CUDA would not start (CUDA: {code})"));
+        }
+    }
+
+    /// The driver is first called between a note and its removal, whatever comes of it,
+    /// and a note left by a start that never came back keeps it from being called.
+    #[test]
+    fn a_driver_that_took_the_program_down_is_not_called_again() {
+        let dir = std::env::temp_dir().join(format!("tincan-video-nvenc-notes-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let notes = (dir.clone(), "1.0".to_string());
+        let path = dir.join("encoder-check");
+        let noted = || fs::read_to_string(&path).unwrap_or_default();
+        // It works, or fails in a way that returns: the note is there meanwhile only,
+        // and a failure is as passing or lasting as it would be without one.
+        let works = tried(probe::noted_in(Some(&notes), NOTE, || {
+            assert_eq!(noted(), "1.0 nvenc\n");
+            Ok(())
+        }));
+        assert_eq!(works, None);
+        assert!(!path.exists());
+        let busy = tried(probe::noted_in(Some(&notes), NOTE, || Err(failed("nvEncOpenEncodeSessionEx", sys::NV_ENC_ERR_OUT_OF_MEMORY))));
+        assert!(busy.is_some_and(|problem| problem.passing));
+        let unfit = tried(probe::noted_in(Some(&notes), NOTE, || Err(anyhow!("the NVIDIA driver is too old"))));
+        assert_eq!(unfit, Some(Problem::lasting("the NVIDIA driver is too old")));
+        assert!(!path.exists());
+        // The program went down in the middle: the note was never removed.
+        fs::write(&path, "1.0 nvenc\n").unwrap();
+        let mut called = false;
+        let left = tried(probe::noted_in(Some(&notes), NOTE, || {
+            called = true;
+            Ok(())
+        }));
+        assert!(!called);
+        // Not to be tried again in a minute either.
+        assert_eq!(left, Some(Problem::lasting(probe::LEFT_ALONE)));
+        assert_eq!(noted(), "1.0 nvenc\n");
+        // The next version tries again, and tidies the old note away.
+        let next = (dir.clone(), "1.1".to_string());
+        assert_eq!(tried(probe::noted_in(Some(&next), NOTE, || Ok(()))), None);
+        assert!(!path.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// On a computer with the card, the real thing: it starts, and leaves no problem.
+    #[test]
+    fn the_card_here_starts_or_says_why_not() {
+        match problem() {
+            None => println!("NVENC works here"),
+            Some(problem) => {
+                assert!(!problem.why.is_empty());
+                println!("NVENC: {} (passing: {})", problem.why, problem.passing);
+            }
         }
     }
 }
