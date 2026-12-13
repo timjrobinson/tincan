@@ -79,7 +79,7 @@ impl Node {
 }
 
 /// Puts `id` in a list of IDs, or takes it out.
-fn listed(list: &mut Vec<String>, id: &PublicKey, present: bool) {
+fn listed(list: &mut Vec<String>, id: &impl std::fmt::Display, present: bool) {
     let id = id.to_string();
     list.retain(|other| *other != id);
     if present {

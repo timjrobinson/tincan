@@ -13,7 +13,7 @@ use tauri::{
     ipc::{Channel, InvokeResponseBody},
     AppHandle, Emitter, Manager,
 };
-use tincan_core::{parse_key, parse_room, ApiError};
+use tincan_core::{parse_device, parse_room, ApiError};
 
 use crate::EVENT;
 
@@ -82,7 +82,7 @@ pub async fn stream_watch(
         return Ok(());
     }
     let started = async {
-        let (room, device) = (parse_room(&room)?, parse_key(&device)?);
+        let (room, device) = (parse_room(&room)?, parse_device(&device)?);
         node.stream_watch(&room, &device).await
     };
     let mut incoming = match started.await {

@@ -2,13 +2,12 @@
 //! from the log (its key, our status, our admission).
 
 use anyhow::{anyhow, Result};
-use iroh::PublicKey;
 use rusqlite::params;
 
 use super::{key, keys, SecretBytes, Store};
 use crate::{
     event::SignedEvent,
-    ids::{BlobHash, RoomId},
+    ids::{BlobHash, DeviceId, RoomId},
     state::Status,
 };
 
@@ -19,7 +18,8 @@ pub struct RoomRow {
     pub secret: Option<SecretBytes>,
     pub name: String,
     pub status: Status,
-    pub owner: Option<PublicKey>,
+    /// The device the room was made on.
+    pub owner: Option<DeviceId>,
     pub my_admit: Option<SignedEvent>,
 }
 
@@ -30,11 +30,11 @@ impl Store {
         )?;
         let rows = stmt.query_map([], |r| {
             Ok((
-                key(r.get(0)?)?,
+                RoomId::from_key(key(r.get(0)?)?),
                 r.get::<_, Option<Vec<u8>>>(1)?,
                 r.get::<_, String>(2)?,
                 r.get::<_, String>(3)?,
-                r.get::<_, Option<Vec<u8>>>(4)?.map(key).transpose()?,
+                r.get::<_, Option<Vec<u8>>>(4)?.map(key).transpose()?.map(DeviceId::from_key),
                 r.get::<_, Option<Vec<u8>>>(5)?,
             ))
         })?;

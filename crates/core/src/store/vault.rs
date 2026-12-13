@@ -266,7 +266,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.db");
         let (device, room_key) = ([7u8; 32], [9u8; 32]);
-        let room = iroh::SecretKey::from_bytes(&room_key).public();
+        let room = RoomId::from_key(iroh::SecretKey::from_bytes(&room_key).public());
         let row = RoomRow {
             id: room,
             secret: Some(SecretBytes(room_key)),
@@ -275,7 +275,7 @@ mod tests {
             owner: None,
             my_admit: None,
         };
-        let other = keys::room_key(&iroh::SecretKey::generate().public());
+        let other = keys::room_key(&RoomId::from_key(iroh::SecretKey::generate().public()));
         {
             let mut store = Store::open(&path).unwrap();
             store.secret_set(keys::SECRET, &device).unwrap();
@@ -324,7 +324,7 @@ mod tests {
     fn a_failed_password_change_changes_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.db");
-        let later = keys::room_key(&iroh::SecretKey::generate().public());
+        let later = keys::room_key(&RoomId::from_key(iroh::SecretKey::generate().public()));
         let mut store = Store::open(&path).unwrap();
         store.secret_set(keys::SECRET, &[7; 32]).unwrap();
 

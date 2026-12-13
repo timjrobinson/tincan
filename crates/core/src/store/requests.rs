@@ -2,11 +2,13 @@
 //! (`join_declined`): they are answered without the owner being asked again.
 
 use anyhow::Result;
-use iroh::PublicKey;
 use rusqlite::params;
 
 use super::{key, Store};
-use crate::{ids::RoomId, wire::JoinAsk};
+use crate::{
+    ids::{Asker, DeviceId, PersonId, RoomId},
+    wire::JoinAsk,
+};
 
 impl Store {
     pub fn join_requests(&self, room: &RoomId) -> Result<Vec<JoinAsk>> {
@@ -14,11 +16,16 @@ impl Store {
             "SELECT requester, name, ts, person FROM join_requests WHERE room_id = ? ORDER BY ts",
         )?;
         let rows = stmt.query_map([room.as_bytes()], |r| {
-            let requester = key(r.get(0)?)?;
+            let requester = DeviceId::from_key(key(r.get(0)?)?);
             let person: Option<Vec<u8>> = r.get(3)?;
             Ok(JoinAsk {
                 requester,
-                person: person.map(key).transpose()?.unwrap_or(requester),
+                // Rows from before devices could be linked name nobody: the device was
+                // the person.
+                person: person
+                    .map(key)
+                    .transpose()?
+                    .map_or(PersonId::of_first_device(requester), PersonId::from_key),
                 name: r.get(1)?,
                 ts: r.get::<_, i64>(2)? as u64,
             })
@@ -43,7 +50,7 @@ impl Store {
         Ok(())
     }
 
-    pub fn delete_join_request(&self, room: &RoomId, requester: &PublicKey) -> Result<()> {
+    pub fn delete_join_request(&self, room: &RoomId, requester: &DeviceId) -> Result<()> {
         self.db.execute(
             "DELETE FROM join_requests WHERE room_id = ? AND requester = ?",
             params![room.as_bytes(), requester.as_bytes()],
@@ -51,11 +58,11 @@ impl Store {
         Ok(())
     }
 
-    pub fn declined(&self, room: &RoomId) -> Result<Vec<PublicKey>> {
+    pub fn declined(&self, room: &RoomId) -> Result<Vec<Asker>> {
         Ok(self.declined_since(room)?.into_iter().map(|(who, _)| who).collect())
     }
 
-    pub fn add_declined(&self, room: &RoomId, who: &PublicKey, now: u64) -> Result<()> {
+    pub fn add_declined(&self, room: &RoomId, who: &Asker, now: u64) -> Result<()> {
         self.db.execute(
             "INSERT OR REPLACE INTO join_declined (room_id, who, ts) VALUES (?, ?, ?)",
             params![room.as_bytes(), who.as_bytes(), now as i64],
@@ -70,12 +77,12 @@ impl Store {
     }
 
     /// Everyone turned away from a room, with when.
-    pub fn declined_since(&self, room: &RoomId) -> Result<Vec<(PublicKey, u64)>> {
+    pub fn declined_since(&self, room: &RoomId) -> Result<Vec<(Asker, u64)>> {
         let mut stmt = self
             .db
             .prepare("SELECT who, ts FROM join_declined WHERE room_id = ?")?;
         let rows = stmt.query_map([room.as_bytes()], |r| {
-            Ok((key(r.get(0)?)?, r.get::<_, i64>(1)? as u64))
+            Ok((Asker::from_key(key(r.get(0)?)?), r.get::<_, i64>(1)? as u64))
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }

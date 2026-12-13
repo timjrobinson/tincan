@@ -21,7 +21,10 @@ mod wire;
 pub use api::{dispatch, ApiError, Command};
 pub use error::Code;
 pub use event::ChannelKind;
-pub use ids::{parse_hash, parse_key, parse_room, BlobHash, ChannelId, DeviceId, PersonId, RoomId};
+pub use ids::{
+    parse_device, parse_hash, parse_person, parse_room, BlobHash, ChannelId, DeviceId, PersonId,
+    RoomId,
+};
 pub use iroh::address_lookup::MemoryLookup;
 pub use iroh::PublicKey;
 pub use node::{

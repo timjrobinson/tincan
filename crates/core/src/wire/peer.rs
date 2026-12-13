@@ -1,12 +1,12 @@
 //! `tincan/peer/1`: member to member, one connection per room and peer.
 
 use anyhow::{bail, Result};
-use iroh::{PublicKey, SecretKey, Signature};
+use iroh::{SecretKey, Signature};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     event::SignedEvent,
-    ids::{BlobHash, ChannelId, RoomId},
+    ids::{Author, BlobHash, ChannelId, DeviceId, RoomId},
 };
 
 /// Member to member, on one stream of a connection scoped to a single room.
@@ -15,7 +15,7 @@ pub enum PeerMsg {
     /// First frame in each direction: which room, and proof that the sender belongs to it.
     Hello { room: RoomId, admit: SignedEvent },
     /// For each author, the next sequence number the sender is missing.
-    Have { heads: Vec<(PublicKey, u64)> },
+    Have { heads: Vec<(Author, u64)> },
     Events(Vec<SignedEvent>),
     /// The sender's voice state in this room. Never stored or forwarded.
     Voice {
@@ -49,7 +49,7 @@ impl PeerMsg {
 #[allow(dead_code)]
 enum PeerMsgV4 {
     Hello { room: RoomId, admit: SignedEvent },
-    Have { heads: Vec<(PublicKey, u64)> },
+    Have { heads: Vec<(Author, u64)> },
     Events(Vec<SignedEvent>),
     Voice { channel: Option<ChannelId>, muted: bool },
 }
@@ -122,7 +122,7 @@ pub const MAX_PRESENCE: usize = 256;
 /// A device saying which voice channel it is in, signed so that it can be passed on.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VoiceNote {
-    pub device: PublicKey,
+    pub device: DeviceId,
     pub channel: Option<ChannelId>,
     pub muted: bool,
     /// The device's clock, in milliseconds. Only compared with its own earlier notes.
@@ -131,7 +131,7 @@ pub struct VoiceNote {
 }
 
 impl VoiceNote {
-    fn bytes(room: &RoomId, device: &PublicKey, channel: Option<ChannelId>, muted: bool, stamp: u64) -> Vec<u8> {
+    fn bytes(room: &RoomId, device: &DeviceId, channel: Option<ChannelId>, muted: bool, stamp: u64) -> Vec<u8> {
         let mut buf = [VOICE_DOMAIN, room.as_bytes(), device.as_bytes()].concat();
         buf.push(channel.is_some() as u8);
         buf.extend_from_slice(&channel.unwrap_or(0).to_le_bytes());
@@ -141,7 +141,7 @@ impl VoiceNote {
     }
 
     pub fn create(room: &RoomId, key: &SecretKey, channel: Option<ChannelId>, muted: bool, stamp: u64) -> Self {
-        let device = key.public();
+        let device = DeviceId::from_key(key.public());
         Self {
             device,
             channel,
@@ -165,6 +165,7 @@ impl VoiceNote {
 
     pub fn verify(&self, room: &RoomId) -> Result<()> {
         self.device
+            .key()
             .verify(
                 &Self::bytes(room, &self.device, self.channel, self.muted, self.stamp),
                 &self.sig,

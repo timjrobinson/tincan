@@ -25,13 +25,13 @@ impl Inner {
     /// find others, while the newcomer may know nobody but us, as someone who has just
     /// joined knows only the owner. None is dropped that is younger than `PEER_MIN_AGE`,
     /// so connections cannot be made to churn.
-    pub(super) fn make_room_for(&self, room: &Room, peer: &PublicKey) -> bool {
+    pub(super) fn make_room_for(&self, room: &Room, peer: &DeviceId) -> bool {
         let max = self.policy().peers_max;
         let mine = lock(&self.known_siblings).clone();
         let mates = self.voice_mates(room);
         // Never dropped, and always let in: our own other devices, and anyone in our
         // voice channel.
-        let keep = |id: &PublicKey| mine.contains(id) || mates.contains(id);
+        let keep = |id: &DeviceId| mine.contains(id) || mates.contains(id);
         let mut peers = lock(&room.peers);
         if peers.len() < max || peers.contains_key(peer) || keep(peer) {
             return true;
@@ -88,7 +88,7 @@ impl Inner {
                 continue;
             }
 
-            let (mut targets, owner): (HashSet<PublicKey>, Option<PublicKey>) = {
+            let (mut targets, owner): (HashSet<DeviceId>, Option<DeviceId>) = {
                 let st = lock(&room.state);
                 (
                     st.members
@@ -104,7 +104,7 @@ impl Inner {
             // With more devices in the room than that, not everyone connects to everyone:
             // each keeps a handful of connections and events travel on through them.
             let large = targets.len() > policy.peers_want;
-            let connected: HashSet<PublicKey> = lock(&room.peers).keys().copied().collect();
+            let connected: HashSet<DeviceId> = lock(&room.peers).keys().copied().collect();
             let mut slots = match large {
                 true => policy
                     .peers_want
@@ -112,7 +112,7 @@ impl Inner {
                 false => usize::MAX,
             };
             let voice_mates = self.voice_mates(&room);
-            let mut order: Vec<PublicKey> = targets
+            let mut order: Vec<DeviceId> = targets
                 .into_iter()
                 .filter(|id| !connected.contains(id))
                 .collect();
@@ -202,7 +202,7 @@ impl Inner {
     }
 
     /// Whether the other end of a connection has shown it belongs to the room.
-    pub(super) fn check_hello(&self, room: &Room, peer: &PublicKey, hello: &PeerMsg) -> Result<()> {
+    pub(super) fn check_hello(&self, room: &Room, peer: &DeviceId, hello: &PeerMsg) -> Result<()> {
         let PeerMsg::Hello { room: id, admit } = hello else {
             bail!("expected hello");
         };
@@ -214,15 +214,15 @@ impl Inner {
         ensure!(st.status == Status::Joined, "not in this room ourselves");
         // An admission older than what we have seen of the room's log only counts if the
         // member has not been removed since. A newer one we simply have not synced yet.
-        if admit.seq < st.head(&room.id) && !st.is_active(peer) {
+        if admit.seq < st.head(&room.id.as_author()) && !st.is_active(peer) {
             return Err(anyhow::Error::new(Revoked));
         }
         Ok(())
     }
 
-    pub(super) async fn dial_peer(self: &Arc<Self>, room: &Arc<Room>, peer: PublicKey) -> Result<()> {
+    pub(super) async fn dial_peer(self: &Arc<Self>, room: &Arc<Room>, peer: DeviceId) -> Result<()> {
         let admit = self.my_admit(room)?;
-        let conn = timeout(CONNECT_TIMEOUT, self.endpoint.connect(peer, ALPN_PEER))
+        let conn = timeout(CONNECT_TIMEOUT, self.endpoint.connect(peer.key(), ALPN_PEER))
             .await
             .context("timed out")??;
         let hello = timeout(HANDSHAKE_TIMEOUT, async {
@@ -257,7 +257,7 @@ impl Inner {
     }
 
     pub(super) async fn accept_peer(self: &Arc<Self>, conn: Connection) -> Result<()> {
-        let peer = conn.remote_id();
+        let peer = DeviceId::from_key(conn.remote_id());
         let starting = self.begin_handshake(peer)?;
         let (mut send, recv, hello) = timeout(HANDSHAKE_TIMEOUT, async {
             let (send, mut recv) = conn.accept_bi().await?;
@@ -301,7 +301,7 @@ impl Inner {
     async fn tell_removed(
         &self,
         room: &Room,
-        peer: PublicKey,
+        peer: DeviceId,
         admitted_at: u64,
         send: &mut SendStream,
     ) {
@@ -316,7 +316,7 @@ impl Inner {
         let Ok(admit) = self.my_admit(room) else { return };
         let events = {
             let store = lock(&self.store);
-            store.events_from(&room.id, &room.id, admitted_at, TELL_REMOVED_EVENTS)
+            store.events_from(&room.id, &room.id.as_author(), admitted_at, TELL_REMOVED_EVENTS)
         };
         let Ok(events) = events else { return };
         let _ = timeout(HANDSHAKE_TIMEOUT, async {
@@ -349,7 +349,7 @@ impl Inner {
         conn: Connection,
         mut send: SendStream,
         mut recv: RecvStream,
-        peer: PublicKey,
+        peer: DeviceId,
         we_dialed: bool,
     ) {
         let conn_id = self.conn_ids.fetch_add(1, Ordering::Relaxed);
@@ -578,7 +578,7 @@ impl Inner {
         self: Arc<Self>,
         room: Arc<Room>,
         conn: Connection,
-        peer: PublicKey,
+        peer: DeviceId,
         conn_id: u64,
         budget: Arc<Budget>,
         parallel: usize,

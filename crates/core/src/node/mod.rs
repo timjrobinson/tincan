@@ -17,7 +17,7 @@ use iroh::{
     address_lookup::MemoryLookup,
     endpoint::{presets, Connection, RecvStream, SendStream},
     protocol::{AcceptError, ProtocolHandler, Router},
-    Endpoint, EndpointAddr, PublicKey, RelayMode, SecretKey,
+    Endpoint, EndpointAddr, RelayMode, SecretKey,
 };
 use tokio::{
     sync::{broadcast, mpsc, oneshot, watch, Notify, Semaphore},
@@ -145,7 +145,8 @@ pub struct StreamDemand {
 /// An opus frame from someone in our voice channel.
 #[derive(Debug, Clone)]
 pub struct VoicePacket {
-    pub peer: PublicKey,
+    /// The device speaking.
+    pub peer: DeviceId,
     pub seq: u32,
     pub data: Bytes,
     /// How loud the person has set this speaker: 1.0 unless changed.
@@ -158,19 +159,19 @@ pub struct Node(Arc<Inner>);
 struct Inner {
     secret: SecretKey,
     /// This device: its endpoint and the author of what it writes.
-    me: PublicKey,
+    me: DeviceId,
     /// Who this device belongs to.
     identity: Mutex<Identity>,
     blob_dir: PathBuf,
     /// When the name was chosen, for settling it between a person's devices.
     name_ts: AtomicU64,
     /// The person's other devices: all we know of, and those connected now.
-    known_siblings: Mutex<HashSet<PublicKey>>,
+    known_siblings: Mutex<HashSet<DeviceId>>,
     /// Devices a room says are this person's. Worth dialing, but a room's owner can say
     /// anything: they count as ours only once they have shown a certificate.
-    sibling_hints: Mutex<HashSet<PublicKey>>,
-    siblings: Mutex<HashMap<PublicKey, Sibling>>,
-    sibling_dialing: Mutex<HashSet<PublicKey>>,
+    sibling_hints: Mutex<HashSet<DeviceId>>,
+    siblings: Mutex<HashMap<DeviceId, Sibling>>,
+    sibling_dialing: Mutex<HashSet<DeviceId>>,
     sibling_backoff: Mutex<Backoff>,
     profile_poke: Notify,
     /// The code currently on offer to a new device.
@@ -198,15 +199,15 @@ struct Inner {
     settings_write: Mutex<()>,
     /// From the settings, in the form the hot paths want: who is ignored, and how loud
     /// everyone else is where that is not the usual.
-    ignored: Mutex<HashSet<PublicKey>>,
-    volumes: Mutex<HashMap<PublicKey, f32>>,
+    ignored: Mutex<HashSet<PersonId>>,
+    volumes: Mutex<HashMap<PersonId, f32>>,
     /// The chatroom the person is looking at, as far as the interface has said.
     focus: Mutex<Option<RoomId>>,
     /// What this device may post, and how often it may change its name.
     send_limit: Mutex<Bucket>,
     rename_limit: Mutex<Bucket>,
     /// Image bytes fetched unasked for each person, against their daily allowance.
-    image_budget: Mutex<HashMap<PublicKey, Bucket>>,
+    image_budget: Mutex<HashMap<PersonId, Bucket>>,
     handshakes: Arc<Mutex<Handshakes>>,
     /// Set once the node is shutting down: nothing new is started.
     closing: AtomicBool,
@@ -218,14 +219,14 @@ struct Inner {
 /// later is handed the key and signs itself a certificate with it.
 struct Identity {
     profile: SecretKey,
-    person: PublicKey,
+    person: PersonId,
     cert: Option<DeviceCert>,
 }
 
 impl Identity {
-    fn new(profile: SecretKey, device: PublicKey) -> Self {
-        let person = profile.public();
-        let cert = (person != device).then(|| DeviceCert::create(&profile, device));
+    fn new(profile: SecretKey, device: DeviceId) -> Self {
+        let person = PersonId::from_key(profile.public());
+        let cert = (!person.is_device(&device)).then(|| DeviceCert::create(&profile, device));
         Self {
             profile,
             person,
@@ -255,7 +256,7 @@ struct Sibling {
 /// Where an owner's action gets signed.
 enum Route {
     Here,
-    Via(PublicKey),
+    Via(DeviceId),
 }
 
 /// Everything about our own voice, behind one lock so that where we are, what we are
@@ -271,7 +272,7 @@ struct MyVoice {
     showing: Option<Showing>,
     sessions: u64,
     /// Who is watching it, by device.
-    viewers: HashMap<PublicKey, Viewer>,
+    viewers: HashMap<DeviceId, Viewer>,
 }
 
 impl MyVoice {
@@ -292,7 +293,7 @@ struct Room {
     /// The same key, handed over by another device of the owner.
     key_copy: OnceLock<SecretKey>,
     /// Join requests waiting on the owner's other devices, as each last described them.
-    remote_requests: Mutex<HashMap<PublicKey, Vec<JoinAsk>>>,
+    remote_requests: Mutex<HashMap<DeviceId, Vec<JoinAsk>>>,
     /// On the device the room was made on: another device took its join requests for a
     /// while, so the room's address may be pointing there.
     stood_in: AtomicBool,
@@ -307,20 +308,20 @@ struct Room {
     /// How many room-key events there are and a digest of them, while that is known.
     digest: Mutex<Option<(u64, [u8; 32])>>,
     /// When the room log was last sent to each of the owner's other devices.
-    log_sent: Mutex<HashMap<PublicKey, Instant>>,
+    log_sent: Mutex<HashMap<DeviceId, Instant>>,
     state: Mutex<RoomState>,
-    peers: Mutex<HashMap<PublicKey, Peer>>,
-    dialing: Mutex<HashSet<PublicKey>>,
+    peers: Mutex<HashMap<DeviceId, Peer>>,
+    dialing: Mutex<HashSet<DeviceId>>,
     dial_backoff: Mutex<Backoff>,
     /// What each device may send us and have from us here (`limits::Budget`).
-    budgets: Mutex<HashMap<PublicKey, Arc<Budget>>>,
+    budgets: Mutex<HashMap<DeviceId, Arc<Budget>>>,
     /// Authors whose next event this version cannot read. Nobody is asked for more of
     /// theirs until the app is restarted, which is what an update does.
-    stalled: Mutex<HashSet<PublicKey>>,
+    stalled: Mutex<HashSet<Author>>,
     /// The most a member has said it holds of what this device wrote, and when. While
     /// that is more than we hold, we have lost some of our own log (a restored backup)
     /// and must have it back before writing, or we would use its numbers twice.
-    own_claim: Mutex<HashMap<PublicKey, (u64, Instant)>>,
+    own_claim: Mutex<HashMap<DeviceId, (u64, Instant)>>,
     /// Whether the room's dial and image loops are running.
     on_network: AtomicBool,
     /// Joined afresh and not yet heard from any member what it holds: the same danger.
@@ -329,9 +330,9 @@ struct Room {
     /// a whole history to fetch.
     new_since: Option<Instant>,
     /// Devices told of their removal lately, so that it is not said at every knock.
-    told_removed: Mutex<HashMap<PublicKey, Instant>>,
+    told_removed: Mutex<HashMap<DeviceId, Instant>>,
     /// Open join requests still connected and waiting for the owner's decision.
-    waiters: Mutex<HashMap<PublicKey, Vec<mpsc::UnboundedSender<JoinReply>>>>,
+    waiters: Mutex<HashMap<DeviceId, Vec<mpsc::UnboundedSender<JoinReply>>>>,
     tasks: Mutex<Vec<AbortHandle>>,
     /// The room has been left or the node is stopping: nothing may be written to it or
     /// connected for it any more, whatever task is still on its way out.
@@ -345,7 +346,7 @@ struct Room {
     /// Serialises local writes so two of them cannot take the same sequence number.
     append: Mutex<()>,
     /// Voice presence heard through other members rather than from the device itself.
-    voice_seen: Mutex<HashMap<PublicKey, Seen>>,
+    voice_seen: Mutex<HashMap<DeviceId, Seen>>,
     /// Data saver: connected until then even if not being looked at, and when it last was.
     awake_until: Mutex<Instant>,
     last_awake: Mutex<Option<Instant>>,
@@ -354,7 +355,7 @@ struct Room {
     invite: Mutex<Option<InviteToken>>,
     /// Owner only: whether strangers may ask to join, and who has been told no.
     accepting: AtomicBool,
-    declined: Mutex<HashSet<PublicKey>>,
+    declined: Mutex<HashSet<Asker>>,
 }
 
 impl Room {
@@ -407,7 +408,7 @@ struct Peer {
     budget: Arc<Budget>,
     /// What it is known to hold, from what it told us and what it sent us: events it
     /// has are not passed on to it.
-    known: HashMap<PublicKey, u64>,
+    known: HashMap<Author, u64>,
     /// It has been removed and is about to be hung up on: it gets nothing more.
     revoked: bool,
     since: Instant,
@@ -434,8 +435,8 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The ignored people and the changed volumes of the settings, as keys.
-fn settings_index(settings: &Settings) -> (HashSet<PublicKey>, HashMap<PublicKey, f32>) {
+/// The ignored people and the changed volumes of the settings, as IDs.
+fn settings_index(settings: &Settings) -> (HashSet<PersonId>, HashMap<PersonId, f32>) {
     let ignored = settings.ignored.iter().filter_map(|id| id.parse().ok()).collect();
     let volumes = settings
         .volumes
@@ -510,7 +511,7 @@ impl Node {
         for row in rows.iter().filter(|r| !listed.contains(&r.id)) {
             store.put_profile_room(&row.id, true, 1)?;
         }
-        let known_siblings: HashSet<PublicKey> = store.siblings()?.into_iter().collect();
+        let known_siblings: HashSet<DeviceId> = store.siblings()?.into_iter().collect();
         let blob_dir = config.data_dir.join("images");
         std::fs::create_dir_all(&blob_dir)?;
         let fallback = Settings {
@@ -527,8 +528,8 @@ impl Node {
         let (ui, _) = broadcast::channel(1024);
         let (voice_tx, voice_rx) = mpsc::channel(256);
         let inner = Arc::new(Inner {
-            me: secret.public(),
-            identity: Mutex::new(Identity::new(profile, secret.public())),
+            me: DeviceId::from_key(secret.public()),
+            identity: Mutex::new(Identity::new(profile, DeviceId::from_key(secret.public()))),
             blob_dir,
             name_ts: AtomicU64::new(name_ts),
             known_siblings: Mutex::new(known_siblings),
@@ -606,12 +607,12 @@ impl Node {
     }
 
     /// This device's key.
-    pub fn id(&self) -> PublicKey {
+    pub fn id(&self) -> DeviceId {
         self.0.me
     }
 
     /// The person this device belongs to: the same on all of their devices.
-    pub fn person(&self) -> PublicKey {
+    pub fn person(&self) -> PersonId {
         self.0.person()
     }
 

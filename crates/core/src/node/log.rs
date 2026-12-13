@@ -46,7 +46,7 @@ impl Inner {
     ) -> Result<()> {
         let secret = room.signing_key().context("not the owner")?;
         let _guard = lock(&room.append);
-        let first = lock(&room.state).head(&room.id);
+        let first = lock(&room.state).head(&room.id.as_author());
         let ts = now_ms();
         let count = bodies.len();
         let events = bodies
@@ -105,7 +105,7 @@ impl Inner {
         let st = lock(&room.state);
         ensure!(st.status == Status::Joined, "not a member of this chatroom");
         let me = st.member(&self.me).filter(|m| m.active).context(SYNCING)?;
-        let seq = st.head(&self.me);
+        let seq = st.head(&self.me.as_author());
         // After being let back in: our earlier events have to be here again first.
         ensure!(seq >= me.min_seq, SYNCING);
         // A device that has only just joined may have been here before (a reinstall, a
@@ -127,12 +127,12 @@ impl Inner {
     pub(super) fn note_own_claim(
         self: &Arc<Self>,
         room: &Arc<Room>,
-        from: PublicKey,
-        theirs: &[(PublicKey, u64)],
+        from: DeviceId,
+        theirs: &[(Author, u64)],
     ) {
         let claimed = theirs
             .iter()
-            .find(|(author, _)| *author == self.me)
+            .find(|(author, _)| *author == self.me.as_author())
             .map_or(0, |(_, head)| *head);
         if claimed == u64::MAX {
             // "Everything" is what a device says of someone it ignores: it tells us
@@ -140,7 +140,7 @@ impl Inner {
             return;
         }
         {
-            let ours = lock(&room.state).head(&self.me);
+            let ours = lock(&room.state).head(&self.me.as_author());
             let mut claims = lock(&room.own_claim);
             claims.retain(|_, (_, at)| at.elapsed() < OWN_CLAIM_FORGET);
             if claimed <= ours {
@@ -179,7 +179,7 @@ impl Inner {
         self: &Arc<Self>,
         room: &Arc<Room>,
         events: Vec<SignedEvent>,
-        source: Option<PublicKey>,
+        source: Option<DeviceId>,
     ) -> Result<Outcome> {
         self.apply(room, events, source, false)
     }
@@ -189,7 +189,7 @@ impl Inner {
         self: &Arc<Self>,
         room: &Arc<Room>,
         events: Vec<SignedEvent>,
-        source: Option<PublicKey>,
+        source: Option<DeviceId>,
         whole: bool,
     ) -> Result<Outcome> {
         const MEANWHILE: &str = "the chatroom changed meanwhile. Try again";
@@ -217,13 +217,14 @@ impl Inner {
             };
             let done = store.atomic(|| {
                 for ev in events {
-                    if source.is_some() && ev.author != room.id && !ignored.is_empty() {
+                    let member = ev.author.device_in(&room.id);
+                    if let Some(device) = member.filter(|_| source.is_some() && !ignored.is_empty()) {
                         // Nothing is taken in from someone the person has chosen to ignore.
                         // Their log is picked up where it was left if that changes. By what
                         // the device proved or what it is said to be: not proving it is no
                         // way round being ignored.
-                        if ignored.contains(&st.person_of(&ev.author))
-                            || ignored.contains(&st.claimed_of(&ev.author))
+                        if ignored.contains(&st.person_of(&device))
+                            || ignored.contains(&st.claimed_of(&device))
                         {
                             continue;
                         }
@@ -236,7 +237,7 @@ impl Inner {
                     let event = match checked {
                         Ok(Check::New(event)) => event,
                         Ok(Check::Dup) => {
-                            if ev.author == room.id {
+                            if ev.author.is_room(&room.id) {
                                 after.doubles.push(ev);
                             }
                             continue;
@@ -265,7 +266,7 @@ impl Inner {
                     for effect in st.reduce(&ev, &event, now_ms()) {
                         match &effect {
                             Effect::Message(msg) => {
-                                let posted = source.is_none() && ev.author == self.me;
+                                let posted = source.is_none() && ev.author == self.me.as_author();
                                 after.messages.push(self.record_message(
                                     &store, &st, room, msg, posted, &mut after.fetch,
                                 )?);
@@ -383,7 +384,7 @@ impl Inner {
     }
 
     /// Everything a committed batch calls for that needs no lock held across it.
-    fn after_commit(self: &Arc<Self>, room: &Arc<Room>, after: After, source: Option<PublicKey>) {
+    fn after_commit(self: &Arc<Self>, room: &Arc<Room>, after: After, source: Option<DeviceId>) {
         for hash in &after.orphans {
             let _ = std::fs::remove_file(self.blob_path(hash));
         }
@@ -403,7 +404,7 @@ impl Inner {
                 message,
             });
         }
-        let from_room = after.new.iter().any(|ev| ev.author == room.id);
+        let from_room = after.new.iter().any(|ev| ev.author.is_room(&room.id));
         let mut changed = false;
         for (_, effect) in after.effects {
             match effect {
@@ -505,7 +506,7 @@ impl Inner {
     }
 
     /// Passes new events on to every connected member that is not known to have them.
-    fn forward(&self, room: &Room, events: &[SignedEvent], source: Option<PublicKey>) {
+    fn forward(&self, room: &Room, events: &[SignedEvent], source: Option<DeviceId>) {
         let ignored = lock(&self.ignored).clone();
         let events: Vec<&SignedEvent> = if ignored.is_empty() {
             events.iter().collect()
@@ -515,9 +516,10 @@ impl Inner {
             events
                 .iter()
                 .filter(|ev| {
-                    ev.author == room.id
-                        || !(ignored.contains(&st.person_of(&ev.author))
-                            || ignored.contains(&st.claimed_of(&ev.author)))
+                    ev.author.device_in(&room.id).is_none_or(|device| {
+                        !(ignored.contains(&st.person_of(&device))
+                            || ignored.contains(&st.claimed_of(&device)))
+                    })
                 })
                 .collect()
         };
@@ -554,7 +556,7 @@ impl Inner {
         room: RoomId,
         status: Status,
         name: String,
-        owner: Option<PublicKey>,
+        owner: Option<DeviceId>,
         repair: bool,
     ) -> Result<RoomState> {
         let mut st = RoomState::new(status, name, owner);
@@ -591,7 +593,7 @@ impl Inner {
         }
     }
 
-    pub(super) fn heads(&self, room: &Room) -> Vec<(PublicKey, u64)> {
+    pub(super) fn heads(&self, room: &Room) -> Vec<(Author, u64)> {
         lock(&room.state)
             .heads
             .iter()
@@ -603,7 +605,7 @@ impl Inner {
     /// claims to have everything, so that nothing is sent: the devices of someone being
     /// ignored, a removed member whose log is complete up to where it was cut, and an
     /// author whose next event this version cannot read.
-    pub(super) fn have_heads(&self, room: &Room) -> Vec<(PublicKey, u64)> {
+    pub(super) fn have_heads(&self, room: &Room) -> Vec<(Author, u64)> {
         let ignored = lock(&self.ignored).clone();
         let stalled = lock(&room.stalled).clone();
         let st = lock(&room.state);
@@ -613,7 +615,7 @@ impl Inner {
                 || ignored.contains(&st.person_of(device))
                 || st.wanted_from(device).is_none()
             {
-                heads.insert(*device, u64::MAX);
+                heads.insert(device.as_author(), u64::MAX);
             }
         }
         for author in stalled {
@@ -639,15 +641,15 @@ impl Inner {
     pub(super) async fn sync_loop(
         self: Arc<Self>,
         room: Arc<Room>,
-        peer: PublicKey,
-        mut theirs: watch::Receiver<Vec<(PublicKey, u64)>>,
+        peer: DeviceId,
+        mut theirs: watch::Receiver<Vec<(Author, u64)>>,
         tx: mpsc::Sender<PeerMsg>,
         budget: Arc<Budget>,
     ) {
         // Where we last began sending each author from. A peer that reports the same
         // head again did not take what we sent (an older version that cannot read it,
         // most likely): sending it again every minute would cost both ends for nothing.
-        let mut tried: HashMap<PublicKey, (u64, Instant)> = HashMap::new();
+        let mut tried: HashMap<Author, (u64, Instant)> = HashMap::new();
         while theirs.changed().await.is_ok() {
             // Removed while connected: the connection lives a moment longer so that it
             // hears of that, and gets nothing else.
@@ -658,12 +660,12 @@ impl Inner {
             if !wait.is_zero() {
                 tokio::time::sleep(wait).await;
             }
-            let reported: HashMap<PublicKey, u64> =
+            let reported: HashMap<Author, u64> =
                 theirs.borrow_and_update().iter().copied().collect();
             let mut sent = reported.clone();
             loop {
                 let mut mine = self.heads(&room);
-                mine.sort_by_key(|(author, _)| (*author != room.id, *author));
+                mine.sort_by_key(|(author, _)| (!author.is_room(&room.id), *author));
                 let mut any = false;
                 for (author, head) in mine {
                     let from = sent.get(&author).copied().unwrap_or(0);
@@ -832,7 +834,7 @@ mod tests {
         alice.send_message(&id, channel, "one").unwrap();
         wait("bob to be in", &|| texts(bob) == ["one"]);
         let room = bob.0.room(&id).unwrap();
-        let head = || room.state.lock().unwrap().head(&alice.id());
+        let head = || room.state.lock().unwrap().head(&alice.id().as_author());
         let before = head();
 
         bob.0.store.lock().unwrap().break_table("messages");

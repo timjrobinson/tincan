@@ -103,7 +103,7 @@ impl Node {
 
 impl Inner {
     /// Devices we are not connected to that are known to be in our voice channel here.
-    pub(super) fn voice_mates(&self, room: &Room) -> HashSet<PublicKey> {
+    pub(super) fn voice_mates(&self, room: &Room) -> HashSet<DeviceId> {
         let Some(channel) = lock(&self.voice).channel_in(&room.id) else {
             return HashSet::new();
         };
@@ -117,7 +117,7 @@ impl Inner {
     pub(super) fn my_voice_view(&self) -> Option<MyVoiceView> {
         let (at, muted, stream, watching) = {
             let v = lock(&self.voice);
-            let watching: Vec<PublicKey> = v.viewers.keys().copied().collect();
+            let watching: Vec<DeviceId> = v.viewers.keys().copied().collect();
             (v.at, v.muted, v.title(), watching)
         };
         let (room, channel) = at?;
@@ -206,7 +206,7 @@ impl Inner {
 
     /// A voice note about some member arrived from `from`. If it is news it is recorded and
     /// passed on.
-    pub(super) fn on_presence(&self, room: &Room, from: PublicKey, data: Bytes) {
+    pub(super) fn on_presence(&self, room: &Room, from: DeviceId, data: Bytes) {
         // Passing these on costs every member something, so each is held to a budget.
         let allowed = lock(&room.peers)
             .get(&from)
@@ -257,7 +257,7 @@ impl Inner {
         }
     }
 
-    pub(super) fn on_datagram(&self, room: &Room, peer: PublicKey, data: Bytes) {
+    pub(super) fn on_datagram(&self, room: &Room, peer: DeviceId, data: Bytes) {
         match data.first() {
             Some(&VOICE_TAG) => self.on_voice(room, peer, data),
             Some(&PRESENCE_TAG) => self.on_presence(room, peer, data),
@@ -265,7 +265,7 @@ impl Inner {
         }
     }
 
-    pub(super) fn on_voice(&self, room: &Room, peer: PublicKey, data: Bytes) {
+    pub(super) fn on_voice(&self, room: &Room, peer: DeviceId, data: Bytes) {
         if data.len() < 6 || data.len() > 5 + MAX_VOICE_FRAME {
             return;
         }

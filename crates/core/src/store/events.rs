@@ -1,11 +1,13 @@
 //! The `events` table: the signed log, exactly as it was received.
 
 use anyhow::Result;
-use iroh::PublicKey;
 use rusqlite::params;
 
 use super::Store;
-use crate::{event::SignedEvent, ids::RoomId};
+use crate::{
+    event::SignedEvent,
+    ids::{Author, DeviceId, RoomId},
+};
 
 impl Store {
     pub fn insert_event(&self, room: &RoomId, ev: &SignedEvent) -> Result<()> {
@@ -24,7 +26,7 @@ impl Store {
     pub fn event_at(
         &self,
         room: &RoomId,
-        author: &PublicKey,
+        author: &Author,
         seq: u64,
     ) -> Result<Option<SignedEvent>> {
         Ok(self.events_from(room, author, seq, 1)?.into_iter().find(|ev| ev.seq == seq))
@@ -60,7 +62,7 @@ impl Store {
     pub fn events_from(
         &self,
         room: &RoomId,
-        author: &PublicKey,
+        author: &Author,
         from: u64,
         limit: usize,
     ) -> Result<Vec<SignedEvent>> {
@@ -90,7 +92,7 @@ impl Store {
         const PAGE: usize = 512;
         let mut next = from;
         while next < upto {
-            let page = self.events_from(room, room, next, PAGE)?;
+            let page = self.events_from(room, &room.as_author(), next, PAGE)?;
             let Some(last) = page.last() else { break };
             next = last.seq.saturating_add(1);
             for ev in page.into_iter().filter(|ev| ev.seq < upto) {
@@ -100,8 +102,9 @@ impl Store {
         Ok(())
     }
 
-    /// Drops everything `author` wrote at or after `from`: the events and what they showed.
-    pub fn trim_author(&self, room: &RoomId, author: &PublicKey, from: u64) -> Result<()> {
+    /// Drops everything a device wrote at or after `from`: the events and what they showed.
+    pub fn trim_author(&self, room: &RoomId, device: &DeviceId, from: u64) -> Result<()> {
+        let author = device.as_author();
         self.atomic(|| {
             for table in ["events", "messages"] {
                 self.db.execute(

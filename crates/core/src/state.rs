@@ -9,12 +9,11 @@
 use std::collections::HashMap;
 
 use anyhow::{bail, ensure, Result};
-use iroh::PublicKey;
 use serde::Serialize;
 
 use crate::{
     event::{shown_name, ChannelKind, Event, EventBody, SignedEvent},
-    ids::{BlobHash, ChannelId, RoomId},
+    ids::{Author, BlobHash, ChannelId, DeviceId, PersonId, RoomId},
     wire::JoinAsk,
 };
 
@@ -104,13 +103,14 @@ impl std::fmt::Display for MessageKind {
 /// A line in a conversation, as an event gave rise to it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Message {
-    /// The event it came from: these two are its identity.
-    pub author: PublicKey,
+    /// The event it came from: these two are its identity. For a notice the author is
+    /// the room.
+    pub author: Author,
     pub seq: u64,
     pub channel: ChannelId,
     /// Whose it is: the person the writing device has proved it belongs to, or for a
     /// notice the person it is about.
-    pub person: PublicKey,
+    pub person: PersonId,
     /// When to show it: the author's clock, but never later than `now` was when the event
     /// was folded in, nor earlier than the author's message before it.
     pub ts: u64,
@@ -143,7 +143,7 @@ pub const MAX_IMAGE_EDGE: u32 = 16384;
 #[derive(Debug, Clone)]
 pub struct Member {
     /// Who the device belongs to, by its admission. For a person's first device, itself.
-    pub person: PublicKey,
+    pub person: PersonId,
     /// Whether the device has shown that: it is the person's own key, or has posted a
     /// certificate signed with it (`EventBody::Cert`). The admission alone is only the
     /// owner's word.
@@ -159,21 +159,22 @@ pub struct Member {
 pub struct RoomState {
     pub status: Status,
     pub name: String,
-    pub owner: Option<PublicKey>,
+    /// The device the room was made on.
+    pub owner: Option<DeviceId>,
     /// Next expected sequence number per author.
-    pub heads: HashMap<PublicKey, u64>,
+    pub heads: HashMap<Author, u64>,
     pub channels: Vec<Channel>,
     /// Devices, in order of admission.
-    pub members: Vec<(PublicKey, Member)>,
+    pub members: Vec<(DeviceId, Member)>,
     /// Display name per person.
-    pub names: HashMap<PublicKey, PersonName>,
+    pub names: HashMap<PersonId, PersonName>,
     /// Each member's most recent admission event.
-    pub admits: HashMap<PublicKey, SignedEvent>,
+    pub admits: HashMap<DeviceId, SignedEvent>,
     /// Who is waiting for the owner to let them in. Not from the log: kept here because
     /// it is decided together with membership, under the same lock.
     pub join_requests: Vec<JoinAsk>,
     /// When each author's last message was shown, so that their next is not shown before it.
-    last_ts: HashMap<PublicKey, u64>,
+    last_ts: HashMap<Author, u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -200,15 +201,15 @@ pub enum Check {
 pub enum Effect {
     Message(Message),
     /// Forget what `member` wrote from `from` onwards.
-    Trim { member: PublicKey, from: u64 },
-    Admitted(PublicKey),
-    Removed(PublicKey),
+    Trim { member: DeviceId, from: u64 },
+    Admitted(DeviceId),
+    Removed(DeviceId),
     /// Something other than a message changed.
     Changed,
 }
 
 impl RoomState {
-    pub fn new(status: Status, name: String, owner: Option<PublicKey>) -> Self {
+    pub fn new(status: Status, name: String, owner: Option<DeviceId>) -> Self {
         Self {
             status,
             name,
@@ -244,51 +245,52 @@ impl RoomState {
             .any(|c| c.id == id && c.kind == ChannelKind::Voice)
     }
 
-    /// The first sequence number of `author` that we could still take: the head, or for
-    /// someone removed with nothing left to come, none at all.
-    pub fn wanted_from(&self, author: &PublicKey) -> Option<u64> {
-        let head = self.head(author);
-        match self.member(author).and_then(|m| m.cutoff) {
+    /// The first sequence number of a device's log that we could still take: the head, or
+    /// for someone removed with nothing left to come, none at all.
+    pub fn wanted_from(&self, device: &DeviceId) -> Option<u64> {
+        let head = self.head(&device.as_author());
+        match self.member(device).and_then(|m| m.cutoff) {
             Some(cutoff) if head >= cutoff => None,
             _ => Some(head),
         }
     }
 
-    pub fn head(&self, author: &PublicKey) -> u64 {
+    pub fn head(&self, author: &Author) -> u64 {
         self.heads.get(author).copied().unwrap_or(0)
     }
 
-    pub fn member(&self, id: &PublicKey) -> Option<&Member> {
+    pub fn member(&self, id: &DeviceId) -> Option<&Member> {
         self.members.iter().find(|(k, _)| k == id).map(|(_, m)| m)
     }
 
-    fn member_mut(&mut self, id: &PublicKey) -> Option<&mut Member> {
+    fn member_mut(&mut self, id: &DeviceId) -> Option<&mut Member> {
         self.members
             .iter_mut()
             .find(|(k, _)| k == id)
             .map(|(_, m)| m)
     }
 
-    pub fn is_active(&self, id: &PublicKey) -> bool {
+    pub fn is_active(&self, id: &DeviceId) -> bool {
         self.member(id).is_some_and(|m| m.active)
     }
 
     /// Whose words a device's are: the person it has proved it belongs to. A device that
     /// has not, or that we have no admission for, speaks only for itself.
-    pub fn person_of(&self, device: &PublicKey) -> PublicKey {
+    pub fn person_of(&self, device: &DeviceId) -> PersonId {
         self.member(device)
             .filter(|m| m.proven)
-            .map_or(*device, |m| m.person)
+            .map_or(PersonId::of_first_device(*device), |m| m.person)
     }
 
     /// Who the device's admission says it belongs to, proved or not. For grouping, counting
     /// and removing devices, and for ignoring: never for whose name goes on a message.
-    pub fn claimed_of(&self, device: &PublicKey) -> PublicKey {
-        self.member(device).map_or(*device, |m| m.person)
+    pub fn claimed_of(&self, device: &DeviceId) -> PersonId {
+        self.member(device)
+            .map_or(PersonId::of_first_device(*device), |m| m.person)
     }
 
     /// The person's devices that are currently admitted.
-    pub fn devices_of(&self, person: &PublicKey) -> Vec<PublicKey> {
+    pub fn devices_of(&self, person: &PersonId) -> Vec<DeviceId> {
         self.members
             .iter()
             .filter(|(_, m)| m.active && m.person == *person)
@@ -296,7 +298,7 @@ impl RoomState {
             .collect()
     }
 
-    pub fn person_active(&self, person: &PublicKey) -> bool {
+    pub fn person_active(&self, person: &PersonId) -> bool {
         self.members
             .iter()
             .any(|(_, m)| m.active && m.person == *person)
@@ -315,11 +317,11 @@ impl RoomState {
         people.len()
     }
 
-    fn admit(&mut self, device: &PublicKey, person: &PublicKey, name: &str) {
+    fn admit(&mut self, device: &DeviceId, person: &PersonId, name: &str) {
         match self.member_mut(device) {
             Some(m) => {
                 m.active = true;
-                m.proven = device == person || (m.proven && m.person == *person);
+                m.proven = person.is_device(device) || (m.proven && m.person == *person);
                 m.person = *person;
                 if let Some(cutoff) = m.cutoff.take() {
                     m.min_seq = cutoff;
@@ -329,7 +331,7 @@ impl RoomState {
                 *device,
                 Member {
                     person: *person,
-                    proven: device == person,
+                    proven: person.is_device(device),
                     active: true,
                     cutoff: None,
                     min_seq: 0,
@@ -360,9 +362,9 @@ impl RoomState {
         }
         // The head is one past the last event, so that number can never be held.
         ensure!(ev.seq < u64::MAX, "sequence number out of range");
-        let from_room = ev.author == *room;
-        if !from_room {
-            let Some(member) = self.member(&ev.author) else {
+        let from_room = ev.author.is_room(room);
+        if let Some(device) = ev.author.device_in(room) {
+            let Some(member) = self.member(&device) else {
                 bail!("event from someone who was never admitted");
             };
             if let Some(cutoff) = member.cutoff {
@@ -390,7 +392,7 @@ impl RoomState {
     pub fn reduce(&mut self, ev: &SignedEvent, event: &Event, now: u64) -> Vec<Effect> {
         self.heads.insert(ev.author, ev.seq.saturating_add(1));
         let ts = event.ts.min(now);
-        let notice = |channel: ChannelId, person: PublicKey, text: &str| {
+        let notice = |channel: ChannelId, person: PersonId, text: &str| {
             Effect::Message(Message {
                 author: ev.author,
                 seq: ev.seq,
@@ -426,8 +428,9 @@ impl RoomState {
                         device,
                         person,
                         name,
-                    } => (device, person, name),
-                    EventBody::Admit { member, name } => (member, member, name),
+                    } => (device, *person, name),
+                    // Admitted as nobody else's: its own person.
+                    EventBody::Admit { member, name } => (member, PersonId::of_first_device(*member), name),
                     _ => unreachable!(),
                 };
                 // Keep the newest: someone let back in replays their earlier admissions too.
@@ -435,17 +438,17 @@ impl RoomState {
                     self.admits.insert(*device, ev.clone());
                 }
                 // Another device of someone already here is not news.
-                let arrived = !self.person_active(person);
-                self.admit(device, person, &shown_name(name));
+                let arrived = !self.person_active(&person);
+                self.admit(device, &person, &shown_name(name));
                 if let Some(channel) = self.notice_channel().filter(|_| arrived) {
-                    out.push(notice(channel, *person, "joined"));
+                    out.push(notice(channel, person, "joined"));
                 }
                 out.push(Effect::Admitted(*device));
             }
             EventBody::Remove { member, upto } => {
                 // Whatever of theirs the owner had not seen when removing them is discarded
                 // everywhere, so every peer ends up with the same log for them.
-                let head = self.head(member);
+                let head = self.head(&member.as_author());
                 let upto = *upto;
                 let (was_active, lowered) = match self.member_mut(member) {
                     Some(m) if m.active => {
@@ -462,8 +465,8 @@ impl RoomState {
                     _ => (false, false),
                 };
                 if lowered && head > upto {
-                    self.heads.insert(*member, upto);
-                    self.last_ts.remove(member);
+                    self.heads.insert(member.as_author(), upto);
+                    self.last_ts.remove(&member.as_author());
                     out.push(Effect::Trim {
                         member: *member,
                         from: upto,
@@ -515,7 +518,7 @@ impl RoomState {
                     author: ev.author,
                     seq: ev.seq,
                     channel: *channel,
-                    person: self.person_of(&ev.author),
+                    person: self.person_of(&ev.author.as_device()),
                     ts,
                     kind: MessageKind::Text,
                     text: text.clone(),
@@ -529,8 +532,9 @@ impl RoomState {
                 }));
             }
             EventBody::Cert { cert } => {
-                if let Some(m) = self.member_mut(&ev.author) {
-                    if !m.proven && cert.person == m.person && cert.verify(&ev.author).is_ok() {
+                let device = ev.author.as_device();
+                if let Some(m) = self.member_mut(&device) {
+                    if !m.proven && cert.person == m.person && cert.verify(&device).is_ok() {
                         m.proven = true;
                         out.push(Effect::Changed);
                     }
@@ -538,8 +542,9 @@ impl RoomState {
             }
             EventBody::Profile { name } => {
                 let name = &shown_name(name);
-                if self.member(&ev.author).is_some() {
-                    let person = self.person_of(&ev.author);
+                let device = ev.author.as_device();
+                if self.member(&device).is_some() {
+                    let person = self.person_of(&device);
                     // The author's own clock, unclamped: this has to come out the same for
                     // everyone, whenever they receive it.
                     let stamp = (event.ts, *ev.author.as_bytes(), ev.seq);
@@ -573,16 +578,28 @@ mod tests {
     use super::*;
     use crate::event::DeviceCert;
 
+    fn room_id(key: &SecretKey) -> RoomId {
+        RoomId::from_key(key.public())
+    }
+
+    fn device(key: &SecretKey) -> DeviceId {
+        DeviceId::from_key(key.public())
+    }
+
+    fn person(key: &SecretKey) -> PersonId {
+        PersonId::from_key(key.public())
+    }
+
     /// Folds events in as a peer would, and returns the authors of the messages they made.
     fn feed(st: &mut RoomState, room: &SecretKey, events: &[(&SecretKey, EventBody)]) -> Vec<String> {
-        let id = room.public();
+        let id = room_id(room);
         let mut authors = Vec::new();
         for (key, body) in events {
             let event = Event {
                 ts: 1,
                 body: body.clone(),
             };
-            let seq = st.head(&key.public());
+            let seq = st.head(&Author::from_key(key.public()));
             let ev = SignedEvent::create(&id, key, seq, &event).unwrap();
             let Check::New(event) = st.check(&id, &ev).unwrap() else {
                 panic!("not accepted");
@@ -612,35 +629,35 @@ mod tests {
             channel: 7,
             text: text.into(),
         };
-        let device = |key: &SecretKey| EventBody::AdmitDevice {
-            device: key.public(),
-            person: victim.public(),
+        let as_victim = |key: &SecretKey| EventBody::AdmitDevice {
+            device: device(key),
+            person: person(&victim),
             name: "Victim".into(),
         };
         let authors = feed(
             &mut st,
             &room,
             &[
-                (&room, EventBody::RoomMeta { name: "r".into(), owner: owner.public() }),
+                (&room, EventBody::RoomMeta { name: "r".into(), owner: device(&owner) }),
                 (&room, EventBody::Channel { id: 7, kind: ChannelKind::Text, name: "general".into() }),
-                (&room, EventBody::Admit { member: victim.public(), name: "Victim".into() }),
+                (&room, EventBody::Admit { member: device(&victim), name: "Victim".into() }),
                 // The owner's own device, passed off as the victim's. It cannot show a
                 // certificate, or only one it signed itself.
-                (&room, device(&fake)),
-                (&fake, EventBody::Cert { cert: DeviceCert::create(&fake, fake.public()) }),
+                (&room, as_victim(&fake)),
+                (&fake, EventBody::Cert { cert: DeviceCert::create(&fake, device(&fake)) }),
                 (&fake, say("as the victim?")),
                 (&fake, EventBody::Profile { name: "Renamed".into() }),
                 // A real second device of the victim says nothing before its certificate.
-                (&room, device(&phone)),
-                (&phone, EventBody::Cert { cert: DeviceCert::create(&victim, phone.public()) }),
+                (&room, as_victim(&phone)),
+                (&phone, EventBody::Cert { cert: DeviceCert::create(&victim, device(&phone)) }),
                 (&phone, say("really me")),
             ],
         );
         assert_eq!(authors, [fake.public().to_string(), victim.public().to_string()]);
-        assert_eq!(st.names[&victim.public()].name, "Victim");
+        assert_eq!(st.names[&person(&victim)].name, "Victim");
         // Still counted and removed with the person it was admitted as.
-        assert_eq!(st.devices_of(&victim.public()).len(), 3);
-        assert_eq!(st.claimed_of(&fake.public()), victim.public());
+        assert_eq!(st.devices_of(&person(&victim)).len(), 3);
+        assert_eq!(st.claimed_of(&device(&fake)), person(&victim));
     }
 
     /// Events reach a device in whatever order its peers send them, and at the next start
@@ -655,11 +672,11 @@ mod tests {
         let rename = |name: &str| EventBody::Profile { name: name.into() };
         // (author, when the author's clock says it was written, what)
         let script: Vec<(&SecretKey, u64, EventBody)> = vec![
-            (&room, 1, EventBody::RoomMeta { name: "r".into(), owner: ann.public() }),
+            (&room, 1, EventBody::RoomMeta { name: "r".into(), owner: device(&ann) }),
             (&room, 2, EventBody::Channel { id: 7, kind: ChannelKind::Text, name: "general".into() }),
-            (&room, 3, EventBody::Admit { member: ann.public(), name: "Ann".into() }),
-            (&room, 4, EventBody::Admit { member: ben.public(), name: "Ben".into() }),
-            (&room, 5, EventBody::AdmitDevice { device: phone.public(), person: ann.public(), name: "Ann".into() }),
+            (&room, 3, EventBody::Admit { member: device(&ann), name: "Ann".into() }),
+            (&room, 4, EventBody::Admit { member: device(&ben), name: "Ben".into() }),
+            (&room, 5, EventBody::AdmitDevice { device: device(&phone), person: person(&ann), name: "Ann".into() }),
             (&room, 6, EventBody::Channel { id: 8, kind: ChannelKind::Voice, name: "Talk".into() }),
             (&room, 7, EventBody::Channel { id: 7, kind: ChannelKind::Text, name: "main".into() }),
             (&ann, 10, say("one")),
@@ -667,7 +684,7 @@ mod tests {
             (&ann, 31, say("two")),
             // Dated before the one above, written after it.
             (&ann, 5, say("three")),
-            (&phone, 9, EventBody::Cert { cert: DeviceCert::create(&ann, phone.public()) }),
+            (&phone, 9, EventBody::Cert { cert: DeviceCert::create(&ann, device(&phone)) }),
             (&phone, 20, say("from the phone")),
             // The same moment as Ann's own rename, and one later than both.
             (&phone, 30, rename("Anna")),
@@ -677,12 +694,12 @@ mod tests {
             (&ben, 12, rename("Benjamin")),
             (&ben, 50, say("bye")),
         ];
-        let mut next: HashMap<PublicKey, u64> = HashMap::new();
+        let mut next: HashMap<iroh::PublicKey, u64> = HashMap::new();
         let events: Vec<SignedEvent> = script
             .into_iter()
             .map(|(key, ts, body)| {
                 let seq = next.entry(key.public()).or_insert(0);
-                let ev = SignedEvent::create(&room.public(), key, *seq, &Event { ts, body }).unwrap();
+                let ev = SignedEvent::create(&room_id(&room), key, *seq, &Event { ts, body }).unwrap();
                 *seq += 1;
                 ev
             })
@@ -694,7 +711,7 @@ mod tests {
             let mut st = RoomState::new(Status::Joined, "?".into(), None);
             let mut queues: Vec<Vec<&SignedEvent>> = Vec::new();
             for key in [&room, &ann, &ben, &phone] {
-                queues.push(events.iter().filter(|ev| ev.author == key.public()).rev().collect());
+                queues.push(events.iter().filter(|ev| ev.author.key() == key.public()).rev().collect());
             }
             let mut said = Vec::new();
             let mut stuck = 0;
@@ -702,7 +719,7 @@ mod tests {
                 let at = pick(queues.len());
                 let Some(ev) = queues[at].last().copied() else { continue };
                 // Not acceptable yet (its author is not known to be a member): later.
-                let Ok(Check::New(event)) = st.check(&room.public(), ev) else {
+                let Ok(Check::New(event)) = st.check(&room_id(&room), ev) else {
                     stuck += 1;
                     assert!(stuck < 10_000, "an event is never accepted");
                     continue;

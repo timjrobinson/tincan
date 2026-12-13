@@ -13,7 +13,7 @@ impl Node {
         let name = clean_name(name)?;
         let my_name = inner.require_name()?;
         let secret = SecretKey::generate();
-        let id = secret.public();
+        let id = RoomId::from_key(secret.public());
         let row = RoomRow {
             id,
             secret: Some(SecretBytes(secret.to_bytes())),
@@ -41,7 +41,7 @@ impl Node {
             };
             // A device linked to a profile makes the room for the person, not for itself.
             let person = inner.person();
-            let admit = match person == inner.me {
+            let admit = match person.is_device(&inner.me) {
                 true => EventBody::Admit {
                     member: inner.me,
                     name: my_name,
@@ -96,8 +96,9 @@ impl Node {
         let inner = &self.0;
         inner.require_name()?;
         let (id, token) = parse_invite(code).context("that is not a valid invite code")?;
+        // Whatever kind of ID it is: it is the bare keys that are compared.
         ensure!(
-            id != inner.me && id != inner.person(),
+            id.key() != inner.me.key() && id.key() != inner.person().key(),
             "that is your own ID, not a chatroom invite"
         );
         let existing = lock(&inner.rooms).get(&id).cloned();
@@ -147,7 +148,7 @@ pub(super) fn parse_invite(code: &str) -> Option<(RoomId, Option<InviteToken>)> 
     if !code.is_ascii() || !matches!(code.len(), 64 | 80) {
         return None;
     }
-    let id = parse_key(&code[..64]).ok()?;
+    let id = parse_room(&code[..64]).ok()?;
     let token = match code.len() {
         64 => None,
         _ => Some(from_hex::<8>(&code[64..])?),
@@ -165,7 +166,7 @@ impl Inner {
 
     pub(super) fn room_view(&self, room: &Room) -> RoomView {
         let person = self.person();
-        let (online, mut in_voice): (HashSet<PublicKey>, Vec<_>) = {
+        let (online, mut in_voice): (HashSet<DeviceId>, Vec<_>) = {
             let peers = lock(&room.peers);
             (
                 peers.keys().copied().collect(),
@@ -196,6 +197,10 @@ impl Inner {
             Some(token) => format!("{}{}", room.id, to_hex(&token)),
             None => room.id.to_string(),
         };
+        // ID-AUDIT: this is shown as a number of people, but the list holds devices and
+        // people alike (`Asker`): declining a linked device, which names its person with a
+        // certificate, adds two entries and counts as two. Declining a first device adds
+        // one. Left as it was.
         let declined = lock(&room.declined).len();
         let latest = lock(&self.store)
             .latest_messages(&room.id)
@@ -203,7 +208,7 @@ impl Inner {
         let st = lock(&room.state);
         let joined = st.status == Status::Joined;
         // One entry per person, however many devices they have.
-        let mut members: Vec<(PublicKey, MemberView)> = Vec::new();
+        let mut members: Vec<(PersonId, MemberView)> = Vec::new();
         for (id, m) in &st.members {
             let online = joined && m.active && (*id == self.me || online.contains(id));
             let is_owner = st.owner == Some(*id);
@@ -345,7 +350,7 @@ impl Inner {
                 store
                     .secret_get(&keys::room_key(&row.id))?
                     .map(|b| SecretKey::from_bytes(&b.0))
-                    .filter(|key| key.public() == row.id && row.secret.is_none()),
+                    .filter(|key| RoomId::from_key(key.public()) == row.id && row.secret.is_none()),
                 store
                     .kv_get(&keys::heal(&row.id))?
                     .and_then(|b| postcard::from_bytes(&b).ok())
@@ -484,7 +489,7 @@ mod tests {
 
     #[test]
     fn invite_codes() {
-        let id = SecretKey::generate().public();
+        let id = RoomId::from_key(SecretKey::generate().public());
         assert_eq!(parse_invite(&format!(" {id} ")), Some((id, None)));
         let code = format!("{id}0102030405060708").to_uppercase();
         assert_eq!(parse_invite(&code), Some((id, Some([1, 2, 3, 4, 5, 6, 7, 8]))));

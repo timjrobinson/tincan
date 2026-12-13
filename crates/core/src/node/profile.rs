@@ -50,7 +50,7 @@ impl Node {
 }
 
 impl Inner {
-    pub(super) fn person(&self) -> PublicKey {
+    pub(super) fn person(&self) -> PersonId {
         lock(&self.identity).person
     }
 

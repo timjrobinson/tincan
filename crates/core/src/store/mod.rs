@@ -36,6 +36,8 @@ pub struct Store {
     vault: Option<VaultKey>,
 }
 
+/// A key as a column holds it. Which kind of ID it is, the column says: the caller wraps
+/// it (`RoomId::from_key` and the like).
 fn key(bytes: Vec<u8>) -> rusqlite::Result<PublicKey> {
     let arr: [u8; 32] = bytes
         .try_into()

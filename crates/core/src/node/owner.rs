@@ -105,8 +105,8 @@ impl Inner {
     pub(super) fn admit(
         self: &Arc<Self>,
         room: &Arc<Room>,
-        device: PublicKey,
-        person: PublicKey,
+        device: DeviceId,
+        person: PersonId,
         name: String,
     ) -> Result<SignedEvent> {
         self.append_room(room, admit_body(device, person, name))?;
@@ -162,7 +162,7 @@ impl Inner {
 
     /// Asks another of this person's devices to carry out an owner's action, and waits to
     /// hear how it went.
-    pub(super) async fn relay(&self, to: PublicKey, room: RoomId, cmd: OwnerCmd) -> Result<()> {
+    pub(super) async fn relay(&self, to: DeviceId, room: RoomId, cmd: OwnerCmd) -> Result<()> {
         let id: u64 = rand::random();
         let (tx, rx) = oneshot::channel();
         lock(&self.relays).insert(id, tx);
@@ -196,7 +196,7 @@ impl Inner {
         }
     }
 
-    pub(super) fn approve_local(self: &Arc<Self>, room: &Arc<Room>, requester: PublicKey) -> Result<()> {
+    pub(super) fn approve_local(self: &Arc<Self>, room: &Arc<Room>, requester: DeviceId) -> Result<()> {
         let requests = {
             let st = lock(&room.state);
             let waiting = room.waiting(&st);
@@ -242,7 +242,7 @@ impl Inner {
 
     /// An admission has taken effect, signed here or by another device of the owner: the
     /// request that led to it is done with.
-    pub(super) fn settle_admitted(&self, room: &Room, member: &PublicKey) {
+    pub(super) fn settle_admitted(&self, room: &Room, member: &DeviceId) {
         if self.drop_remote_request(room, member) {
             self.emit_room(room);
         }
@@ -267,7 +267,7 @@ impl Inner {
 
     /// Forgets what another device said of a request that has now been answered. True if
     /// there was something to forget.
-    pub(super) fn drop_remote_request(&self, room: &Room, requester: &PublicKey) -> bool {
+    pub(super) fn drop_remote_request(&self, room: &Room, requester: &DeviceId) -> bool {
         let mut changed = false;
         for list in lock(&room.remote_requests).values_mut() {
             let before = list.len();
@@ -277,7 +277,7 @@ impl Inner {
         changed
     }
 
-    pub(super) fn deny_local(&self, room: &Room, requester: PublicKey) -> Result<()> {
+    pub(super) fn deny_local(&self, room: &Room, requester: DeviceId) -> Result<()> {
         // Remembered, so that asking again and again does not reach the owner again and
         // again; and by all the owner's devices, whichever of them is asked.
         let (person, theirs) = {
@@ -288,23 +288,29 @@ impl Inner {
                 .find(|r| r.requester == requester)
                 .map(|r| r.person);
             // No to a person is no to every device of theirs that is waiting.
-            let theirs: Vec<PublicKey> = waiting
+            let theirs: Vec<DeviceId> = waiting
                 .iter()
                 .filter(|r| r.requester == requester || Some(r.person) == person)
                 .map(|r| r.requester)
                 .collect();
             (person, theirs)
         };
+        // The device that asked and the person it said it was, both: either is turned
+        // away from now on.
+        let turned_away: Vec<Asker> = [Some(requester.as_asker()), person.map(|p| p.as_asker())]
+            .into_iter()
+            .flatten()
+            .collect();
         {
             let store = lock(&self.store);
             store.atomic(|| {
-                for who in [Some(requester), person].into_iter().flatten() {
-                    store.add_declined(&room.id, &who, now_ms())?;
+                for who in &turned_away {
+                    store.add_declined(&room.id, who, now_ms())?;
                 }
                 Ok(())
             })?;
         }
-        lock(&room.declined).extend([Some(requester), person].into_iter().flatten());
+        lock(&room.declined).extend(turned_away);
         for device in theirs.iter().chain([&requester]) {
             self.drop_remote_request(room, device);
             self.close_request(room, device, JoinReply::Denied)?;
@@ -315,7 +321,7 @@ impl Inner {
     pub(super) fn remove_local(
         self: &Arc<Self>,
         room: &Arc<Room>,
-        person: PublicKey,
+        person: PersonId,
         purge: bool,
     ) -> Result<()> {
         ensure!(person != self.person(), "you cannot remove yourself");
@@ -329,13 +335,13 @@ impl Inner {
                 .iter()
                 .filter(|(_, m)| m.person == person)
                 // Someone already removed can still have what they wrote deleted.
-                .filter(|(device, m)| m.active || purge && st.head(device) > 0)
+                .filter(|(device, m)| m.active || purge && st.head(&device.as_author()) > 0)
                 .map(|(device, _)| EventBody::Remove {
                     member: *device,
                     // Where their log is cut: at what we have seen of it, or at the start.
                     upto: match purge {
                         true => 0,
-                        false => st.head(device),
+                        false => st.head(&device.as_author()),
                     },
                 })
                 .collect()
@@ -363,8 +369,8 @@ impl Inner {
     }
 }
 
-fn admit_body(device: PublicKey, person: PublicKey, name: String) -> EventBody {
-    match person == device {
+fn admit_body(device: DeviceId, person: PersonId, name: String) -> EventBody {
+    match person.is_device(&device) {
         true => EventBody::Admit {
             member: device,
             name,

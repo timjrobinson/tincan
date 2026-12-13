@@ -39,7 +39,7 @@ impl Inner {
 
     /// Owner side of a join request arriving on the room's endpoint.
     pub(super) async fn accept_join(self: &Arc<Self>, room: &Arc<Room>, conn: Connection) -> Result<()> {
-        let requester = conn.remote_id();
+        let requester = DeviceId::from_key(conn.remote_id());
         let starting = self.begin_handshake(requester)?;
         let (mut send, req) = timeout(HANDSHAKE_TIMEOUT, async {
             let (send, mut recv) = conn.accept_bi().await?;
@@ -57,7 +57,8 @@ impl Inner {
                 cert.verify(&requester)?;
                 cert.person
             }
-            None => requester,
+            // No certificate: the device is all there is of the person.
+            None => PersonId::of_first_device(requester),
         };
         self.expire_requests(room);
 
@@ -70,7 +71,7 @@ impl Inner {
             let proven = st.devices_of(&person).iter().any(|d| st.person_of(d) == person);
             !st.is_active(&requester)
                 && st.person_active(&person)
-                && (person != requester || proven)
+                && (!person.is_device(&requester) || proven)
                 && st.devices_of(&person).len() < MAX_DEVICES
         };
         if known {
@@ -111,7 +112,7 @@ impl Inner {
                         .any(|r| r.person == person && r.requester != requester);
                 let declined = {
                     let declined = lock(&room.declined);
-                    declined.contains(&requester) || declined.contains(&person)
+                    declined.contains(&requester.as_asker()) || declined.contains(&person.as_asker())
                 };
                 let has_code = lock(&room.invite)
                     .is_none_or(|token| req.token.is_some_and(|theirs| same_token(&theirs, &token)));
@@ -206,15 +207,15 @@ impl Inner {
     /// Drops join requests whose sender stopped asking a week ago.
     pub(super) fn expire_requests(&self, room: &Room) {
         let cutoff = now_ms().saturating_sub(JOIN_REQUEST_TTL);
-        let stale: Vec<PublicKey> = {
+        let stale: Vec<DeviceId> = {
             let mut st = lock(&room.state);
             let waiters = lock(&room.waiters);
-            let live = |id: &PublicKey| {
+            let live = |id: &DeviceId| {
                 waiters
                     .get(id)
                     .is_some_and(|list| list.iter().any(|w| !w.is_closed()))
             };
-            let stale: Vec<PublicKey> = st
+            let stale: Vec<DeviceId> = st
                 .join_requests
                 .iter()
                 .filter(|r| r.ts < cutoff && !live(&r.requester))
@@ -236,7 +237,7 @@ impl Inner {
     }
 
     /// Settles a join request: forgets it and answers anyone still waiting on it.
-    pub(super) fn close_request(&self, room: &Room, requester: &PublicKey, reply: JoinReply) -> Result<()> {
+    pub(super) fn close_request(&self, room: &Room, requester: &DeviceId, reply: JoinReply) -> Result<()> {
         lock(&self.store).delete_join_request(&room.id, requester)?;
         lock(&room.state)
             .join_requests
@@ -263,7 +264,7 @@ impl Inner {
     pub(super) async fn try_join(self: &Arc<Self>, room: &Arc<Room>) -> Result<()> {
         let name = self.require_name()?;
         ensure!(!room.is_closed(), "this chatroom has been left");
-        let conn = timeout(CONNECT_TIMEOUT, self.endpoint.connect(room.id, ALPN_JOIN))
+        let conn = timeout(CONNECT_TIMEOUT, self.endpoint.connect(room.id.key(), ALPN_JOIN))
             .await
             .context("timed out")??;
         let (mut send, mut recv) = conn.open_bi().await?;

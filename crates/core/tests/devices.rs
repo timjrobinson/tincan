@@ -7,7 +7,7 @@ use std::time::Duration;
 #[allow(unused_imports)]
 use common::*;
 #[allow(unused_imports)]
-use tincan_core::{ChannelKind, Config, MemoryLookup, NetMode, Node};
+use tincan_core::{ChannelKind, Config, MemoryLookup, NetMode, Node, PersonId};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn one_person_several_devices() {
@@ -34,7 +34,7 @@ async fn one_person_several_devices() {
     let link = pc.link_start().unwrap();
     phone.link_join(&link).await.unwrap();
     assert!(phone.link_join(&link).await.is_err());
-    assert_eq!(phone.person(), pc.id());
+    assert_eq!(phone.person(), PersonId::of_first_device(pc.id()));
     assert_ne!(phone.id(), pc.id());
     assert_eq!(phone.state().me.name.as_deref(), Some("Alice"));
     assert_eq!(pc.state().me.devices, 2);
@@ -144,7 +144,7 @@ async fn one_person_several_devices() {
     phone.shutdown().await;
     drop(phone);
     let phone = node(dirs[2].path(), &lookup, "unused").await;
-    assert_eq!(phone.person(), pc.id());
+    assert_eq!(phone.person(), PersonId::of_first_device(pc.id()));
     assert_eq!(phone.state().me.name.as_deref(), Some("Alicia"));
     eventually("the phone to reconnect", || async {
         room(&phone, &code).members.iter().filter(|m| m.online).count() == 2
@@ -394,7 +394,7 @@ async fn a_room_made_on_a_linked_device() {
     .await
     .unwrap();
     phone.link_join(&pc.link_start().unwrap()).await.unwrap();
-    assert_eq!(phone.person(), pc.id());
+    assert_eq!(phone.person(), PersonId::of_first_device(pc.id()));
 
     let code = phone.create_room("Trip").await.unwrap().id;
     let general = channel(&phone, &code, ChannelKind::Text);

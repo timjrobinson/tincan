@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use crate::{
     error::Code,
     event::ChannelKind,
-    ids::{parse_hash, parse_key, parse_room, ChannelId},
+    ids::{parse_device, parse_hash, parse_person, parse_room, ChannelId},
     node::{Node, Picture},
 };
 
@@ -150,13 +150,13 @@ pub async fn run(node: &Node, command: Command) -> Result<Value> {
         }
 
         ApproveJoin { room, requester } => {
-            done(node.approve_join(&parse_room(&room)?, &parse_key(&requester)?).await?)
+            done(node.approve_join(&parse_room(&room)?, &parse_device(&requester)?).await?)
         }
         DenyJoin { room, requester } => {
-            done(node.deny_join(&parse_room(&room)?, &parse_key(&requester)?).await?)
+            done(node.deny_join(&parse_room(&room)?, &parse_device(&requester)?).await?)
         }
         RemoveMember { room, member, purge } => done(
-            node.remove_member(&parse_room(&room)?, &parse_key(&member)?, purge)
+            node.remove_member(&parse_room(&room)?, &parse_person(&member)?, purge)
                 .await?,
         ),
         CreateChannel { room, kind, name } => {
@@ -231,9 +231,9 @@ pub async fn run(node: &Node, command: Command) -> Result<Value> {
 
         GetSettings {} => json!(node.settings()),
         SetSettings { settings } => json!(node.set_settings(settings)?),
-        SetVolume { person, volume } => json!(node.set_volume(&parse_key(&person)?, volume)?),
+        SetVolume { person, volume } => json!(node.set_volume(&parse_person(&person)?, volume)?),
         SetIgnored { person, ignored } => {
-            json!(node.set_ignored(&parse_key(&person)?, ignored)?)
+            json!(node.set_ignored(&parse_person(&person)?, ignored)?)
         }
         SetRoomMuted { room, muted } => json!(node.set_room_muted(&parse_room(&room)?, muted)?),
     })

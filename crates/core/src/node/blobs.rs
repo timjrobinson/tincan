@@ -56,8 +56,9 @@ impl Node {
 impl Inner {
     /// Whether an image that just appeared in the log should wait to be asked for rather
     /// than be fetched now.
-    pub(super) fn hold_image(&self, st: &RoomState, author: &PublicKey, size: u32, ts: u64) -> bool {
-        let person = st.person_of(author);
+    pub(super) fn hold_image(&self, st: &RoomState, author: &Author, size: u32, ts: u64) -> bool {
+        // Only members post pictures: the author is a device.
+        let person = st.person_of(&author.as_device());
         if person == self.person() {
             return false;
         }
@@ -227,13 +228,13 @@ impl Inner {
                 .missing_blobs(&room.id)
                 .unwrap_or_default();
             // Peers that did not answer this round. Version 0.1 never does.
-            let mut deaf: HashSet<PublicKey> = HashSet::new();
+            let mut deaf: HashSet<DeviceId> = HashSet::new();
             for (hash, size) in missing {
                 // Here already, from another chatroom: shown, and not fetched again.
                 let had = self.blob_path(&hash).exists();
                 let mut got = had;
                 let mut refused = false;
-                let mut peers: Vec<(PublicKey, Connection)> = lock(&room.peers)
+                let mut peers: Vec<(DeviceId, Connection)> = lock(&room.peers)
                     .iter()
                     .filter(|(_, p)| !p.revoked)
                     .map(|(id, p)| (*id, p.conn.clone()))

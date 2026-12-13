@@ -110,7 +110,7 @@ impl Budget {
 
 impl Room {
     /// The budget of one device in this room, made the first time it is wanted.
-    pub(super) fn budget(&self, device: &PublicKey, policy: &Policy) -> Arc<Budget> {
+    pub(super) fn budget(&self, device: &DeviceId, policy: &Policy) -> Arc<Budget> {
         let mut budgets = lock(&self.budgets);
         if budgets.len() >= 256 {
             budgets.retain(|_, b| lock(&b.used).elapsed() < BUDGET_IDLE);
@@ -140,12 +140,12 @@ const MAX_HANDSHAKES_EACH: usize = 4;
 #[derive(Default)]
 pub(super) struct Handshakes {
     total: usize,
-    each: HashMap<PublicKey, usize>,
+    each: HashMap<DeviceId, usize>,
 }
 
 pub(super) struct HandshakeGuard {
     all: Arc<Mutex<Handshakes>>,
-    peer: PublicKey,
+    peer: DeviceId,
 }
 
 impl Drop for HandshakeGuard {
@@ -164,7 +164,7 @@ impl Drop for HandshakeGuard {
 impl Inner {
     /// Counts a connection that has yet to show who it is, or refuses it if there are too
     /// many of those. Dropping the result stops the count.
-    pub(super) fn begin_handshake(&self, peer: PublicKey) -> Result<HandshakeGuard> {
+    pub(super) fn begin_handshake(&self, peer: DeviceId) -> Result<HandshakeGuard> {
         let mut all = lock(&self.handshakes);
         ensure!(all.total < MAX_HANDSHAKES, "too many connections starting at once");
         let each = all.each.entry(peer).or_insert(0);
@@ -181,20 +181,20 @@ impl Inner {
 /// How long to wait between tries of something that keeps failing: 8, 16, 32, then 64
 /// seconds. Used for dialling members and for dialling our own other devices.
 #[derive(Default)]
-pub(super) struct Backoff(HashMap<PublicKey, (u32, Instant)>);
+pub(super) struct Backoff(HashMap<DeviceId, (u32, Instant)>);
 
 impl Backoff {
-    pub(super) fn ready(&self, target: &PublicKey, now: Instant) -> bool {
+    pub(super) fn ready(&self, target: &DeviceId, now: Instant) -> bool {
         self.0.get(target).is_none_or(|(_, at)| *at <= now)
     }
 
-    pub(super) fn failed(&mut self, target: PublicKey) {
+    pub(super) fn failed(&mut self, target: DeviceId) {
         let entry = self.0.entry(target).or_insert((0, Instant::now()));
         entry.0 = (entry.0 + 1).min(4);
         entry.1 = Instant::now() + Duration::from_secs(4 << entry.0);
     }
 
-    pub(super) fn clear(&mut self, target: &PublicKey) {
+    pub(super) fn clear(&mut self, target: &DeviceId) {
         self.0.remove(target);
     }
 }
@@ -202,7 +202,7 @@ impl Backoff {
 /// Of two connections between the same pair, opened at the same moment from both ends,
 /// which one both ends keep: the one dialled by the smaller ID. True if the new
 /// connection is the one to drop.
-pub(super) fn loses_tie(me: &PublicKey, peer: &PublicKey, new_we_dialed: bool, old_we_dialed: bool) -> bool {
+pub(super) fn loses_tie(me: &DeviceId, peer: &DeviceId, new_we_dialed: bool, old_we_dialed: bool) -> bool {
     let dialer = |we: bool| if we { me } else { peer };
     dialer(new_we_dialed) > dialer(old_we_dialed)
 }
@@ -227,8 +227,8 @@ mod tests {
     #[test]
     fn both_ends_keep_the_same_connection() {
         let (a, b) = (
-            iroh::SecretKey::generate().public(),
-            iroh::SecretKey::generate().public(),
+            DeviceId::from_key(iroh::SecretKey::generate().public()),
+            DeviceId::from_key(iroh::SecretKey::generate().public()),
         );
         // A holds the one it dialled and sees B's arrive; B the reverse.
         let a_drops_new = loses_tie(&a, &b, false, true);
@@ -240,7 +240,7 @@ mod tests {
 
     #[test]
     fn failing_dials_are_spaced_out() {
-        let target = iroh::SecretKey::generate().public();
+        let target = DeviceId::from_key(iroh::SecretKey::generate().public());
         let mut backoff = Backoff::default();
         assert!(backoff.ready(&target, Instant::now()));
         backoff.failed(target);
