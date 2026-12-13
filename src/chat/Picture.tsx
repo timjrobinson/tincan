@@ -39,7 +39,7 @@ export function Picture({
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const near = useNear(ref);
-  const { url, failed } = useImage(room, image.hash, image.available && near);
+  const { url, failed, retry } = useImage(room, image.hash, image.available && near);
   const box = pictureBox(image);
   const style = { width: box.width, aspectRatio: `${box.width} / ${box.height}` };
   let inner;
@@ -67,12 +67,17 @@ export function Picture({
             <Icon name="download" size={15} />
             Load image · {formatBytes(image.size)}
           </button>
+        ) : failed ? (
+          <>
+            <span>This image could not be shown</span>
+            <button type="button" className={c("small load")} onClick={retry}>
+              Try again
+            </button>
+          </>
         ) : (
           <>
             <Icon name="image" size={22} />
-            <span>
-              {failed ? "This image could not be shown" : "Waiting for someone who has this image to be online"}
-            </span>
+            <span>Waiting for someone who has this image to be online</span>
           </>
         )}
       </div>

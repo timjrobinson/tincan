@@ -10,7 +10,7 @@ use crate::{
 };
 
 /// Between two devices of one person, on `tincan/link/1`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub enum LinkMsg {
     /// A new device presenting the one-time code it was shown. Answered with `Grant` or
     /// `Refused`.
@@ -46,6 +46,23 @@ pub enum LinkMsg {
         room: RoomId,
         events: Vec<SignedEvent>,
     },
+}
+
+/// Only what kind of message it is: several carry a code, a key or an invite token, and
+/// none of those belongs in a log.
+impl std::fmt::Debug for LinkMsg {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            LinkMsg::Claim { .. } => "Claim",
+            LinkMsg::Grant { .. } => "Grant",
+            LinkMsg::Refused => "Refused",
+            LinkMsg::Hello { .. } => "Hello",
+            LinkMsg::State(_) => "State",
+            LinkMsg::Do { .. } => "Do",
+            LinkMsg::Done { .. } => "Done",
+            LinkMsg::RoomLog { .. } => "RoomLog",
+        })
+    }
 }
 
 impl LinkMsg {
@@ -86,7 +103,7 @@ struct ProfileStateV3 {
 }
 
 /// What a person's devices keep the same between them. Each part is last-writer-wins.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct ProfileState {
     pub name: Option<(String, u64)>,
     /// Room, whether the person wants to be in it, and when that was decided.
@@ -111,6 +128,19 @@ pub struct ProfileState {
     /// Not sent: set when this was read from a device still on version 0.3.
     #[serde(skip)]
     pub old: bool,
+}
+
+/// Without the invite tokens (`gates`) and the keys.
+impl std::fmt::Debug for ProfileState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProfileState")
+            .field("name", &self.name)
+            .field("rooms", &self.rooms.len())
+            .field("devices", &self.devices.len())
+            .field("keys", &self.keys.len())
+            .field("old", &self.old)
+            .finish_non_exhaustive()
+    }
 }
 
 /// People turned away from a chatroom, each with when.

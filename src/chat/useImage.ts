@@ -18,6 +18,7 @@ const cache = createImageCache({
 export function useImage(room: string, hash: string, wanted: boolean) {
   const [loaded, setLoaded] = useState<{ hash: string; url: string } | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (!wanted) return;
     let current = true;
@@ -36,8 +37,12 @@ export function useImage(room: string, hash: string, wanted: boolean) {
       lease.release();
       setLoaded(null);
     };
-  }, [room, hash, wanted]);
+  }, [room, hash, wanted, attempt]);
   // Already read, a moment ago: no flash of the placeholder on the way back to it.
   const url = !wanted ? undefined : loaded?.hash === hash ? loaded.url : (cache.peek(hash) ?? undefined);
-  return { url, failed: failed === hash };
+  const retry = () => {
+    setFailed(null);
+    setAttempt((n) => n + 1);
+  };
+  return { url, failed: failed === hash, retry };
 }

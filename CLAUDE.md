@@ -989,7 +989,7 @@ a decision about the protocol or cannot be tried here. Narrow, but real.
   detects a damaged draft, it does not prevent one. On Windows an update that fails to
   install restarts the app without saying why.
 - **`Inner` and `Room` are long lists of separately locked fields.** The lock order is
-  in prose only. `Policy.doze` is set and never read.
+  in prose only.
 
 ## Not built yet
 

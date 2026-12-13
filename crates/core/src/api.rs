@@ -46,7 +46,8 @@ pub struct Cursor {
 }
 
 /// Everything the interface can ask of the core. IDs are hex strings; pictures base64.
-#[derive(Debug, Deserialize)]
+// No `Debug`: a command can carry a password, a link code or an invite code.
+#[derive(Deserialize)]
 #[serde(tag = "cmd", content = "args", rename_all = "snake_case")]
 pub enum Command {
     GetState {},

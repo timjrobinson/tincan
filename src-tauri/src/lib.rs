@@ -91,6 +91,9 @@ fn forward_events(node: &Node, app: AppHandle) {
         while let Some(event) = tincan_core::next_event(&mut events).await {
             let _ = app.emit(EVENT, &event);
         }
+        // Nobody is speaking once there is no core: the voice session is not told of
+        // the end in time to say so itself.
+        let _ = app.emit(EVENT, serde_json::json!({ "type": "speaking", "ids": [] }));
     });
 }
 

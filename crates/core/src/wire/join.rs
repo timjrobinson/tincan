@@ -9,13 +9,24 @@ use crate::{
 };
 
 /// Sent by someone who wants in, to the room's own endpoint.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct JoinRequest {
     pub name: String,
     /// Present when this is another device of someone, who may already be a member.
     pub cert: Option<DeviceCert>,
     /// The replaceable part of the invite code the joiner was given, if it had one.
     pub token: Option<InviteToken>,
+}
+
+/// Whether there is an invite token, not what it is.
+impl std::fmt::Debug for JoinRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JoinRequest")
+            .field("name", &self.name)
+            .field("cert", &self.cert)
+            .field("token", &self.token.is_some())
+            .finish()
+    }
 }
 
 /// What version 0.2 sent. Older versions ignore the fields that came after theirs.

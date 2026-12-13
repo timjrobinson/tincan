@@ -152,8 +152,6 @@ pub struct Policy {
     pub serve_parallel: usize,
     pub serve_burst: u64,
     pub serve_rate: u64,
-    /// Only the chatroom in front of the person stays connected.
-    pub doze: bool,
 }
 
 impl Settings {
@@ -173,7 +171,6 @@ impl Settings {
                 serve_parallel: 1,
                 serve_burst: 16 * MB,
                 serve_rate: 32 * 1024,
-                doze: true,
             }
         } else {
             Policy {
@@ -187,7 +184,6 @@ impl Settings {
                 serve_parallel: 2,
                 serve_burst: 64 * MB,
                 serve_rate: 256 * 1024,
-                doze: false,
             }
         }
     }
@@ -204,7 +200,7 @@ mod tests {
         settings.data_saver = true;
         let tight = settings.policy();
         assert!(tight.auto_image_bytes < roomy.auto_image_bytes);
-        assert!(tight.peers_want < roomy.peers_want && tight.doze && !roomy.doze);
+        assert!(tight.peers_want < roomy.peers_want);
         settings.ignored = vec!["zz".into(), "ab".repeat(32)];
         settings.volumes.insert("ab".repeat(32), 900);
         settings.tidy();
