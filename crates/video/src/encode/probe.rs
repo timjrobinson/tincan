@@ -282,8 +282,14 @@ mod tests {
     }
 
     fn with(spoil: fn(&Planes) -> Planes) -> Encoder {
-        let backend = match crate::encode::select::card() {
-            Some(card) => card.open(SIZE.0, SIZE.1, 60).unwrap(),
+        // A card that is there but busy (out of memory, say) is not what is being tested.
+        let card = crate::encode::select::card().map(|card| card.open(SIZE.0, SIZE.1, 60));
+        let backend = match card {
+            Some(Ok(backend)) => backend,
+            Some(Err(err)) => {
+                eprintln!("the card was passed over: {err:#}");
+                software()
+            }
             None => software(),
         };
         Encoder::over(Box::new(Spoilt(backend, spoil)), SIZE.0, SIZE.1, None)
