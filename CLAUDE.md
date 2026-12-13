@@ -17,7 +17,7 @@ cargo clippy --all-targets      # keep this clean
 cargo fmt --all                 # rustfmt.toml: width 100; CI refuses unformatted code
 npm run build                   # type-check (tsc) and bundle the UI into dist/
 npm run lint                    # ESLint, zero warnings; also refuses `title` and <select>
-npm test                        # vitest: the interface's logic, no browser
+npm test                        # vitest: the interface's logic, and some components in jsdom
 npm run tauri dev               # run the desktop app (starts vite on :1420)
 npm run tauri build             # build installers
 
@@ -63,7 +63,7 @@ builds and is several times slower, so install `nasm` before judging speed).
 | `crates/video` | `tincan-video` | Showing a screen: BGRA to YUV with scaling, H.264 encoding (the graphics card's encoder where it has one that works, else OpenH264). Screen capture and full-screen game detection behind the `device` feature (X11, Windows). |
 | `src-tauri` | `tincan` | Desktop shell (Tauri 2). One command for the whole core and one event, a handful of commands of its own (updates, sound devices, streams), plus the glue between core voice and audio devices, and between screen capture and the core. |
 | `crates/devserver` | `tincan-dev` | Development shell: serves `dist/` and the same API over HTTP + server-sent events on localhost. No audio. |
-| `src` | | The interface: React 19 + TypeScript + Vite. Hand-written CSS, no component library. |
+| `src` | | The interface: React 19 + TypeScript + Vite. Hand-written CSS as CSS modules, no component library. |
 | `site` | | The website: one static page with its own fonts (`site/fonts`, OFL), published to GitHub Pages by `.github/workflows/pages.yml`. |
 
 Core (`crates/core/src`), lowest first; a file only uses those above it:
@@ -132,15 +132,21 @@ How a write happens, which is the thing to understand before touching `node/`:
   leaving a room can stop and wait for it. Do not use bare `tokio::spawn` in `node/`.
 
 UI (`src/`), each folder importing only from those before it (`layout.test.ts` holds this,
-and that there are no import cycles): `api/` (`core.ts` transport and `ApiError`, `types.ts`,
+and that there are no import cycles): `api/` (`core.ts` transport and `ApiError`, `core.gen.ts` the core's types, written from
+the Rust structs by a test in `crates/core/src/view.rs` that fails when the file is stale
+(`TINCAN_WRITE_TYPES=1 cargo test -p tincan-core --lib types_for` writes it), `types.ts` what the shells add,
 `shell.ts` Tauri-only commands), `state/` (`app.ts` builds the store from injected
 transport, clock and storage; `threads.ts` and `unread.ts` are pure; `history.ts` loads
 pages; `index.ts` is the singleton the components use, with `useStore(selector, equal?)`),
 `ui/` (`Icon`, `Avatar`, `KeyArt` alone and frozen, `Who`, `Modal`, `Picker`, `Tips`,
-`Volume`, `hooks.ts`), `stream/` (`player.ts`, `h264.ts`, `Stage.tsx`), `chat/`, `sidebar/`,
+`Volume`, `hooks.ts`, `classes.ts`, `testing.ts` for component tests), `stream/` (`player.ts`, `h264.ts`, `Stage.tsx`), `chat/` (with `window.ts`, the pure arithmetic of which messages are drawn, and
+`strip.ts`, which cuts metadata out of pictures), `sidebar/`,
 `members/`, `dialogs/` (one file a dialog, `settings/` one a section), `app/` (`Boot`,
-`Lock`, `App`, `Shell`, `Rail`, `Welcome`), `styles/` (one file a part; every colour is a
-variable in `tokens.css`), `limits.ts` (the mirrored `MAX_TEXT_LEN`, `MAX_NAME_LEN` and
+`Lock`, `App`, `Shell`, `Rail`, `Welcome`), `styles/` (only what is global: `tokens.css`, where every colour is a variable, and
+`base.css`, elements and the shared controls; each folder's own rules are
+`<folder>/<folder>.module.css`, imported in order by `main.tsx`; elements get their classes
+through the folder's `c()` (`classes.ts`), which keeps the plain name in the page beside the
+scoped one, and a rule about another folder's element names it with `:global(.name)`), `limits.ts` (the mirrored `MAX_TEXT_LEN`, `MAX_NAME_LEN` and
 picture limits).
 
 ## How it works
@@ -542,6 +548,10 @@ changes, at most every `KEY_GAP`); it reads no clock, so it is tested.
   monitor), is not ours and is not in `NOT_GAMES` (browsers, players, terminals). There is
   no list of games: it is a guess. It goes on reporting that window while it exists, since
   pressing the button means leaving the game. The stream is of the screen the game is on.
+  A stream started from the game offer follows the game: when the game goes or moves to
+  another screen it is announced again as plain "Screen"; a renamed window is announced
+  again only while nobody watches, at most every 15 s. Announcing again is `stream_start`,
+  which cuts viewers off once; a retitle command would avoid that.
 - Watching: `watch.rs` hands the frames `Node::stream_watch` receives to the window over a
   Tauri `Channel` as raw bytes, and `stream/player.ts` decodes them with WebCodecs
   (`VideoDecoder`, codec string read from the SPS) onto the canvas in `Stage.tsx`. No
@@ -591,7 +601,8 @@ The shells add `speaking`, `audio_error`, `update_ready`, and for streams `game`
 in full screen, or null), `stream_error` and `stream_ended` (`device`, `watch`).
 
 Streams are Tauri-only commands like the updater's, not part of `api.rs`: `stream_info`
-(whether this computer can show its screen, its screens, the game noticed), `stream_start`
+(whether this computer can show its screen, its screens, the game noticed, and `encoding`:
+what is encoding our stream, which the interface shows under Live once someone watches), `stream_start`
 (`source`, `title`, both optional), `stream_stop`, `stream_watch` (`room`, `device`, `watch`:
 the window's number for this attempt, and a `Channel` for the frames) and `stream_unwatch`
 (`watch`). One stream is watched at a time. A
@@ -653,6 +664,9 @@ the mixer; the mixer plays the 8 most recent speakers at most.
 - Size limits live in `event.rs` (`MAX_NAME_LEN`, `MAX_TEXT_LEN`, `MAX_MEMBERS`) and
   `wire/mod.rs` (`MAX_FRAME`). `src/limits.ts` mirrors them; fields are cut with `clip()`,
   by character, not with `maxLength`.
+- The message list draws only the rows near the screen (`chat/MessageList.tsx`, arithmetic
+  in `chat/window.ts`) and keeps the scroll position itself (`overflow-anchor: none`):
+  find-in-page and selection reach only what is drawn.
 - In the interface a command that can fail goes through `useAction`, so its dialog stays
   open with the reason and cannot be sent twice.
 - The dev server is unauthenticated on localhost (it checks the Host header, and Origin
@@ -752,7 +766,7 @@ the mixer; the mixer plays the 8 most recent speakers at most.
   narrow; this is for phones and the browser.
 - UI look: own palette (warm amber accent on dark ink). Dark is the default regardless of the
   system setting; Settings can switch to light (`data-theme` on `<html>`, stored in `localStorage`),
-  all colours through CSS variables in `styles.css`. Keep it distinct rather than copying
+  all colours through CSS variables in `styles/tokens.css`. Keep it distinct rather than copying
   Discord's visuals.
 
 ## Packaging and releases
@@ -901,8 +915,11 @@ the mixer; the mixer plays the 8 most recent speakers at most.
 - `npm test` drives the state layer (`createApp` with a hand-answered core,
   `state/testing.ts`) through loading, paging, resync, removal, unread and settings
   orderings; the stream player; linkify; the image cache; focus in dialogs (jsdom); and
-  pins the key picture for four IDs. Not covered: Composer, Lightbox, Lock, anything
-  Tauri-only.
+  pins the key picture for four IDs; the composer (sending, the clip, a dropped picture, a
+  failed send), the lightbox, and Boot/Lock (password, wrong password, a failed start) in
+  jsdom; picture metadata stripping from hand-made files; the message list's windowing.
+  Not covered: anything Tauri-only, and the message list in WebKit (it was run in Chromium
+  and Firefox only, never in the desktop app with a long history).
 - `crates/devserver` has one test: which Host and Origin headers are answered. `src-tauri`
   has two: stream watches arriving out of order, and which addresses the window may load.
 - Wanted and not written: a room with tens of thousands of events joined by a new device;
@@ -984,7 +1001,9 @@ a decision about the protocol or cannot be tried here. Narrow, but real.
 - Unlinking a device. A lost phone keeps the profile key; the only remedy today is for room
   owners to remove the person and for them to start a new profile.
 - Files other than images. Images are sent whole, 8 MB at most (the UI scales down anything
-  over 16 megapixels first).
+  over 16 megapixels first). JPEGs are redrawn; PNG, WebP and GIF have their metadata cut
+  out without touching the picture (`chat/strip.ts`); a GIF that cannot be followed is
+  sent as it is.
 - Telling members the current invite code after the owner replaces it.
 - Detecting a metered connection: data saver is a switch, on by default on phones.
 - Notifications, message editing and deletion, typing indicators.

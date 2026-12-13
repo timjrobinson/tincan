@@ -12,10 +12,20 @@ export function Volume({ person }: { person: string }) {
   const saved = useStore((s) => s.settings.volumes[person] ?? 100);
   const [dragging, setDragging] = useState<number | null>(null);
   const timer = useRef<number>(undefined);
+  /// What the timer is waiting to save, if it is running.
+  const waiting = useRef<number | null>(null);
   const volume = dragging ?? saved;
-  useEffect(() => () => window.clearTimeout(timer.current), []);
+  // Closed before it had rested: what was chosen is still saved.
+  useEffect(
+    () => () => {
+      window.clearTimeout(timer.current);
+      if (waiting.current !== null) void setVolume(person, waiting.current);
+    },
+    [person],
+  );
   const commit = (value: number) => {
     window.clearTimeout(timer.current);
+    waiting.current = null;
     void setVolume(person, value).then(() => setDragging((now) => (now === value ? null : now)));
   };
   return (
@@ -33,6 +43,7 @@ export function Volume({ person }: { person: string }) {
           const next = Number(e.target.value);
           setDragging(next);
           window.clearTimeout(timer.current);
+          waiting.current = next;
           timer.current = window.setTimeout(() => commit(next), SETTLE_MS);
         }}
         onPointerUp={() => dragging !== null && commit(dragging)}

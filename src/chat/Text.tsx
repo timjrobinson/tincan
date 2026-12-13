@@ -7,6 +7,8 @@ import { c } from "./classes";
 function follow(e: React.MouseEvent, url: string) {
   // The window must never go anywhere itself, whichever button was pressed.
   e.preventDefault();
+  // The right button is for the menu, not for opening.
+  if (e.button > 1) return;
   openExternal(url).catch((err) => toast(`That link could not be opened: ${errorText(err)}`));
 }
 

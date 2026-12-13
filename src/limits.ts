@@ -1,5 +1,5 @@
 // Limits the core enforces, mirrored here so the interface can stop short of them. Keep
-// each in step with the constant of the same name in `crates/core/src/types.rs`.
+// each in step with the constant of the same name in `crates/core/src/event.rs`.
 
 /// MAX_TEXT_LEN: characters (Unicode scalar values, not UTF-16 units) in one message.
 export const MAX_TEXT_LEN = 8000;

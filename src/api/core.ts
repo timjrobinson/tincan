@@ -73,6 +73,14 @@ export const subscribe: Subscribe = async (onEvent) => {
   }
   const source = new EventSource("/api/events");
   source.onmessage = (e) => onEvent(JSON.parse(e.data));
+  // The browser reconnects by itself; anything sent meanwhile is gone, so start over.
+  // Listened for from the start: the connection can drop while it is first awaited.
+  let dropped = false;
+  source.onerror = () => (dropped = true);
+  source.onopen = () => {
+    if (dropped) onEvent({ type: "resync" });
+    dropped = false;
+  };
   await new Promise<void>((opened) => {
     const timer = setTimeout(opened, SSE_OPEN_MS);
     source.addEventListener(
@@ -84,12 +92,5 @@ export const subscribe: Subscribe = async (onEvent) => {
       { once: true },
     );
   });
-  // The browser reconnects by itself; anything sent meanwhile is gone, so start over.
-  let dropped = false;
-  source.onerror = () => (dropped = true);
-  source.onopen = () => {
-    if (dropped) onEvent({ type: "resync" });
-    dropped = false;
-  };
   return () => source.close();
 };
