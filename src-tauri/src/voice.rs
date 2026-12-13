@@ -7,7 +7,6 @@ use tincan_audio::{Choice, DeviceList, Devices, Event, Handle, Voice};
 use tincan_core::{MyVoiceView, Node, PublicKey, Settings, UiEvent};
 use serde_json::json;
 use tauri::{AppHandle, Emitter, Manager};
-use tokio::sync::broadcast::error::RecvError;
 
 use crate::EVENT;
 
@@ -40,11 +39,11 @@ fn place(voice: Option<MyVoiceView>) -> Option<Voice<(String, u32)>> {
 
 /// The microphones and outputs to choose from, for Settings.
 #[tauri::command]
-pub async fn audio_devices() -> Result<serde_json::Value, String> {
+pub async fn audio_devices() -> Result<serde_json::Value, tincan_core::ApiError> {
     // Asking the system can take a moment.
     let list: DeviceList = tokio::task::spawn_blocking(tincan_audio::devices)
         .await
-        .map_err(|err| err.to_string())?;
+        .map_err(crate::failure)?;
     let view = |devices: &[tincan_audio::DeviceInfo]| -> Vec<serde_json::Value> {
         devices
             .iter()
@@ -102,18 +101,17 @@ pub fn spawn(node: Node, app: AppHandle) {
         let mut events = node.subscribe();
         // Whatever happened before we were listening.
         app.state::<Session>().0.voice(place(node.state().voice));
-        loop {
+        while let Some(event) = tincan_core::next_event(&mut events).await {
             let session = app.state::<Session>();
-            match events.recv().await {
-                Ok(UiEvent::MyVoice { voice }) => session.0.voice(place(voice)),
-                Ok(UiEvent::Settings { settings }) => session.0.devices(choice(&settings)),
-                Ok(_) => {}
-                // May have missed a change: ask.
-                Err(RecvError::Lagged(_)) => {
+            match event {
+                UiEvent::MyVoice { voice } => session.0.voice(place(voice)),
+                UiEvent::Settings { settings } => session.0.devices(choice(&settings)),
+                // Fell behind and may have missed a change: ask.
+                UiEvent::Resync => {
                     session.0.devices(choice(&node.settings()));
                     session.0.voice(place(node.state().voice));
                 }
-                Err(RecvError::Closed) => break,
+                _ => {}
             }
         }
         // The core is gone: so is the call.

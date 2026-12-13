@@ -5999,7 +5999,6 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
- "url",
 ]
 
 [[package]]
@@ -6041,11 +6040,9 @@ dependencies = [
  "anyhow",
  "axum",
  "futures-util",
- "serde",
  "serde_json",
  "tincan-core",
  "tokio",
- "tokio-stream",
  "tower-http",
  "tracing-subscriber",
 ]

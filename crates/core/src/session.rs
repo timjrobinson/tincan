@@ -96,7 +96,16 @@ impl Session {
     /// Answers a command: `locked` and `unlock` itself, everything else through the core.
     pub async fn invoke(&self, cmd: &str, args: Value) -> Result<Value, ApiError> {
         match cmd {
-            "locked" => Ok(json!(self.node().is_none() && locked(&self.data_dir)?)),
+            "locked" => {
+                if self.node().is_some() {
+                    return Ok(json!(false));
+                }
+                // Not locked and not running: starting failed, and this is why.
+                match locked(&self.data_dir)? {
+                    true => Ok(json!(true)),
+                    false => Err(self.not_running()),
+                }
+            }
             "unlock" => {
                 let password = args
                     .get("password")

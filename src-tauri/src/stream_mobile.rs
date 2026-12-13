@@ -3,10 +3,14 @@
 
 use serde_json::{json, Value};
 use tauri::AppHandle;
-use tincan_core::Node;
+use tincan_core::{ApiError, Node};
 
 #[derive(Default)]
 pub struct Showing;
+
+impl Showing {
+    pub fn shutdown(&self) {}
+}
 
 #[tauri::command]
 pub async fn stream_info(_app: AppHandle) -> Value {
@@ -14,8 +18,8 @@ pub async fn stream_info(_app: AppHandle) -> Value {
 }
 
 #[tauri::command]
-pub async fn stream_start(_app: AppHandle, _source: Option<String>, _title: Option<String>) -> Result<(), String> {
-    Err("this device cannot show its screen".into())
+pub async fn stream_start(_app: AppHandle, _source: Option<String>, _title: Option<String>) -> Result<(), ApiError> {
+    Err(crate::failure("this device cannot show its screen"))
 }
 
 #[tauri::command]

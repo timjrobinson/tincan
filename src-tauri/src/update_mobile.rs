@@ -3,6 +3,7 @@
 
 use serde::Serialize;
 use tauri::AppHandle;
+use tincan_core::ApiError;
 
 #[derive(Default)]
 pub struct Pending;
@@ -17,7 +18,7 @@ pub struct AppInfo {
 pub fn spawn(_app: AppHandle) {}
 
 #[tauri::command]
-pub async fn app_info(app: AppHandle) -> Result<AppInfo, String> {
+pub async fn app_info(app: AppHandle) -> Result<AppInfo, ApiError> {
     Ok(AppInfo {
         version: app.package_info().version.to_string(),
         updates: false,
@@ -26,11 +27,11 @@ pub async fn app_info(app: AppHandle) -> Result<AppInfo, String> {
 }
 
 #[tauri::command]
-pub async fn check_update() -> Result<Option<String>, String> {
+pub async fn check_update() -> Result<Option<String>, ApiError> {
     Ok(None)
 }
 
 #[tauri::command]
-pub async fn install_update() -> Result<(), String> {
-    Err("this build does not update itself".into())
+pub async fn install_update() -> Result<(), ApiError> {
+    Err(crate::failure("this build does not update itself"))
 }

@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use tincan_core::Node;
+use tincan_core::{ApiError, Session};
 use serde::Serialize;
 use serde_json::json;
 use tauri::{AppHandle, Emitter, Manager};
@@ -21,7 +21,22 @@ const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 
 /// A downloaded and verified update, waiting for a restart.
 #[derive(Default)]
-pub struct Pending(Mutex<Option<(Update, Vec<u8>)>>);
+pub struct Pending {
+    ready: std::sync::Mutex<Option<(Update, Vec<u8>)>>,
+    /// Held while looking and downloading, so that a check by hand and the one in the
+    /// background never download twice. Not held by anything that only asks what is ready.
+    checking: Mutex<()>,
+}
+
+impl Pending {
+    fn ready(&self) -> std::sync::MutexGuard<'_, Option<(Update, Vec<u8>)>> {
+        self.ready.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn version(&self) -> Option<String> {
+        self.ready().as_ref().map(|(update, _)| update.version.clone())
+    }
+}
 
 #[derive(Serialize)]
 pub struct AppInfo {
@@ -36,10 +51,9 @@ pub struct AppInfo {
 async fn fetch(app: &AppHandle) -> anyhow::Result<Option<String>> {
     let Some(feed) = FEED else { return Ok(None) };
     let pending = app.state::<Pending>();
-    // Held throughout, so a manual check and the background one never download twice.
-    let mut slot = pending.0.lock().await;
-    if let Some((update, _)) = slot.as_ref() {
-        return Ok(Some(update.version.clone()));
+    let _one_at_a_time = pending.checking.lock().await;
+    if let Some(version) = pending.version() {
+        return Ok(Some(version));
     }
     let updater = app
         .updater_builder()
@@ -51,7 +65,7 @@ async fn fetch(app: &AppHandle) -> anyhow::Result<Option<String>> {
     let bytes = update.download(|_, _| {}, || {}).await?;
     let version = update.version.clone();
     tracing::info!("update {version} downloaded and verified");
-    *slot = Some((update, bytes));
+    *pending.ready() = Some((update, bytes));
     let _ = app.emit(EVENT, json!({ "type": "update_ready", "version": version }));
     Ok(Some(version))
 }
@@ -72,43 +86,49 @@ pub fn spawn(app: AppHandle) {
 }
 
 #[tauri::command]
-pub async fn app_info(app: AppHandle) -> Result<AppInfo, String> {
-    let pending = app.state::<Pending>();
-    let update_ready = pending
-        .0
-        .lock()
-        .await
-        .as_ref()
-        .map(|(update, _)| update.version.clone());
+pub async fn app_info(app: AppHandle) -> Result<AppInfo, ApiError> {
     Ok(AppInfo {
         version: app.package_info().version.to_string(),
         updates: FEED.is_some(),
-        update_ready,
+        update_ready: app.state::<Pending>().version(),
     })
 }
 
 /// Checks now. Returns the version ready to install, or nothing if already up to date.
 #[tauri::command]
-pub async fn check_update(app: AppHandle) -> Result<Option<String>, String> {
-    fetch(&app).await.map_err(|err| format!("{err:#}"))
-}
-
-async fn install(app: &AppHandle) -> Result<(), String> {
-    let Some((update, bytes)) = app.state::<Pending>().0.lock().await.take() else {
-        return Err("no update has been downloaded".into());
-    };
-    // Say goodbye to peers properly: on Windows the installer ends the app by itself.
-    if let Some(node) = app.try_state::<Node>() {
-        node.shutdown().await;
-    }
-    update.install(bytes).map_err(|err| {
-        format!("Could not install the update ({err}). Download the new version from the releases page instead.")
-    })?;
-    app.restart()
+pub async fn check_update(app: AppHandle) -> Result<Option<String>, ApiError> {
+    fetch(&app).await.map_err(|err| crate::failure(format!("{err:#}")))
 }
 
 /// Installs the downloaded update and restarts into it.
 #[tauri::command]
-pub async fn install_update(app: AppHandle) -> Result<(), String> {
-    install(&app).await
+pub async fn install_update(app: AppHandle) -> Result<(), ApiError> {
+    let Some((update, bytes)) = app.state::<Pending>().ready().take() else {
+        return Err(crate::failure("no update has been downloaded"));
+    };
+    let goodbye = || async {
+        // Say goodbye to peers properly.
+        if let Some(session) = app.try_state::<std::sync::Arc<Session>>() {
+            session.shutdown().await;
+        }
+    };
+    // On Windows installing ends the app by itself, so the goodbye has to come first.
+    // Everywhere else it comes after, so that an install that fails leaves the app as
+    // it was, with its core running.
+    if cfg!(windows) {
+        goodbye().await;
+    }
+    if let Err(err) = update.install(&bytes) {
+        tracing::error!("could not install the update: {err}");
+        if cfg!(windows) {
+            // The core has been stopped: start again as we are, rather than sit there dead.
+            app.restart();
+        }
+        *app.state::<Pending>().ready() = Some((update, bytes));
+        return Err(crate::failure(format!(
+            "Could not install the update ({err}). Download the new version from the releases page instead."
+        )));
+    }
+    goodbye().await;
+    app.restart()
 }

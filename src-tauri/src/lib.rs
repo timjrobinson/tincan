@@ -1,12 +1,11 @@
 //! The desktop shell: starts the core, hands its commands and events to the window, and runs
 //! the sound devices while in a voice channel.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
-use tincan_core::{Config, NetMode, Node};
-use serde_json::{json, Value};
+use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager, RunEvent};
-use tokio::sync::broadcast::error::RecvError;
+use tincan_core::{ApiError, NetMode, Node, Session};
 
 #[cfg(desktop)]
 mod update;
@@ -30,63 +29,55 @@ const EVENT: &str = "tincan-event";
 /// Where this copy keeps its data.
 struct DataDir(PathBuf);
 
-#[tauri::command]
-async fn api(app: AppHandle, cmd: String, args: Value) -> Result<Value, String> {
-    // With a password set there is no core until it has been given: these two commands are
-    // answered here, and are all that works before.
-    let node = app.try_state::<Node>();
-    match (cmd.as_str(), node) {
-        ("locked", node) => Ok(json!(node.is_none())),
-        ("unlock", Some(_)) => Ok(Value::Null),
-        ("unlock", None) => {
-            let password = args["password"].as_str().unwrap_or_default().to_string();
-            start(&app, Some(password))
-                .await
-                .map(|()| Value::Null)
-                .map_err(|err| format!("{err:#}"))
-        }
-        (_, None) => Err("Tincan is locked".into()),
-        (_, Some(node)) => tincan_core::dispatch(&node, &cmd, args)
-            .await
-            .map_err(|err| format!("{err:#}")),
+/// What hangs off a running core (events to the window, voice, the screen), started once.
+struct Attached(std::sync::Once);
+
+/// The running core, if the password has been given (or there is none).
+fn node(app: &AppHandle) -> Option<Node> {
+    app.try_state::<Arc<Session>>()?.node()
+}
+
+/// What a shell command answers when there is no core to ask.
+fn locked() -> ApiError {
+    ApiError {
+        code: "locked",
+        message: "Tincan is locked".into(),
     }
 }
 
-/// Starts the core and everything that hangs off it.
-async fn start(app: &AppHandle, password: Option<String>) -> anyhow::Result<()> {
-    let node = Node::spawn(Config {
-        data_dir: app.state::<DataDir>().0.clone(),
-        net: NetMode::Default,
-        // A phone is likely to be on a metered connection.
-        data_saver: cfg!(mobile),
-        password,
-    })
-    .await?;
-    if !app.manage(node.clone()) {
-        // Unlocked twice at once: the first one stands.
-        node.shutdown().await;
-        return Ok(());
+/// An error of the shell's own, in the form the core's have.
+fn failure(err: impl std::fmt::Display) -> ApiError {
+    ApiError {
+        code: "error",
+        message: err.to_string(),
     }
-    forward_events(&node, app.clone());
-    stream::spawn(node.clone(), app.clone());
-    voice::spawn(node, app.clone());
-    Ok(())
+}
+
+/// Every command of the core, and `locked` and `unlock` before there is one.
+#[tauri::command]
+async fn api(app: AppHandle, cmd: String, args: Value) -> Result<Value, ApiError> {
+    let session = app.state::<Arc<Session>>().inner().clone();
+    let answer = session.invoke(&cmd, args).await?;
+    attach(&app);
+    Ok(answer)
+}
+
+/// Starts everything that hangs off the core, the first time there is one.
+fn attach(app: &AppHandle) {
+    let Some(node) = node(app) else { return };
+    app.state::<Attached>().0.call_once(|| {
+        forward_events(&node, app.clone());
+        stream::spawn(node.clone(), app.clone());
+        voice::spawn(node, app.clone());
+    });
 }
 
 fn forward_events(node: &Node, app: AppHandle) {
     let mut events = node.subscribe();
     tauri::async_runtime::spawn(async move {
-        loop {
-            match events.recv().await {
-                Ok(event) => {
-                    let _ = app.emit(EVENT, &event);
-                }
-                // Fell behind: have the window fetch everything again.
-                Err(RecvError::Lagged(_)) => {
-                    let _ = app.emit(EVENT, json!({ "type": "resync" }));
-                }
-                Err(RecvError::Closed) => break,
-            }
+        // Ends when the core does. One that fell behind is told to fetch everything again.
+        while let Some(event) = tincan_core::next_event(&mut events).await {
+            let _ = app.emit(EVENT, &event);
         }
     });
 }
@@ -122,6 +113,7 @@ pub fn run() {
         .on_window_event(tray::on_window_event);
     let app = builder
         .manage(update::Pending::default())
+        .manage(Attached(std::sync::Once::new()))
         .manage(std::sync::Arc::new(stream::Showing::default()))
         .manage(watch::Watching::default())
         .setup(|app| {
@@ -130,11 +122,16 @@ pub fn run() {
                 Some(dir) => PathBuf::from(dir),
                 None => app.path().app_data_dir()?,
             };
-            let locked = tincan_core::locked(&data_dir)?;
+            // A phone is likely to be on a metered connection: data saver starts on there.
+            let session = Arc::new(Session::new(data_dir.clone(), NetMode::Default, cfg!(mobile)));
             app.manage(DataDir(data_dir));
-            if !locked {
-                tauri::async_runtime::block_on(start(app.handle(), None))?;
+            app.manage(session.clone());
+            // With a password set there is no core until the window has given it. If it
+            // cannot start for another reason the window is told why when it asks.
+            if let Err(err) = tauri::async_runtime::block_on(session.start()) {
+                tracing::error!("could not start: {err}");
             }
+            attach(app.handle());
             update::spawn(app.handle().clone());
             // In Steam's game mode a window hidden to the tray could not be got back.
             #[cfg(desktop)]
@@ -171,8 +168,8 @@ pub fn run() {
             // The screen and the graphics card are let go of before the process ends.
             #[cfg(desktop)]
             app.state::<std::sync::Arc<stream::Showing>>().shutdown();
-            if let Some(node) = app.try_state::<Node>() {
-                tauri::async_runtime::block_on(node.shutdown());
+            if let Some(session) = app.try_state::<Arc<Session>>() {
+                tauri::async_runtime::block_on(session.shutdown());
             }
         }
     });

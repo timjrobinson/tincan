@@ -22,9 +22,10 @@ use std::{
 
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
-use tincan_core::{ChannelId, Node, UiEvent, VideoFrame};
+use std::sync::atomic::AtomicU64;
+
+use tincan_core::{ApiError, ChannelId, Node, UiEvent, VideoFrame};
 use tincan_video::{Detector, Game, Options, Stream};
-use tokio::sync::broadcast::error::RecvError;
 
 use crate::EVENT;
 
@@ -49,6 +50,9 @@ struct Live {
     /// Never dropped while `live` is locked: dropping waits for the stream's thread,
     /// which may itself be waiting for the lock to say it failed.
     stream: Option<Stream>,
+    /// The core's number for what we announced, which frames and the stop must name. It
+    /// is shared with the stream's thread; 0 until announced.
+    session: Arc<AtomicU64>,
 }
 
 impl Showing {
@@ -71,23 +75,29 @@ impl Showing {
 
 // What the core is asked about our stream: all of it, here.
 
-/// Tells the voice channel we are showing, under `title`.
-fn announce(node: &Node, title: &str) -> Result<(), String> {
-    node.stream_start(title).map_err(|err| format!("{err:#}"))
+/// Tells the voice channel we are showing, under `title`. Returns the core's number for
+/// this showing: frames and the stop name it, so those of an earlier one do nothing.
+fn announce(node: &Node, title: &str) -> Result<u64, ApiError> {
+    Ok(node.stream_start(title)?)
 }
 
 /// One encoded picture for whoever is watching.
-fn feed(node: &Node, key: bool, ts: u64, data: &[u8]) {
-    node.stream_send(VideoFrame {
-        key,
-        ts,
-        data: bytes::Bytes::copy_from_slice(data),
-    })
+fn feed(node: &Node, session: u64, key: bool, ts: u64, data: &[u8]) {
+    node.stream_send(
+        session,
+        VideoFrame {
+            key,
+            ts,
+            data: bytes::Bytes::copy_from_slice(data),
+        },
+    )
 }
 
-/// Tells the voice channel we no longer are.
-fn withdraw(node: &Node) {
-    node.stream_stop()
+/// Tells the voice channel we no longer are showing what `session` announced.
+fn withdraw(node: &Node, session: u64) {
+    if session != 0 {
+        node.stream_stop(Some(session))
+    }
 }
 
 /// The voice channel we are in.
@@ -133,14 +143,13 @@ pub async fn stream_info(app: AppHandle) -> Value {
 /// Starts showing a screen (the primary one unless `source` says which) to the voice
 /// channel we are in, under `title`.
 #[tauri::command]
-pub async fn stream_start(app: AppHandle, source: Option<String>, title: Option<String>) -> Result<(), String> {
+pub async fn stream_start(app: AppHandle, source: Option<String>, title: Option<String>) -> Result<(), ApiError> {
     const OVERTAKEN: &str = "showing the screen was called off";
-    let node = app.try_state::<Node>().ok_or("Tincan is locked")?;
-    let node: Node = (*node).clone();
+    let node = crate::node(&app).ok_or_else(crate::locked)?;
     let showing = app.state::<Arc<Showing>>().inner().clone();
     let title = title.as_deref().map(str::trim).filter(|title| !title.is_empty()).unwrap_or("Screen").to_string();
     let Some(at) = place(&node) else {
-        return Err("join a voice channel first".into());
+        return Err(crate::failure("join a voice channel first"));
     };
     let turn = {
         let mut live = lock(&showing.live);
@@ -158,13 +167,16 @@ pub async fn stream_start(app: AppHandle, source: Option<String>, title: Option<
             .into_iter()
             .find(|s| s.primary)
             .map(|s| s.id)
-            .ok_or("there is no screen to show")?,
+            .ok_or_else(|| crate::failure("there is no screen to show"))?,
     };
     if !still(&lock(&showing.live)) {
-        return Err(OVERTAKEN.into());
+        return Err(crate::failure(OVERTAKEN));
     }
     let settings = node.settings();
     let (feeder, failing, errors) = (node.clone(), (node.clone(), showing.clone()), app.clone());
+    // Filled in once announced. Until then there is nobody to send a picture to.
+    let session = Arc::new(AtomicU64::new(0));
+    let (feeding, failed) = (session.clone(), session.clone());
     // Not announced yet: with nobody watching the thread only waits.
     let stream = Stream::start(
         Options {
@@ -173,7 +185,7 @@ pub async fn stream_start(app: AppHandle, source: Option<String>, title: Option<
             max_height: Some(settings.stream_height).filter(|lines| *lines > 0),
             fps: settings.stream_fps,
         },
-        move |key, ts, data| feed(&feeder, key, ts, data),
+        move |key, ts, data| feed(&feeder, feeding.load(Ordering::Relaxed), key, ts, data),
         move |message| {
             let (node, showing) = failing;
             // Only if this is still the stream being shown: a later one is not ours to stop.
@@ -181,20 +193,22 @@ pub async fn stream_start(app: AppHandle, source: Option<String>, title: Option<
             if live.turn != turn {
                 return;
             }
-            withdraw(&node);
+            withdraw(&node, failed.load(Ordering::Relaxed));
             drop(live);
             let _ = errors.emit(EVENT, json!({ "type": "stream_error", "message": message }));
         },
     )
-    .map_err(|err| err.to_string())?;
+    .map_err(crate::failure)?;
 
     let (old, result) = {
         let mut live = lock(&showing.live);
         if !still(&live) {
-            (Some(stream), Err(OVERTAKEN.to_string()))
+            (Some(stream), Err(crate::failure(OVERTAKEN)))
         } else {
             match announce(&node, &title) {
-                Ok(()) => {
+                Ok(number) => {
+                    session.store(number, Ordering::Relaxed);
+                    live.session = session;
                     // Someone may already have asked to watch.
                     let demand = *node.stream_demand().borrow();
                     stream.set_key(demand.key);
@@ -216,8 +230,8 @@ pub async fn stream_stop(app: AppHandle) {
     let old = {
         let mut live = lock(&showing.live);
         live.turn += 1;
-        if let Some(node) = app.try_state::<Node>() {
-            withdraw(&node);
+        if let Some(node) = crate::node(&app) {
+            withdraw(&node, live.session.swap(0, Ordering::Relaxed));
         }
         live.stream.take()
     };
@@ -254,11 +268,10 @@ pub fn spawn(node: Node, app: AppHandle) {
         let (showing, node) = (showing.clone(), node.clone());
         tauri::async_runtime::spawn(async move {
             let mut events = node.subscribe();
-            loop {
-                match events.recv().await {
-                    Ok(UiEvent::MyVoice { .. }) | Err(RecvError::Lagged(_)) => {}
-                    Ok(_) => continue,
-                    Err(RecvError::Closed) => break,
+            // `Resync` is what a listener that fell behind is given: it may have missed one.
+            while let Some(event) = tincan_core::next_event(&mut events).await {
+                if !matches!(event, UiEvent::MyVoice { .. } | UiEvent::Resync) {
+                    continue;
                 }
                 // The event says how things were when it was sent, which may be before
                 // a stream started since: go by how they are, under the lock a start
