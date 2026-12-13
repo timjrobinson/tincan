@@ -6,12 +6,12 @@
 use std::{
     sync::{
         atomic::{AtomicUsize, Ordering},
-        Arc, Mutex,
+        Arc,
     },
     time::Duration,
 };
 
-use tincan_audio::{devices, Choice, Engine, Mixer};
+use tincan_audio::{devices, Choice, Engine};
 
 /// `mic-check [output id] [input id]`: the IDs are the ones it lists.
 fn main() {
@@ -28,17 +28,23 @@ fn main() {
     };
     let packets = Arc::new(AtomicUsize::new(0));
     let bytes = Arc::new(AtomicUsize::new(0));
-    let mixer: Arc<Mutex<Mixer<u8>>> = Arc::default();
-    let (p, b) = (packets.clone(), bytes.clone());
+    let asked = Arc::new(AtomicUsize::new(0));
+    let (p, b, a) = (packets.clone(), bytes.clone(), asked.clone());
     let engine = Engine::start(
-        mixer,
         choice,
-        move |packet| {
+        false,
+        // Silence is what gets played.
+        Box::new(move |out| {
+            out.fill(0.0);
+            a.fetch_add(out.len(), Ordering::Relaxed);
+        }),
+        Box::new(move |packet| {
             p.fetch_add(1, Ordering::Relaxed);
             b.fetch_add(packet.len(), Ordering::Relaxed);
-        },
-        |err| eprintln!("{err}"),
-    );
+        }),
+        Arc::new(|err| eprintln!("{err}")),
+    )
+    .expect("could not start the audio threads");
     let mut spoke = false;
     for _ in 0..30 {
         std::thread::sleep(Duration::from_millis(100));
@@ -46,8 +52,9 @@ fn main() {
     }
     drop(engine);
     println!(
-        "{} packets, {} bytes in 3 s; speech detected: {spoke}",
+        "{} packets, {} bytes in 3 s; speech detected: {spoke}; {:.1} s of sound asked for by the speakers",
         packets.load(Ordering::Relaxed),
-        bytes.load(Ordering::Relaxed)
+        bytes.load(Ordering::Relaxed),
+        asked.load(Ordering::Relaxed) as f32 / tincan_audio::RATE as f32
     );
 }

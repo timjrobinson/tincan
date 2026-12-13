@@ -166,6 +166,8 @@ pub fn run() {
             tray::show(app);
         }
         if let RunEvent::Exit = event {
+            // The microphone and speakers first, so that nothing is recorded past here.
+            voice::stop(app);
             if let Some(node) = app.try_state::<Node>() {
                 tauri::async_runtime::block_on(node.shutdown());
             }
