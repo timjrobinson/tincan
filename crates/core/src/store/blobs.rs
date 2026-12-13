@@ -272,6 +272,6 @@ mod tests {
         let (theirs, ours) = ([4u8; 32], [5u8; 32]);
         store.put_blob_ref(&a, blob(ours, true, true, 1)).unwrap();
         store.put_blob_ref(&a, blob(theirs, true, false, 9)).unwrap();
-        assert_eq!(store.oldest_blobs(1).unwrap(), [(theirs, 10)]);
+        assert_eq!(store.oldest_blobs(2).unwrap(), [(other, 3), (theirs, 10)]);
     }
 }
