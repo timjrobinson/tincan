@@ -822,8 +822,9 @@ the mixer; the mixer plays the 8 most recent speakers at most.
   seven data-saver devices as a partial mesh, with voice presence and audio across it.
   `password.rs`. `screen.rs` (`showing_a_screen`): who may watch, key frames first, a
   viewer who falls behind, stopping. Add to them when changing the protocol or the reducer.
-- Core unit tests sit beside what they test (the reducer, decoders of old wire forms,
-  settings, the vault, error codes).
+- Core unit tests sit beside what they test: the reducer, decoders of old wire forms,
+  random bytes into every decoder and the picture-header reader, settings, the vault,
+  error codes, and a write the database refuses leaving nothing behind.
 - `crates/audio` unit tests cover: the codec round trip with a lost packet, recovery of a
   lost frame from the next packet, DTX; the mixer (restart after rejoin, late and repeated
   packets, silence not filled in, trimming, per-speaker gain, the eight-speaker cut-off,
@@ -846,10 +847,9 @@ the mixer; the mixer plays the 8 most recent speakers at most.
   pins the key picture for four IDs. Not covered: Composer, Lightbox, Lock, anything
   Tauri-only.
 - `crates/devserver` has one test: which Host and Origin headers are answered.
-- Wanted and not written: a crash in the middle of `apply_batch` (that memory is rebuilt
-  and nothing half-applied stays), the reducer fed one set of events in every order,
-  random bytes into every wire decoder and `image_dimensions`, a room created on a linked
-  device.
+- Wanted and not written: the reducer fed one set of events in every order, a room
+  created on a linked device, a failed write of events that came from a peer (the local
+  case is `a_failed_write_leaves_no_trace` in `node/log.rs`).
 - Since the codebase was restructured the desktop app has only been compiled (`cargo clippy -p
   tincan`), not run: voice through the new audio session, streaming through the new video
   crate and the reworked shell are checked by their unit tests, `mic-check` and

@@ -674,3 +674,51 @@ const EVENT_BATCH: usize = 100;
 const STUCK_RETRY: Duration = Duration::from_secs(600);
 /// How long a member's word about what it holds of our own log keeps us from writing.
 const OWN_CLAIM_TTL: Duration = Duration::from_secs(30);
+
+#[cfg(test)]
+mod tests {
+    use crate::{parse_room, Config, MemoryLookup, NetMode, Node};
+
+    /// A write the database refuses leaves nothing behind: not in the store, and not in
+    /// the state held in memory, which would otherwise have used up a sequence number that
+    /// was never written.
+    #[tokio::test]
+    async fn a_failed_write_leaves_no_trace() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = Node::spawn(Config {
+            data_dir: dir.path().to_path_buf(),
+            net: NetMode::Local(MemoryLookup::new()),
+            data_saver: false,
+            password: None,
+        })
+        .await
+        .unwrap();
+        node.set_name("alice").unwrap();
+        let view = node.create_room("den").await.unwrap();
+        let (id, channel) = (parse_room(&view.id).unwrap(), view.channels[0].id);
+        let room = node.0.room(&id).unwrap();
+        let texts = || -> Vec<String> {
+            let page = node.messages(&id, channel, None, 50).unwrap();
+            page.into_iter()
+                .filter(|m| m.kind == crate::MessageKind::Text)
+                .map(|m| m.text)
+                .collect()
+        };
+        node.send_message(&id, channel, "one").unwrap();
+        let seq = || node.0.own_seq(&room).unwrap();
+        let before = seq();
+
+        // The event goes in, then its message cannot: the whole write is undone.
+        node.0.store.lock().unwrap().break_table("messages");
+        assert!(node.send_message(&id, channel, "lost").is_err());
+        node.0.store.lock().unwrap().mend_table("messages");
+        assert_eq!(seq(), before);
+        assert_eq!(texts(), ["one"]);
+
+        // And the next one takes the number the lost one would have had.
+        node.send_message(&id, channel, "two").unwrap();
+        assert_eq!(seq(), before + 1);
+        assert_eq!(texts(), ["one", "two"]);
+        node.shutdown().await;
+    }
+}
