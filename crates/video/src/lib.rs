@@ -1,32 +1,35 @@
 //! Showing a screen: reading it, scaling it, encoding it as H.264. No network: the frames
 //! are handed to whoever started the stream.
+//!
+//! - `picture`: the two forms a picture takes (`Frame` as the screen is read, `Planes` as
+//!   an encoder takes it), each only made through a constructor that checks it.
+//! - `convert`: from one to the other, scaled down on the way.
+//! - `encode`: H.264, on the graphics card where it has an encoder that works, otherwise
+//!   in software (feature `codec`; the cards alone are `card`).
+//! - `capture`, `detect`: reading a screen, noticing a game in full screen (feature
+//!   `device`).
+//! - `stream`: the thread that does all of it while someone watches.
+//! - `error`: what can go wrong, by what the caller can do about it.
 
 pub mod convert;
+mod error;
+mod picture;
+mod pool;
 
-#[cfg(feature = "codec")]
-pub mod codec;
+pub use error::{Error, Result};
+pub use picture::{Frame, Planes};
+
 #[cfg(any(feature = "codec", feature = "card"))]
-mod encoded;
-
-// The graphics cards' encoders. NVIDIA's is reached the same way on Linux and Windows;
-// AMD's through VA-API on Linux and AMD's own library on Windows.
-#[cfg(feature = "card")]
-#[cfg_attr(not(all(any(target_os = "linux", windows), target_pointer_width = "64")), path = "absent.rs")]
-mod nvenc;
-#[cfg(all(feature = "card", any(target_os = "linux", windows), target_pointer_width = "64"))]
-#[cfg_attr(target_os = "linux", path = "vaapi/mod.rs")]
-#[cfg_attr(windows, path = "amf/mod.rs")]
-mod amd;
-#[cfg(all(feature = "card", not(all(any(target_os = "linux", windows), target_pointer_width = "64"))))]
-#[cfg_attr(not(feature = "codec"), allow(unused_imports))]
-use nvenc as amd;
-#[cfg(all(feature = "card", any(target_os = "linux", windows), target_pointer_width = "64"))]
-mod check;
+pub mod encode;
 
 #[cfg(feature = "device")]
-mod screen;
+mod capture;
 #[cfg(feature = "device")]
-pub use screen::{sources, supported, Capturer, Detector, Frame, Game, Source};
+mod detect;
+#[cfg(feature = "device")]
+pub use capture::{open, sources, supported, Screen, Source};
+#[cfg(feature = "device")]
+pub use detect::{Detector, Game};
 
 #[cfg(all(feature = "codec", feature = "device"))]
 mod stream;

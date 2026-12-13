@@ -9,8 +9,10 @@
 //! and so what drivers are tried with.
 //!
 //! **Written without an AMD or Intel card to run it on.** So nothing here is trusted
-//! until `available` has had it encode a few pictures and our own decoder has read them
-//! back (`check`): a driver this goes wrong with gets the software encoder.
+//! until `problem` has had it encode a few pictures and our own decoder has read them
+//! back (`probe`): a driver this goes wrong with gets the software encoder. A computer
+//! can have more than one card (`/dev/dri/renderD*`): each is checked in turn, and the
+//! first that passes is the one used.
 
 // Without `codec` nothing uses this: it is then only being type-checked.
 #![cfg_attr(not(feature = "codec"), allow(dead_code))]
@@ -19,10 +21,12 @@ mod headers;
 mod sys;
 
 use std::{
+    collections::VecDeque,
     ffi::{c_char, c_int, c_uint, c_void},
     fs::File,
     mem::{size_of, zeroed},
     os::fd::AsRawFd,
+    path::{Path, PathBuf},
     ptr, slice,
     sync::OnceLock,
 };
@@ -31,10 +35,8 @@ use anyhow::{anyhow, bail, Result};
 use libloading::Library;
 
 use self::headers::{Shape, FRAME_NUM_BITS, MV_LENGTH};
-use crate::{
-    convert::Planes,
-    encoded::{bitrate_for, level_for, Card, Encoded},
-};
+use super::{bitrate_for, holds_key_frame, level_for, loader, probe, Backend, Input, Meta};
+use crate::picture::Planes;
 
 type Display = sys::VADisplay;
 type Id = c_uint;
@@ -92,17 +94,15 @@ struct Lib {
 
 fn lib() -> Result<&'static Lib> {
     static LIB: OnceLock<std::result::Result<Lib, String>> = OnceLock::new();
-    LIB.get_or_init(|| load().map_err(|err| format!("{err:#}")))
-        .as_ref()
-        .map_err(|err| anyhow!("{err}"))
+    loader::once(&LIB, load)
 }
 
 fn load() -> Result<Lib> {
     // SAFETY: the system's own libva, loaded by name from the library path, and the
     // symbols have the signatures its header gives.
     unsafe {
-        let va = Library::new("libva.so.2").map_err(|_| anyhow!("no VA-API on this computer"))?;
-        let drm = Library::new("libva-drm.so.2").map_err(|_| anyhow!("no VA-API on this computer"))?;
+        let va = loader::open("libva.so.2").map_err(|_| anyhow!("no VA-API on this computer"))?;
+        let drm = loader::open("libva-drm.so.2").map_err(|_| anyhow!("no VA-API on this computer"))?;
         Ok(Lib {
             get_display: *drm.get(b"vaGetDisplayDRM\0")?,
             set_error_callback: *va.get(b"vaSetErrorCallback\0")?,
@@ -138,14 +138,41 @@ fn load() -> Result<Lib> {
 /// libva writes what it is doing to the terminal unless given somewhere else to say it.
 unsafe extern "C" fn quiet(_: *mut c_void, _: *const c_char) {}
 
+/// The graphics cards there are to ask, as the devices programs render through.
+fn nodes() -> Vec<PathBuf> {
+    (128..136)
+        .map(|number| PathBuf::from(format!("/dev/dri/renderD{number}")))
+        .filter(|node| node.exists())
+        .collect()
+}
+
+/// The card whose encoder passed its check, or what was wrong with each. Found out by
+/// trying, the first time this is asked.
+fn chosen() -> &'static std::result::Result<PathBuf, String> {
+    static CHOSEN: OnceLock<std::result::Result<PathBuf, String>> = OnceLock::new();
+    CHOSEN.get_or_init(|| {
+        lib().map_err(|err| format!("{err:#}"))?;
+        let mut problems = Vec::new();
+        for node in nodes() {
+            let name = format!("vaapi:{}", node.display());
+            let on = node.clone();
+            let make = move |w, h, fps| Ok(Box::new(Encoder::on(&on, w, h, fps)?) as Box<dyn Backend>);
+            match probe::problem(&name, make) {
+                None => return Ok(node),
+                Some(problem) => problems.push(format!("{}: {problem}", node.display())),
+            }
+        }
+        if problems.is_empty() {
+            return Err("no graphics card here".into());
+        }
+        Err(problems.join("; "))
+    })
+}
+
 /// What keeps this computer from encoding this way, if anything does: no such card or
-/// driver, or one whose output our decoder cannot read. Found out by trying, the first
-/// time this is asked.
-pub fn problem() -> Option<&'static str> {
-    static PROBLEM: OnceLock<Option<String>> = OnceLock::new();
-    PROBLEM
-        .get_or_init(|| crate::check::problem(Encoder::new))
-        .as_deref()
+/// driver, or none whose output our decoder can read.
+pub fn problem() -> Option<String> {
+    chosen().as_ref().err().cloned()
 }
 
 /// Turns a failure into an error that says which call it was.
@@ -161,7 +188,6 @@ fn ok(status: Status, what: &str) -> Result<()> {
 struct Pending {
     slot: usize,
     ts: u64,
-    key: bool,
 }
 
 pub struct Encoder {
@@ -190,19 +216,27 @@ pub struct Encoder {
     keys: u16,
     slot: usize,
     turn: usize,
-    pending: Option<Pending>,
-    overlapped: bool,
-    out: Vec<u8>,
+    /// Oldest first. Never more than the two there are inputs for.
+    pending: VecDeque<Pending>,
 }
 
 impl Encoder {
-    /// For pictures of one size, `fps` of them a second.
+    /// For pictures of one size, `fps` of them a second, on the card that passed its
+    /// check.
     pub fn new(width: usize, height: usize, fps: u32) -> Result<Self> {
-        if !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+        match chosen() {
+            Ok(node) => Self::on(node, width, height, fps),
+            Err(problem) => bail!("{problem}"),
+        }
+    }
+
+    /// As `new`, on a card of the caller's choosing.
+    fn on(node: &Path, width: usize, height: usize, fps: u32) -> Result<Self> {
+        if width < 2 || height < 2 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
             bail!("the picture has an odd size");
         }
         let lib = lib()?;
-        let (device, display, profile, entrypoint) = open(lib)?;
+        let (device, display, profile, entrypoint) = open(lib, node)?;
         let blocks = (width.div_ceil(16), height.div_ceil(16));
         let mut encoder = Self {
             lib,
@@ -228,9 +262,7 @@ impl Encoder {
             keys: 0,
             slot: 0,
             turn: 0,
-            pending: None,
-            overlapped: false,
-            out: Vec::new(),
+            pending: VecDeque::new(),
         };
         // From here `Drop` gives back whatever has been made.
         encoder.start(profile.0, entrypoint)?;
@@ -326,49 +358,20 @@ impl Encoder {
         Ok(())
     }
 
-    /// From now on each call gives the result of the picture before, and what the caller
-    /// does between calls runs alongside the encoding. Turning it off only takes effect
-    /// while nothing is waiting to be collected.
-    pub fn set_overlapped(&mut self, overlapped: bool) {
-        self.overlapped = overlapped;
-    }
-
-    /// Encodes one picture taken `ts` microseconds after the first. `key` asks for one
-    /// that can be decoded without those before it; the first always is.
-    pub fn encode(&mut self, picture: &Planes, ts: u64, key: bool) -> Result<Option<Encoded<'_>>> {
-        if (picture.width, picture.height) != (self.shape.width, self.shape.height) {
-            bail!("the picture changed size");
-        }
-        let first = self.keys == 0;
-        let key = key || first || self.count >= KEY_EVERY;
-        let slot = self.slot;
-        self.slot ^= 1;
-        self.fill(self.inputs[slot], picture)?;
-        self.submit(slot, key)?;
-        let before = self.pending.replace(Pending { slot, ts, key });
-        match before {
-            Some(before) => self.collect(before),
-            None if self.overlapped => Ok(None),
-            None => {
-                let now = self.pending.take().expect("just put there");
-                self.collect(now)
-            }
-        }
-    }
-
     /// Copies a picture into a surface, as NV12: the two colour planes woven into one.
     fn fill(&mut self, surface: Id, picture: &Planes) -> Result<()> {
         let (lib, display) = (self.lib, self.display);
         let (wide, high) = (self.shape.blocks.0 * 16, self.shape.blocks.1 * 16);
+        // The surface seen as an image, where the driver allows that; otherwise an
+        // image of our own, made once and kept, that is copied over afterwards.
         let mut derived: sys::VAImage = unsafe { zeroed() };
-        let image = match self.image {
-            Some(image) => image,
+        let (image, _borrowed) = match self.image {
+            Some(image) => (image, None),
             None => {
                 if unsafe { (lib.derive_image)(display, surface, &mut derived) } == sys::VA_STATUS_SUCCESS as Status {
-                    derived
+                    // Given back when this function ends, however it ends.
+                    (derived, Some(Image(lib, display, derived.image_id)))
                 } else {
-                    // Some drivers only let a surface be written to through an image of
-                    // its own: made once and kept.
                     let mut format: sys::VAImageFormat = unsafe { zeroed() };
                     format.fourcc = sys::VA_FOURCC_NV12;
                     format.byte_order = LSB_FIRST;
@@ -379,74 +382,52 @@ impl Encoder {
                         "vaCreateImage",
                     )?;
                     self.image = Some(image);
-                    image
+                    (image, None)
                 }
             }
         };
         let kept = self.image.is_some();
-        let release = |lib: &Lib| {
-            if !kept {
-                unsafe { (lib.destroy_image)(display, image.image_id) };
-            }
-        };
         let (rows, columns) = (image.height as usize, image.width as usize);
         let (pitches, offsets) = (image.pitches.map(|p| p as usize), image.offsets.map(|o| o as usize));
-        let fits = image.format.fourcc == sys::VA_FOURCC_NV12
+        let size = image.data_size as usize;
+        // NV12 is the brightness, then the colour: the second plane starts after the
+        // first, and both lie inside what the driver says the image holds. What each
+        // plane has to hold is checked by `write_nv12` against the slices it is given.
+        let laid_out = image.format.fourcc == sys::VA_FOURCC_NV12
             && image.num_planes >= 2
-            && columns >= picture.width
-            && rows >= picture.height
-            && pitches[0] >= columns
-            && pitches[1] >= columns
-            && offsets[0] + pitches[0] * rows <= image.data_size as usize
-            && offsets[1] + pitches[1] * (rows / 2) <= image.data_size as usize;
-        if !fits {
-            release(lib);
+            && offsets[0] <= offsets[1]
+            && offsets[1] <= size;
+        if !laid_out {
             bail!("the graphics card wants its pictures in a form this cannot make");
         }
-        let mut mapped = ptr::null_mut();
-        if let Err(err) = ok(unsafe { (lib.map_buffer)(display, image.buf, &mut mapped) }, "vaMapBuffer") {
-            release(lib);
-            return Err(err);
-        }
-        // SAFETY: the driver has mapped `data_size` bytes there until `unmap_buffer`, and
-        // the checks above keep every row written inside them.
-        let data = unsafe { slice::from_raw_parts_mut(mapped.cast::<u8>(), image.data_size as usize) };
-        let (w, h) = (picture.width, picture.height);
-        // What lies beyond the picture, up to whole blocks, repeats its edge: it is
-        // encoded too, and anything else there would cost bits.
-        for row in 0..rows {
-            let from = &picture.y[row.min(h - 1) * w..][..w];
-            let to = &mut data[offsets[0] + row * pitches[0]..][..columns];
-            to[..w].copy_from_slice(from);
-            to[w..].fill(from[w - 1]);
-        }
-        for row in 0..rows / 2 {
-            let at = row.min(h / 2 - 1) * (w / 2);
-            let (u, v) = (&picture.u[at..][..w / 2], &picture.v[at..][..w / 2]);
-            let to = &mut data[offsets[1] + row * pitches[1]..][..columns & !1];
-            for (i, pair) in to.chunks_exact_mut(2).enumerate() {
-                let x = i.min(w / 2 - 1);
-                pair[0] = u[x];
-                pair[1] = v[x];
+        let written = {
+            let mut mapped = ptr::null_mut();
+            ok(unsafe { (lib.map_buffer)(display, image.buf, &mut mapped) }, "vaMapBuffer")?;
+            // Unmapped when this block ends, however it ends.
+            let _mapped = Mapped(lib, display, image.buf);
+            if mapped.is_null() {
+                bail!("the graphics card gave no memory for the picture");
             }
-        }
-        let unmapped = ok(unsafe { (lib.unmap_buffer)(display, image.buf) }, "vaUnmapBuffer");
-        let put = if kept {
+            // SAFETY: the driver has mapped `data_size` bytes there until the buffer is
+            // unmapped, which is after `data` is last used.
+            let data = unsafe { slice::from_raw_parts_mut(mapped.cast::<u8>(), size) };
+            let (luma, chroma) = data.split_at_mut(offsets[1]);
+            picture.write_nv12(&mut luma[offsets[0]..], pitches[0], chroma, pitches[1], columns, rows)
+        };
+        written?;
+        if kept {
             let (wide, high) = (columns as c_uint, rows as c_uint);
             ok(
                 unsafe { (lib.put_image)(display, surface, image.image_id, 0, 0, wide, high, 0, 0, wide, high) },
                 "vaPutImage",
-            )
-        } else {
-            Ok(())
-        };
-        release(lib);
-        unmapped.and(put)
+            )?;
+        }
+        Ok(())
     }
 
     /// Hands the picture in `inputs[slot]` to the encoder with everything that describes
     /// it, and returns without waiting for the result.
-    fn submit(&mut self, slot: usize, key: bool) -> Result<()> {
+    fn hand_over(&mut self, slot: usize, key: bool) -> Result<()> {
         if key {
             self.count = 0;
             self.keys = self.keys.wrapping_add(1).max(1);
@@ -603,45 +584,87 @@ impl Encoder {
         Ok(())
     }
 
-    /// Waits for a picture handed over earlier and copies out what became of it.
-    fn collect(&mut self, picture: Pending) -> Result<Option<Encoded<'_>>> {
+}
+
+impl Backend for Encoder {
+    fn name(&self) -> &'static str {
+        "VA-API: AMD or Intel"
+    }
+
+    /// Returns once the card has the picture, without waiting for it to be encoded.
+    fn submit(&mut self, picture: Input<'_>, ts: u64, key: bool) -> Result<()> {
+        let Input::Planes(picture) = picture else {
+            bail!("this encoder takes planes");
+        };
+        if (picture.width(), picture.height()) != (self.shape.width, self.shape.height) {
+            bail!("the picture changed size");
+        }
+        if self.pending.len() >= self.inputs.len() {
+            bail!("the graphics card's encoder was handed more than it has room for");
+        }
+        let key = key || self.keys == 0 || self.count >= KEY_EVERY;
+        let slot = self.slot;
+        self.slot ^= 1;
+        self.fill(self.inputs[slot], picture)?;
+        self.hand_over(slot, key)?;
+        self.pending.push_back(Pending { slot, ts });
+        Ok(())
+    }
+
+    /// Waits for the oldest picture handed over and copies out what became of it.
+    fn collect(&mut self, out: &mut Vec<u8>) -> Result<Option<Meta>> {
         let (lib, display) = (self.lib, self.display);
+        let picture = self.pending.pop_front().ok_or_else(|| anyhow!("nothing was handed over"))?;
         ok(unsafe { (lib.sync_surface)(display, self.inputs[picture.slot]) }, "vaSyncSurface")?;
         let coded = self.coded[picture.slot];
-        let mut mapped = ptr::null_mut();
-        ok(unsafe { (lib.map_buffer)(display, coded, &mut mapped) }, "vaMapBuffer")?;
-        self.out.clear();
-        let mut segment = mapped.cast::<sys::VACodedBufferSegment>();
-        // SAFETY: mapped, a coded buffer is a chain of these, each saying where its bytes
-        // are and how many, valid until it is unmapped.
-        unsafe {
-            while !segment.is_null() {
-                let part = &*segment;
-                if !part.buf.is_null() {
-                    self.out.extend_from_slice(slice::from_raw_parts(part.buf.cast::<u8>(), part.size as usize));
+        out.clear();
+        {
+            let mut mapped = ptr::null_mut();
+            ok(unsafe { (lib.map_buffer)(display, coded, &mut mapped) }, "vaMapBuffer")?;
+            // Unmapped when this block ends.
+            let _mapped = Mapped(lib, display, coded);
+            let mut segment = mapped.cast::<sys::VACodedBufferSegment>();
+            // SAFETY: mapped, a coded buffer is a chain of these, each saying where its
+            // bytes are and how many, valid until it is unmapped.
+            unsafe {
+                while !segment.is_null() {
+                    let part = &*segment;
+                    if !part.buf.is_null() {
+                        out.extend_from_slice(slice::from_raw_parts(part.buf.cast::<u8>(), part.size as usize));
+                    }
+                    segment = part.next.cast();
                 }
-                segment = part.next.cast();
             }
         }
-        ok(unsafe { (lib.unmap_buffer)(display, coded) }, "vaUnmapBuffer")?;
-        if self.out.is_empty() {
+        if out.is_empty() {
             return Ok(None);
         }
-        Ok(Some(Encoded {
-            key: picture.key,
+        // Going by what came out, not by what was asked for: a driver that makes
+        // something else than it was told is then found out by its check.
+        Ok(Some(Meta {
+            key: holds_key_frame(out),
             ts: picture.ts,
-            data: &self.out,
         }))
     }
 }
 
-impl Card for Encoder {
-    fn encode(&mut self, picture: &Planes, ts: u64, key: bool) -> Result<Option<Encoded<'_>>> {
-        Encoder::encode(self, picture, ts, key)
-    }
+/// A buffer mapped into memory, unmapped again when this goes.
+struct Mapped(&'static Lib, Display, Id);
 
-    fn set_overlapped(&mut self, overlapped: bool) {
-        Encoder::set_overlapped(self, overlapped);
+impl Drop for Mapped {
+    fn drop(&mut self) {
+        // SAFETY: mapped by whoever made this, and not used after.
+        unsafe { (self.0.unmap_buffer)(self.1, self.2) };
+    }
+}
+
+/// An image the driver lent for one picture, given back when this goes.
+struct Image(&'static Lib, Display, Id);
+
+impl Drop for Image {
+    fn drop(&mut self) {
+        // SAFETY: derived by whoever made this, and not used after.
+        unsafe { (self.0.destroy_image)(self.1, self.2) };
     }
 }
 
@@ -651,7 +674,7 @@ impl Drop for Encoder {
         // SAFETY: each is something this encoder made and has not given back; the
         // display goes last, and takes with it anything a failed start left behind.
         unsafe {
-            if let Some(pending) = self.pending.take() {
+            for pending in self.pending.drain(..) {
                 (lib.sync_surface)(display, self.inputs[pending.slot]);
             }
             if let Some(image) = self.image.take() {
@@ -732,41 +755,41 @@ impl Drop for Buffers {
     }
 }
 
-/// Looks through the computer's graphics cards for one whose driver encodes H.264, and
-/// says with which profile and by which of the driver's two ways in.
-fn open(lib: &'static Lib) -> Result<(File, Display, (sys::VAProfile, u8), sys::VAEntrypoint)> {
-    for number in 128..136 {
-        let Ok(device) = File::options().read(true).write(true).open(format!("/dev/dri/renderD{number}")) else {
-            continue;
-        };
-        // SAFETY: the descriptor is open and stays so for as long as the display, which
-        // is closed again here unless it is the one returned.
-        unsafe {
-            let display = (lib.get_display)(device.as_raw_fd());
-            if display.is_null() {
-                continue;
-            }
-            (lib.set_error_callback)(display, Some(quiet), ptr::null_mut());
-            (lib.set_info_callback)(display, Some(quiet), ptr::null_mut());
-            let (mut major, mut minor) = (0, 0);
-            if (lib.initialize)(display, &mut major, &mut minor) == sys::VA_STATUS_SUCCESS as Status {
-                let mut entrypoints = vec![0; (lib.max_entrypoints)(display).max(1) as usize];
-                for profile in PROFILES {
-                    let mut count = 0;
-                    let status = (lib.query_entrypoints)(display, profile.0, entrypoints.as_mut_ptr(), &mut count);
-                    if status != sys::VA_STATUS_SUCCESS as Status {
-                        continue;
-                    }
-                    let offered = &entrypoints[..(count.max(0) as usize).min(entrypoints.len())];
-                    for entrypoint in [sys::VAEntrypointEncSlice, sys::VAEntrypointEncSliceLP] {
-                        if offered.contains(&entrypoint) {
-                            return Ok((device, display, profile, entrypoint));
-                        }
+/// Opens one graphics card and says with which profile, and by which of the driver's
+/// two ways in, it encodes H.264.
+fn open(lib: &'static Lib, node: &Path) -> Result<(File, Display, (sys::VAProfile, u8), sys::VAEntrypoint)> {
+    let device = File::options()
+        .read(true)
+        .write(true)
+        .open(node)
+        .map_err(|err| anyhow!("the graphics card could not be opened: {err}"))?;
+    // SAFETY: the descriptor is open and stays so for as long as the display, which
+    // is closed again here unless it is the one returned.
+    unsafe {
+        let display = (lib.get_display)(device.as_raw_fd());
+        if display.is_null() {
+            bail!("the graphics card has no VA-API");
+        }
+        (lib.set_error_callback)(display, Some(quiet), ptr::null_mut());
+        (lib.set_info_callback)(display, Some(quiet), ptr::null_mut());
+        let (mut major, mut minor) = (0, 0);
+        if (lib.initialize)(display, &mut major, &mut minor) == sys::VA_STATUS_SUCCESS as Status {
+            let mut entrypoints = vec![0; (lib.max_entrypoints)(display).max(1) as usize];
+            for profile in PROFILES {
+                let mut count = 0;
+                let status = (lib.query_entrypoints)(display, profile.0, entrypoints.as_mut_ptr(), &mut count);
+                if status != sys::VA_STATUS_SUCCESS as Status {
+                    continue;
+                }
+                let offered = &entrypoints[..(count.max(0) as usize).min(entrypoints.len())];
+                for entrypoint in [sys::VAEntrypointEncSlice, sys::VAEntrypointEncSliceLP] {
+                    if offered.contains(&entrypoint) {
+                        return Ok((device, display, profile, entrypoint));
                     }
                 }
             }
-            (lib.terminate)(display);
         }
+        (lib.terminate)(display);
     }
-    bail!("no graphics card here encodes H.264 through VA-API")
+    bail!("the graphics card does not encode H.264 through VA-API")
 }

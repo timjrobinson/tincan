@@ -8,7 +8,7 @@
 //! put into surfaces in ordinary memory as NV12, results asked for until one is there.
 //!
 //! **Written on Linux and never run.** So nothing here is trusted until `problem` has
-//! had it encode a few pictures and our own decoder has read them back (`check`): a
+//! had it encode a few pictures and our own decoder has read them back (`probe`): a
 //! driver this goes wrong with gets the software encoder.
 
 // Without `codec` nothing uses this: it is then only being type-checked.
@@ -28,10 +28,8 @@ use std::{
 use anyhow::{anyhow, bail, Result};
 use libloading::Library;
 
-use crate::{
-    convert::Planes,
-    encoded::{bitrate_for, level_for, Card, Encoded},
-};
+use super::{bitrate_for, level_for, loader, probe, Backend, Input, Meta};
+use crate::picture::Planes;
 
 const LIBRARY: &str = "amfrt64.dll";
 /// The version of the interface this was written to, as `AMF_FULL_VERSION` works it out.
@@ -75,16 +73,14 @@ unsafe impl Sync for Lib {}
 
 fn lib() -> Result<&'static Lib> {
     static LIB: OnceLock<std::result::Result<Lib, String>> = OnceLock::new();
-    LIB.get_or_init(|| load().map_err(|err| format!("{err:#}")))
-        .as_ref()
-        .map_err(|err| anyhow!("{err}"))
+    loader::once(&LIB, load)
 }
 
 fn load() -> Result<Lib> {
-    // SAFETY: the driver's own library, loaded by name from the system's library path,
-    // and `AMFInit` has the signature its header gives.
+    // SAFETY: the driver's own library, loaded by name from the system's own folder
+    // (`loader::open`), and `AMFInit` has the signature its header gives.
     unsafe {
-        let library = Library::new(LIBRARY).map_err(|_| anyhow!("no AMD encoder on this computer"))?;
+        let library = loader::open(LIBRARY).map_err(|_| anyhow!("no AMD encoder on this computer"))?;
         let init: unsafe extern "C" fn(u64, *mut *mut sys::AMFFactory) -> sys::AMF_RESULT = *library.get(b"AMFInit\0")?;
         let mut factory = ptr::null_mut();
         if init(VERSION, &mut factory) != sys::AMF_OK || factory.is_null() {
@@ -100,11 +96,21 @@ fn load() -> Result<Lib> {
 /// What keeps this computer from encoding this way, if anything does: no such card or
 /// driver, or one whose output our decoder cannot read. Found out by trying, the first
 /// time this is asked.
-pub fn problem() -> Option<&'static str> {
+pub fn problem() -> Option<String> {
     static PROBLEM: OnceLock<Option<String>> = OnceLock::new();
     PROBLEM
-        .get_or_init(|| crate::check::problem(Encoder::new))
-        .as_deref()
+        .get_or_init(|| {
+            if let Err(err) = lib() {
+                return Some(format!("{err:#}"));
+            }
+            probe::problem("amf", |w, h, fps| Ok(Box::new(Encoder::new(w, h, fps)?) as Box<dyn Backend>))
+        })
+        .clone()
+}
+
+/// A size as AMF gives one: nothing, if it is not a size at all.
+fn size(value: sys::amf_int32) -> usize {
+    usize::try_from(value).unwrap_or(0)
 }
 
 /// Calls a function of one of AMF's objects through its table.
@@ -156,16 +162,12 @@ pub struct Encoder {
     context: *mut sys::AMFContext,
     encoder: *mut sys::AMFComponent,
     size: (usize, usize),
-    /// How many pictures have been handed over whose results have not been collected.
-    pending: usize,
-    overlapped: bool,
-    out: Vec<u8>,
 }
 
 impl Encoder {
     /// For pictures of one size, `fps` of them a second.
     pub fn new(width: usize, height: usize, fps: u32) -> Result<Self> {
-        if !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+        if width < 2 || height < 2 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
             bail!("the picture has an odd size");
         }
         let lib = lib()?;
@@ -173,18 +175,23 @@ impl Encoder {
             context: ptr::null_mut(),
             encoder: ptr::null_mut(),
             size: (width, height),
-            pending: 0,
-            overlapped: false,
-            out: Vec::new(),
         };
-        // From here `Drop` gives back whatever has been made.
+        // From here `Drop` gives back whatever has been made. A call that says it
+        // worked and gives nothing is a failure all the same: every use of what it
+        // gave goes through that pointer.
         ok(call!(lib.factory, CreateContext(&mut encoder.context)), "CreateContext")?;
+        if encoder.context.is_null() {
+            bail!("the AMD encoder gave no context");
+        }
         ok(call!(encoder.context, InitDX11(ptr::null_mut(), sys::AMF_DX11_0)), "InitDX11")?;
         let name = wide("AMFVideoEncoderVCE_AVC");
         ok(
             call!(lib.factory, CreateComponent(encoder.context, name.as_ptr(), &mut encoder.encoder)),
             "CreateComponent",
         )?;
+        if encoder.encoder.is_null() {
+            bail!("the AMD encoder gave no encoder");
+        }
 
         let bitrate = bitrate_for(width, height, fps) as i64;
         let blocks = width.div_ceil(16) * height.div_ceil(16) * fps as usize;
@@ -254,39 +261,6 @@ impl Encoder {
         Ok(encoder)
     }
 
-    /// From now on each call gives the result of the picture before, and what the caller
-    /// does between calls runs alongside the encoding. Turning it off only takes effect
-    /// while nothing is waiting to be collected.
-    pub fn set_overlapped(&mut self, overlapped: bool) {
-        self.overlapped = overlapped;
-    }
-
-    /// Encodes one picture taken `ts` microseconds after the first. `key` asks for one
-    /// that can be decoded without those before it; the first always is.
-    pub fn encode(&mut self, picture: &Planes, ts: u64, key: bool) -> Result<Option<Encoded<'_>>> {
-        if (picture.width, picture.height) != self.size {
-            bail!("the picture changed size");
-        }
-        let (w, h) = self.size;
-        let mut surface: *mut sys::AMFSurface = ptr::null_mut();
-        ok(
-            call!(
-                self.context,
-                AllocSurface(sys::AMF_MEMORY_HOST, sys::AMF_SURFACE_NV12, w as i32, h as i32, &mut surface)
-            ),
-            "AllocSurface",
-        )?;
-        let handed = self.hand_over(surface, picture, ts, key);
-        // The encoder keeps its own hold on a surface it has taken.
-        call!(surface, Release());
-        handed?;
-        self.pending += 1;
-        if self.overlapped && self.pending == 1 {
-            return Ok(None);
-        }
-        self.collect()
-    }
-
     /// Copies the picture into the surface, as NV12, and gives it to the encoder.
     fn hand_over(&mut self, surface: *mut sys::AMFSurface, picture: &Planes, ts: u64, key: bool) -> Result<()> {
         let (w, h) = self.size;
@@ -294,34 +268,37 @@ impl Encoder {
         if luma.is_null() || chroma.is_null() {
             bail!("the AMD encoder gave a surface without its planes");
         }
+        // A size or pitch that is not one (AMF counts in signed numbers) comes out as
+        // nothing here, and fails the checks below.
         let shape = |plane: *mut sys::AMFPlane| {
             (
                 call!(plane, GetNative()).cast::<u8>(),
-                call!(plane, GetHPitch()) as usize,
-                call!(plane, GetWidth()) as usize,
-                call!(plane, GetHeight()) as usize,
+                size(call!(plane, GetHPitch())),
+                size(call!(plane, GetWidth())),
+                size(call!(plane, GetHeight())),
             )
         };
         let (y, y_pitch, y_wide, y_high) = shape(luma);
         let (uv, uv_pitch, uv_wide, uv_high) = shape(chroma);
-        if y.is_null() || uv.is_null() || y_pitch < w || uv_pitch < w || y_wide < w || y_high < h || uv_wide < w / 2 || uv_high < h / 2 {
+        // The plane of colour is half as many rows of as many bytes: pairs of `u`, `v`.
+        let fits = !y.is_null()
+            && !uv.is_null()
+            && y_pitch >= w
+            && uv_pitch >= w
+            && y_wide >= w
+            && y_high >= h
+            && uv_wide >= w / 2
+            && uv_high >= h / 2;
+        let room = |pitch: usize, rows: usize| pitch.checked_mul(rows - 1)?.checked_add(w);
+        let (Some(y_room), Some(uv_room), true) = (room(y_pitch, h), room(uv_pitch, h / 2), fits) else {
             bail!("the AMD encoder wants its pictures in a form this cannot make");
-        }
-        // SAFETY: each plane is at least its height in rows, `pitch` bytes apart and at
-        // least as wide as what is written, as just checked.
-        unsafe {
-            for (row, from) in picture.y.chunks_exact(w).enumerate() {
-                slice::from_raw_parts_mut(y.add(row * y_pitch), w).copy_from_slice(from);
-            }
-            let rows = picture.u.chunks_exact(w / 2).zip(picture.v.chunks_exact(w / 2));
-            for (row, (u, v)) in rows.enumerate() {
-                let to = slice::from_raw_parts_mut(uv.add(row * uv_pitch), w);
-                for ((pair, u), v) in to.chunks_exact_mut(2).zip(u).zip(v) {
-                    pair[0] = *u;
-                    pair[1] = *v;
-                }
-            }
-        }
+        };
+        // SAFETY: each plane is at least as many rows as are written, `pitch` bytes
+        // apart and at least `w` bytes wide, as just checked, so each holds the bytes
+        // claimed here, and the two planes are different memory. `write_nv12` refuses
+        // to write outside the slices it is given.
+        let (luma, chroma) = unsafe { (slice::from_raw_parts_mut(y, y_room), slice::from_raw_parts_mut(uv, uv_room)) };
+        picture.write_nv12(luma, y_pitch, chroma, uv_pitch, w, h)?;
         call!(surface, SetPts(ts as i64));
         if key {
             let kind = int(sys::AMF_VIDEO_ENCODER_PICTURE_TYPE_IDR as i64);
@@ -342,8 +319,41 @@ impl Encoder {
         }
     }
 
+}
+
+impl Backend for Encoder {
+    fn name(&self) -> &'static str {
+        "AMD"
+    }
+
+    /// Returns once the encoder has the picture, without waiting for it to be encoded.
+    fn submit(&mut self, picture: Input<'_>, ts: u64, key: bool) -> Result<()> {
+        let Input::Planes(picture) = picture else {
+            bail!("this encoder takes planes");
+        };
+        if (picture.width(), picture.height()) != self.size {
+            bail!("the picture changed size");
+        }
+        let (w, h) = self.size;
+        let mut surface: *mut sys::AMFSurface = ptr::null_mut();
+        ok(
+            call!(
+                self.context,
+                AllocSurface(sys::AMF_MEMORY_HOST, sys::AMF_SURFACE_NV12, w as i32, h as i32, &mut surface)
+            ),
+            "AllocSurface",
+        )?;
+        if surface.is_null() {
+            bail!("the AMD encoder gave no surface");
+        }
+        let handed = self.hand_over(surface, picture, ts, key);
+        // The encoder keeps its own hold on a surface it has taken.
+        call!(surface, Release());
+        handed
+    }
+
     /// Waits for the oldest picture handed over and copies out what became of it.
-    fn collect(&mut self) -> Result<Option<Encoded<'_>>> {
+    fn collect(&mut self, out: &mut Vec<u8>) -> Result<Option<Meta>> {
         let started = Instant::now();
         let mut data: *mut sys::AMFData = ptr::null_mut();
         loop {
@@ -359,7 +369,6 @@ impl Encoder {
             }
             thread::sleep(Duration::from_millis(1));
         }
-        self.pending -= 1;
         let mut buffer: *mut sys::AMFBuffer = ptr::null_mut();
         let result = call!(data, QueryInterface(&BUFFER, ptr::from_mut(&mut buffer).cast::<*mut c_void>()));
         call!(data, Release());
@@ -368,36 +377,27 @@ impl Encoder {
             bail!("the AMD encoder gave a result with nothing in it");
         }
         let (bytes, length) = (call!(buffer, GetNative()).cast::<u8>(), call!(buffer, GetSize()));
-        self.out.clear();
+        out.clear();
         if !bytes.is_null() {
             // SAFETY: the buffer holds `length` bytes there until it is released.
-            self.out.extend_from_slice(unsafe { slice::from_raw_parts(bytes, length) });
+            out.extend_from_slice(unsafe { slice::from_raw_parts(bytes, length) });
         }
         let ts = call!(buffer, GetPts()) as u64;
         let name = wide("OutputDataType");
         let mut kind = int(-1);
-        call!(buffer, GetProperty(name.as_ptr(), &mut kind));
+        let answered = call!(buffer, GetProperty(name.as_ptr(), &mut kind));
         call!(buffer, Release());
-        if self.out.is_empty() {
+        if out.is_empty() {
             return Ok(None);
         }
-        // SAFETY: a number was put there, and a number is what the encoder puts there.
-        let key = unsafe { kind.__bindgen_anon_1.int64Value } == sys::AMF_VIDEO_ENCODER_OUTPUT_DATA_TYPE_IDR as i64;
-        Ok(Some(Encoded {
-            key,
-            ts,
-            data: &self.out,
-        }))
-    }
-}
-
-impl Card for Encoder {
-    fn encode(&mut self, picture: &Planes, ts: u64, key: bool) -> Result<Option<Encoded<'_>>> {
-        Encoder::encode(self, picture, ts, key)
-    }
-
-    fn set_overlapped(&mut self, overlapped: bool) {
-        Encoder::set_overlapped(self, overlapped);
+        // Only read as a number if the encoder answered, and answered with a number:
+        // otherwise the picture is taken for an ordinary one, and the check, which knows
+        // which pictures are key frames, fails the encoder.
+        let key = answered == sys::AMF_OK
+            && kind.type_ == sys::AMF_VARIANT_INT64
+            // SAFETY: the variant says a number is what it holds.
+            && unsafe { kind.__bindgen_anon_1.int64Value } == sys::AMF_VIDEO_ENCODER_OUTPUT_DATA_TYPE_IDR as i64;
+        Ok(Some(Meta { key, ts }))
     }
 }
 

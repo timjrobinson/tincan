@@ -1,8 +1,10 @@
-//! Where there is no way to read the screen yet: nothing to show, nothing noticed.
+//! Where there is no way to read the screen yet: nothing to show.
 
-use anyhow::{bail, Result};
-
-use super::{Frame, Game, Source};
+use super::Source;
+use crate::{
+    error::{Error, Result},
+    picture::Frame,
+};
 
 pub fn supported() -> bool {
     false
@@ -16,22 +18,12 @@ pub struct Capturer;
 
 impl Capturer {
     pub fn open(_source: &str) -> Result<Self> {
-        bail!("showing the screen is not built for this system yet")
-    }
-
-    pub fn frame(&mut self) -> Result<Frame<'_>> {
-        bail!("showing the screen is not built for this system yet")
+        Err(Error::unsupported("showing the screen is not built for this system yet"))
     }
 }
 
-pub struct Detector;
-
-impl Detector {
-    pub fn new() -> Result<Self> {
-        bail!("showing the screen is not built for this system yet")
-    }
-
-    pub fn poll(&mut self) -> Option<Game> {
-        None
+impl super::Screen for Capturer {
+    fn frame(&mut self) -> Result<Frame<'_>> {
+        Err(Error::unsupported("showing the screen is not built for this system yet"))
     }
 }
