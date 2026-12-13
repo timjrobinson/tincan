@@ -1,0 +1,269 @@
+/* The frame: the four columns, the rail of chatrooms, the screens shown instead of a
+   conversation, toasts, and how the side panels slide in on a narrow screen. */
+
+.shell {
+  display: grid;
+  grid-template-columns: 68px 244px minmax(0, 1fr) 232px;
+  height: 100%;
+}
+
+.shell.no-members {
+  grid-template-columns: 68px 244px minmax(0, 1fr);
+}
+
+@media (max-width: 860px) {
+  .shell {
+    grid-template-columns: 68px 220px minmax(0, 1fr);
+  }
+}
+
+/* Rail */
+
+.rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 0;
+  background: var(--bg-rail);
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.rail-btn {
+  position: relative;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: none;
+  border-radius: 14px;
+  background: hsl(var(--hue, 0) 30% 28%);
+  color: var(--tint-ink);
+  font-size: 15px;
+  font-weight: 650;
+  transition: border-radius 0.15s, box-shadow 0.15s;
+}
+
+.rail-btn:hover:not(:disabled) {
+  background: hsl(var(--hue, 0) 36% 34%);
+}
+
+.rail-btn.active {
+  background: hsl(var(--hue, 0) 42% 40%);
+  box-shadow: 0 0 0 2px var(--bg-rail), 0 0 0 4px var(--accent);
+}
+
+.rail-btn.waiting {
+  background: var(--bg-raise);
+  color: var(--muted);
+}
+
+.rail-btn.add {
+  background: none;
+  border: 1.5px dashed var(--line);
+  color: var(--muted);
+}
+
+.rail-btn.add:hover:not(:disabled) {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.rail-btn .dot,
+.rail-btn .badge {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  border: 2px solid var(--bg-rail);
+  border-radius: 999px;
+}
+
+.rail-btn .dot {
+  width: 13px;
+  height: 13px;
+  background: var(--text);
+}
+
+.rail-btn .badge {
+  min-width: 20px;
+  padding: 0 5px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rail-btn {
+    transition: none;
+  }
+}
+
+/* Centered states */
+
+.center,
+.splash {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 32px;
+  text-align: center;
+}
+
+.splash {
+  height: 100%;
+  background: var(--bg-side);
+}
+
+.center h1,
+.splash h1 {
+  margin-top: 6px;
+  font-size: 22px;
+}
+
+.center p,
+.splash p {
+  max-width: 44ch;
+  color: var(--muted);
+}
+
+.center button {
+  margin-top: 8px;
+}
+
+.welcome {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  width: min(420px, 100%);
+}
+
+.welcome form {
+  justify-self: stretch;
+  margin-top: 12px;
+  text-align: left;
+}
+
+.welcome > button.ghost {
+  font-weight: 500;
+}
+
+/* Toasts */
+
+.toasts {
+  position: fixed;
+  z-index: 20;
+  left: 50%;
+  bottom: 24px;
+  display: grid;
+  gap: 8px;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.toast {
+  max-width: 480px;
+  padding: 10px 16px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--danger);
+  border-radius: 8px;
+  background: var(--bg-raise);
+  box-shadow: var(--shadow);
+}
+
+.toast.info {
+  border-left-color: var(--ok);
+}
+
+/* Narrow windows and phones: the side panels slide in over the conversation. The
+   member list does so at 860px (members.css), the rail and sidebar at 700px. */
+
+.only-narrow,
+.only-mid,
+.pane-scrim {
+  display: none;
+}
+
+@media (max-width: 860px) {
+  .only-mid {
+    display: inline-flex;
+  }
+
+  .pane-scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 7;
+    display: block;
+    background: var(--scrim-pane);
+  }
+}
+
+@media (max-width: 700px) {
+
+  html,
+  body,
+  #root {
+    height: 100dvh;
+  }
+
+  .shell,
+  .shell.no-members {
+    grid-template-columns: minmax(0, 1fr);
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+      env(safe-area-inset-left);
+  }
+
+  .only-narrow {
+    display: inline-flex;
+  }
+
+  .only-narrow.floating {
+    position: fixed;
+    z-index: 3;
+    top: calc(8px + env(safe-area-inset-top));
+    left: 10px;
+  }
+
+  .rail,
+  .sidebar {
+    position: fixed;
+    z-index: 8;
+    top: 0;
+    bottom: 0;
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
+    transform: translateX(-360px);
+    transition: transform 0.18s ease;
+  }
+
+  .rail {
+    left: 0;
+    width: 68px;
+    padding-top: calc(12px + env(safe-area-inset-top));
+  }
+
+  .sidebar {
+    left: 68px;
+    width: min(272px, calc(100vw - 108px));
+  }
+
+  .show-nav .rail,
+  .show-nav .sidebar {
+    transform: none;
+  }
+
+  .toasts {
+    width: calc(100vw - 24px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rail,
+  .sidebar {
+    transition: none;
+  }
+}
