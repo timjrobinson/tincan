@@ -10,12 +10,18 @@
 // applied last, so nothing is lost and nothing stale stays.
 
 import { errorText, toApiError } from "../api/core";
-import type { AppState, CoreEvent, Room, Settings } from "../api/types";
+import type { AppState, CoreEvent, Game, MyVoice, Room, Settings } from "../api/types";
 import { createHistory } from "./history";
 import { initialState, type Deps, type Pane, type Result, type State, type Theme, type Toast } from "./model";
 import { createStore } from "./store";
 
 const TOAST_MS = 5000;
+/// A stream is not announced under a new name more often than this: every announcement
+/// goes to the whole voice channel.
+const RETITLE_MS = 15_000;
+/// How long after someone starts watching the encoder is asked about once more: it is
+/// started for the first viewer and takes a moment to say what it is.
+const ENCODER_MS = 2000;
 
 export type App = ReturnType<typeof createApp>;
 
@@ -85,12 +91,92 @@ export function createApp(deps: Deps) {
     if (get().watching) set({ watching: null });
   }
 
+  /// Counts the `game` events. What a `stream_info` answers about the game is older than
+  /// any event that came in while it was on its way.
+  let gameEvents = 0;
+
   async function loadScreens() {
+    const before = gameEvents;
     try {
-      set({ screens: await deps.shell.streamInfo() });
+      const info = await deps.shell.streamInfo();
+      const showing = (get().voice?.stream ?? null) !== null;
+      set({
+        screens: {
+          ...info,
+          game: gameEvents === before ? info.game : get().screens.game,
+          encoding: showing ? (info.encoding ?? null) : null,
+        },
+      });
+      // After a reload of the window: the stream it finds running may be a game's.
+      const game = get().screens.game;
+      if (!fromGame && game && get().voice?.stream === game.title) fromGame = game;
+      followGame();
     } catch {
       // Nothing to show with, then.
     }
+  }
+
+  // A stream started from the offer of a game carries the game's name. The stream is of
+  // the whole screen and outlives the game, so the name is kept true here: when the game
+  // is gone the stream is announced again as a plain screen, and when its window is
+  // called something else, under that. Announcing again cuts off whoever is watching
+  // (they have to ask again), so a mere change of name waits until nobody is; a game
+  // that has gone does not, since what they would go on seeing under its name is not it.
+
+  /// The game our stream was started from, as it was last announced.
+  let fromGame: Game | null = null;
+  let retitledAt = -RETITLE_MS;
+  let retitleQueued = false;
+
+  function followGame() {
+    const voice = get().voice;
+    const from = fromGame;
+    if (!voice || voice.stream === null || !from) return;
+    const game = get().screens.game;
+    const now = game && game.source === from.source ? game : null;
+    if (now?.title === from.title) return;
+    if (now) {
+      if (voice.viewers.length > 0) return;
+      const wait = retitledAt + RETITLE_MS - deps.now();
+      if (wait > 0) {
+        if (!retitleQueued) {
+          retitleQueued = true;
+          deps.later(() => {
+            retitleQueued = false;
+            followGame();
+          }, wait);
+        }
+        return;
+      }
+      retitledAt = deps.now();
+    }
+    fromGame = now;
+    void deps.shell.streamStart(from.source, now?.title).catch((err) => toast(errorText(err)));
+  }
+
+  function putVoice(voice: MyVoice | null) {
+    const was = get().voice;
+    const showing = (voice?.stream ?? null) !== null;
+    // Screens may have been plugged in since we last looked.
+    if (voice && !was) void loadScreens();
+    if (!voice) stopWatching();
+    if (!showing) fromGame = null;
+    const screens = get().screens;
+    set({
+      voice,
+      speaking: voice ? get().speaking : {},
+      // The shell only looks for games while in a voice channel, and only a stream that
+      // is running has an encoder.
+      screens: { ...screens, game: voice ? screens.game : null, encoding: showing ? screens.encoding : null },
+    });
+    // The encoder is started for the first person who watches.
+    if (showing && voice!.viewers.length > 0 && !(was?.viewers.length && was.stream !== null)) {
+      void loadScreens();
+      deps.later(() => {
+        if (get().voice?.viewers.length && !get().screens.encoding) void loadScreens();
+      }, ENCODER_MS);
+    }
+    followGame();
   }
 
   function putRoom(room: Room) {
@@ -142,13 +228,12 @@ export function createApp(deps: Deps) {
         set({ linked: { ...get().linked, [event.code]: true } });
         break;
       case "my_voice":
-        // Screens may have been plugged in since we last looked.
-        if (event.voice && !get().voice) void loadScreens();
-        if (!event.voice) stopWatching();
-        set({ voice: event.voice, speaking: event.voice ? get().speaking : {} });
+        putVoice(event.voice);
         break;
       case "game":
+        gameEvents++;
         set({ screens: { ...get().screens, game: event.game } });
+        followGame();
         break;
       case "stream_error":
         toast(`Showing your screen stopped: ${event.message}`);
@@ -305,16 +390,37 @@ export function createApp(deps: Deps) {
     imageGone: (room: string, hash: string) =>
       history.patchImage(room, hash, { available: false, held: true }),
 
-    /// Shows a screen to the voice channel: the one a game is on under its name, or the
-    /// one picked, or the main one.
-    async showScreen(source?: string, title?: string) {
+    /// Shows a screen to the voice channel: the one picked, or the main one.
+    async showScreen(source?: string) {
+      fromGame = null;
       try {
-        await deps.shell.streamStart(source, title);
+        await deps.shell.streamStart(source);
       } catch (err) {
         toast(errorText(err));
       }
     },
-    stopShowing: () => deps.shell.streamStop().catch(() => {}),
+    /// Shows the screen the game that was noticed is on, under the game's name. The game
+    /// is read now, not when the offer was drawn: it may have changed since.
+    async showGame() {
+      const game = get().screens.game;
+      if (!game) return;
+      fromGame = null;
+      try {
+        await deps.shell.streamStart(game.source, game.title);
+      } catch (err) {
+        toast(errorText(err));
+        return;
+      }
+      // Only now: until it is announced there is no stream for the name to belong to.
+      if ((get().voice?.stream ?? null) !== null) {
+        fromGame = game;
+        followGame();
+      }
+    },
+    stopShowing: () => {
+      fromGame = null;
+      return deps.shell.streamStop().catch(() => {});
+    },
     watchStream: (room: string, device: string) => set({ watching: { room, device }, pane: null }),
     stopWatching,
     /// A number for the next attempt at watching: larger than any before it, also across

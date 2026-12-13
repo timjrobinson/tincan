@@ -105,7 +105,9 @@ export type LinkOffer = { code: string; expires: number };
 export type Screen = { id: string; name: string; width: number; height: number; primary: boolean };
 /// Something in full screen that looks worth showing, and the screen it is on.
 export type Game = { title: string; source: string };
-export type StreamInfo = { supported: boolean; sources: Screen[]; game: Game | null };
+/// `encoding` says what is encoding our stream and, if that is software, why the graphics
+/// card was passed over. Null until someone watches.
+export type StreamInfo = { supported: boolean; sources: Screen[]; game: Game | null; encoding?: string | null };
 export type AppInfo = { version: string; updates: boolean; update_ready: string | null };
 export type AudioDevice = { id: string; name: string };
 export type AudioDevices = { inputs: AudioDevice[]; outputs: AudioDevice[] };

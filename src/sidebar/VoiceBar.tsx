@@ -1,5 +1,5 @@
 import { inTauri } from "../api/core";
-import { run, showScreen, stopShowing, useStore } from "../state";
+import { run, showGame, showScreen, stopShowing, useStore } from "../state";
 import { namesIn } from "../ui/format";
 import { useMenu } from "../ui/hooks";
 import { Icon } from "../ui/Icon";
@@ -31,7 +31,7 @@ export function VoiceBar() {
         <button
           type="button"
           className="primary small game-offer"
-          onClick={() => showScreen(game.source, game.title)}
+          onClick={() => void showGame()}
           data-tip={`Shows the whole screen it is on to ${to}`}
         >
           <Icon name="screen" size={16} />
@@ -46,6 +46,11 @@ export function VoiceBar() {
             {watchers.length === 0 ? "Nobody watching" : `${watchers.length} watching`}
           </span>
         </div>
+      )}
+      {showing && screens.encoding && (
+        <p className="showing-encoder" data-tip={`Encoded by ${screens.encoding}`}>
+          Encoded by {screens.encoding}
+        </p>
       )}
       {menu.open && (
         <div className="menu screens" role="menu" {...menu.list}>

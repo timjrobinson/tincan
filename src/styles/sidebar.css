@@ -284,6 +284,16 @@
   flex: none;
 }
 
+.showing-encoder {
+  margin: 0;
+  padding: 2px 12px 0;
+  overflow: hidden;
+  font-size: 11.5px;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 button.icon-btn.live {
   color: var(--ok);
 }
