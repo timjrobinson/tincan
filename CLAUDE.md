@@ -15,6 +15,8 @@ for scale.
 cargo test                      # core + audio tests; needs no system packages
 cargo clippy --all-targets      # keep this clean
 npm run build                   # type-check (tsc) and bundle the UI into dist/
+npm run lint                    # ESLint, zero warnings; also refuses `title` and <select>
+npm test                        # vitest: the interface's logic, no browser
 npm run tauri dev               # run the desktop app (starts vite on :1420)
 npm run tauri build             # build installers
 
@@ -34,8 +36,8 @@ cargo run -p tincan-audio --features device --example mic-check
 # Where it falls back to software it says why the card was passed over.
 cargo run --release -p tincan-video --features device --example screen-check
 
-# Debug logs from the end-to-end test
-TINCAN_TEST_LOG=1 cargo test -p tincan-core chat_between -- --nocapture
+# Debug logs from an end-to-end test (they are in crates/core/tests/, one file a subject)
+TINCAN_TEST_LOG=1 cargo test -p tincan-core --test chat -- --nocapture
 ```
 
 Linux system packages needed by the desktop app and the `device` audio feature:
@@ -55,28 +57,78 @@ builds and is several times slower, so install `nasm` before judging speed).
 
 | Path | Crate | What |
 | --- | --- | --- |
-| `crates/core` | `tincan-core` | Identity, rooms, signed event log, sync, join approval, voice transport, storage. No UI, no audio devices. |
-| `crates/audio` | `tincan-audio` | Opus encode/decode, jitter buffer, mixer, resampler. Microphone and speakers (cpal) behind the `device` feature. |
-| `crates/video` | `tincan-video` | Showing a screen: BGRA to YUV with scaling, H.264 encoding (the graphics card's encoder where it is NVIDIA's or AMD's, else OpenH264). Screen capture and full-screen game detection behind the `device` feature (X11, Windows). |
+| `crates/core` | `tincan-core` | Identity, rooms, signed event log, sync, join approval, voice transport, storage, the command surface and the `Session` both shells run. No UI, no audio devices. |
+| `crates/audio` | `tincan-audio` | Opus encode/decode with loss recovery, jitter buffer and mixer, resampler, and the voice session (when devices run, what is dropped on mute/switch/leave, who is speaking), all testable without a sound card. Microphone and speakers (cpal) behind the `device` feature. |
+| `crates/video` | `tincan-video` | Showing a screen: BGRA to YUV with scaling, H.264 encoding (the graphics card's encoder where it has one that works, else OpenH264). Screen capture and full-screen game detection behind the `device` feature (X11, Windows). |
 | `src-tauri` | `tincan` | Desktop shell (Tauri 2). One command, one event, plus the glue between core voice and audio devices, and between screen capture and the core. |
 | `crates/devserver` | `tincan-dev` | Development shell: serves `dist/` and the same API over HTTP + server-sent events on localhost. No audio. |
 | `src` | | The interface: React 19 + TypeScript + Vite. Hand-written CSS, no component library. |
-| `site` | | The website: one static page, published to GitHub Pages by `.github/workflows/pages.yml`. |
+| `site` | | The website: one static page with its own fonts (`site/fonts`, OFL), published to GitHub Pages by `.github/workflows/pages.yml`. |
 
-Core files:
+Core (`crates/core/src`), lowest first; a file only uses those above it:
 
-- `types.rs`: events, wire messages, limits, and the JSON view structs handed to the UI.
-- `state.rs`: `RoomState` and its reducer (`check` decides if an event is acceptable, `reduce`
-  folds it in and returns effects).
-- `store.rs`: SQLite (`tincan.db` in the data dir).
-- `node.rs`: `Node`, the running client. Endpoints, connections, sync, joining, voice.
-- `api.rs`: `dispatch(node, cmd, json_args)`, the single command surface every shell exposes.
-- `tests/e2e.rs`: several clients in one process over loopback.
+- `ids.rs`: the ID aliases (`RoomId`, `DeviceId`, `PersonId`, `BlobHash`, `ChannelId`), hex,
+  `parse_room`/`parse_key`/`parse_hash`, `same_token` (constant-time compare). `error.rs`:
+  `Code`, the few errors the interface acts on (`locked`, `bad_password`, `not_here`,
+  `in_use`; everything else is `error`), carried inside `anyhow` and read back by `Code::of`.
+- `event.rs`: `EventBody`, `SignedEvent`, `DeviceCert`, the size limits, `clean_name` and
+  `clean_label` (what a name or title from someone else is cut down to).
+- `wire/`: framing (`write_frame`, `read_frame`, `MAX_FRAME`) and one file a protocol
+  (`peer.rs`, `join.rs`, `link.rs`), each with its messages and its decoders for older forms.
+- `settings.rs`: `Settings`, `Policy`. `image.rs`: sniffing and header-reading of pictures.
+- `state.rs`: `RoomState` and its reducer. `check` decides if an event is acceptable,
+  `reduce` folds it in and returns `Effect`s in domain types (`Message`, `Image`,
+  `Channel`), `fold` is `reduce` for rebuilding where effects are not wanted.
+- `view.rs`: the JSON structs handed to the interface and `UiEvent`. Nothing below it knows
+  about JSON.
+- `store/`: SQLite (`tincan.db` in the data dir), one file a table family (`rooms`, `events`,
+  `messages`, `blobs`, `requests`, `profile`), `schema.rs` (numbered migrations under
+  `PRAGMA user_version`: only ever add a step), `keys.rs` (every `kv` key, and which are
+  per room), `vault.rs` (the password). `Store::atomic` runs a closure in one transaction.
+- `node/`: `Node`, the running client. `mod.rs` holds the structs (`Inner`, `Room`, `Peer`,
+  `MyVoice`) and start/stop; then one file a concern: `log.rs` (appending, applying, sync),
+  `room.rs` (create, join, leave, rebuild), `peer.rs` (the member connection), `blobs.rs`
+  (pictures), `post.rs` (what a person sends), `join.rs` + `owner.rs` + `standby.rs` +
+  `heal.rs` (the owner's side), `link.rs` + `profile.rs` (a person's devices), `voice.rs`,
+  `screen.rs`, `settings.rs`, `limits.rs` (`Bucket`, per-device `Budget`, `Handshakes`,
+  `Backoff`).
+- `api.rs`: `Command`, a serde enum with one variant a command, and `dispatch(node, cmd,
+  json_args) -> Result<Value, ApiError>`. `session.rs`: `Session`, which owns starting,
+  the password and stopping, and `next_event`; both shells are thin wrappers round it.
+- `tests/`: several clients in one process over loopback. `common/mod.rs` has the helpers
+  (`Client`, `node`, `join`, `eventually`, `settled`); `chat.rs`, `images.rs`, `devices.rs`,
+  `limits.rs`, `password.rs`, `screen.rs` the cases.
 
-UI files: `api.ts` (transport + types), `store.ts` (state, event handling, unread tracking),
-`App.tsx` (shell, rail, welcome/empty/pending screens), `Sidebar.tsx`, `Chat.tsx`,
-`Members.tsx`, `dialogs.tsx`, `ui.tsx` (icons, avatar, key picture and its hover card, modal),
-`images.ts` (preparing a picture to send, loading received ones), `styles.css`.
+How a write happens, which is the thing to understand before touching `node/`:
+
+- Everything that changes a room goes through `apply_batch` (`node/log.rs`), whether it
+  came from a peer or was written here. For the whole batch, in **one database
+  transaction**: `check`, insert the event, `reduce`, write what the effects ask for
+  (messages, picture rows, trims), and save the room row. Only after it commits are the
+  interface told and the events forwarded (`after_commit`). If the transaction fails the
+  in-memory state is rebuilt from disk (`replay`), so memory never runs ahead of the disk.
+  Never write to the store for a room event anywhere else.
+- The `messages` and `room_blobs` tables are a projection of the log. `PROJECTION`
+  (`node/room.rs`) is its version: raise it when what `reduce` emits changes, and every
+  room is rebuilt from its events at the next start.
+- Local writes take `Room.append` (own log) or `Room.owner_lock` (room-key log) so two
+  cannot take the same sequence number; a multi-event owner action (removing a person with
+  three devices) is one `append_room_many`, all or nothing.
+- `Node`'s public methods take typed IDs. Strings are parsed once, in `api.rs`.
+- Background work is started with `Inner::spawn_task` or `Room::spawn`, so shutdown and
+  leaving a room can stop and wait for it. Do not use bare `tokio::spawn` in `node/`.
+
+UI (`src/`), each folder importing only from those before it (`layout.test.ts` holds this,
+and that there are no import cycles): `api/` (`core.ts` transport and `ApiError`, `types.ts`,
+`shell.ts` Tauri-only commands), `state/` (`app.ts` builds the store from injected
+transport, clock and storage; `threads.ts` and `unread.ts` are pure; `history.ts` loads
+pages; `index.ts` is the singleton the components use, with `useStore(selector, equal?)`),
+`ui/` (`Icon`, `Avatar`, `KeyArt` alone and frozen, `Who`, `Modal`, `Picker`, `Tips`,
+`Volume`, `hooks.ts`), `stream/` (`player.ts`, `h264.ts`, `Stage.tsx`), `chat/`, `sidebar/`,
+`members/`, `dialogs/` (one file a dialog, `settings/` one a section), `app/` (`Boot`,
+`Lock`, `App`, `Shell`, `Rail`, `Welcome`), `styles/` (one file a part; every colour is a
+variable in `tokens.css`), `limits.ts` (the mirrored `MAX_TEXT_LEN`, `MAX_NAME_LEN` and
+picture limits).
 
 ## How it works
 
@@ -148,7 +200,7 @@ counts; peers trim anything at or beyond it so everyone ends with the same log. 
 let back in resumes at that number, and must first recover their own earlier events from peers
 (`min_seq`) before they can write. While catching up they replay their own old removal; it is
 ignored because it is older than their current admission. This was a real bug once: keep the
-re-admission case in `tests/e2e.rs` passing.
+re-admission case in `tests/chat.rs` passing.
 
 Normally `upto` is the owner's head for that member. "Remove and delete" (`remove_member` with
 `purge`) sets it to 0 instead, which deletes everything they wrote for everyone, their pictures
@@ -203,8 +255,9 @@ Two ALPNs, both length-prefixed postcard frames on one bidirectional stream.
    stream does not take one of the image slots). The answer is `WatchReply`, then encoded
    video until either side closes: `[len u32][flags u8][ts u64, microseconds][bytes]` a
    frame, H.264 in Annex B form, flag 1 on key frames. It is a reliable stream on purpose:
-   a lost frame would spoil every one after it anyway. Each viewer has a queue of
-   `VIEWER_QUEUE` frames (`ViewerQueue`); one who falls behind has it emptied and is sent
+   a lost frame would spoil every one after it anyway. A frame is at most
+   `MAX_VIDEO_FRAME` (2 MiB). Each viewer has a queue of `VIEWER_QUEUE` frames
+   (`ViewerQueue`); one who falls behind has it emptied and is sent
    nothing until the next key frame, which `StreamDemand.key` going up asks the shell for.
    `StreamDemand.viewers` tells the shell whether to capture at all. Up to `MAX_VIEWERS`,
    each sent its own copy. Leaving or changing the voice channel ends the stream.
@@ -219,7 +272,9 @@ Two ALPNs, both length-prefixed postcard frames on one bidirectional stream.
 
 `tincan/link/1`, between devices of one person, on the device's main endpoint:
 - Linking: an existing device makes a one-time code (`link_start`: its endpoint ID plus a
-  16-byte token, 96 hex characters, ten minutes, shown as text and QR). The new device sends
+  16-byte token, 96 hex characters, ten minutes, shown as text and QR). The code is
+  compared in constant time and withdrawn after `MAX_BAD_CLAIMS` wrong tries; when it is
+  used the device that showed it emits `link_done`. The new device sends
   `Claim { token }` and gets `Grant { profile }`, the profile secret. It may have no rooms.
   Either device can be the first: phone then PC works the same as PC then phone.
 - Staying in step: devices keep a connection to each other (`profile_loop`), open with
@@ -282,8 +337,10 @@ author's log and leave peers with different logs. So limits are of three kinds o
 sender's own client refuses (`may_post`: 10 messages, then one a second; renames likewise);
 the receiver slows down, declines to fetch or hides; or the owner removes.
 
-- Each member connection has token buckets (`Bucket`) for events and bytes received, sync
-  requests, voice-state changes and voice frames. Over budget the reader sleeps, so the
+- Each member connection has token buckets (`Bucket`) for sync requests, voice-state
+  changes and voice frames, and each device has one budget per room for events and bytes
+  received (`Budget`, in `Room.budgets`), so reconnecting or sending through several peers
+  does not buy a fresh allowance. Over budget the reader sleeps, so the
   excess waits in the sender's QUIC buffers. Bursts are large enough for real catching up.
 - Catching a peer up is one task per connection (`send_missing`), feeding a 2-slot queue;
   new events go through a bounded queue of their own and a peer that overflows it is
@@ -300,7 +357,7 @@ the receiver slows down, declines to fetch or hides; or the owner removes.
 - Connections that have not finished their handshake are counted (`begin_handshake`): 64 in
   all, 4 per remote endpoint, on all three protocols.
 - Settings (`Settings`, JSON in `kv`, this device only) and the limits derived from them
-  (`Settings::policy`) are in `types.rs`. Data saver is on by default where
+  (`Settings::policy`) are in `settings.rs`. Data saver is on by default where
   `Config.data_saver` is set (phones). With it on, a room is only connected while it has
   the UI's focus (`set_focus`) or we are in voice there, plus five minutes after, plus 45
   seconds every quarter of an hour (`awake`, top of `dial_loop`).
@@ -309,53 +366,96 @@ the receiver slows down, declines to fetch or hides; or the owner removes.
 
 Mono, 48 kHz, 20 ms Opus frames at 32 kbit/s with FEC and DTX (silence is not sent). The mesh
 is full: each speaker sends to every listener, each listener decodes per peer through a small
-jitter buffer (60 ms cushion, 240 ms cap) and mixes with a soft limiter. `src-tauri/src/voice.rs`
-starts the audio `Engine` when the core reports we are in a voice channel and stops it when we
-leave, and emits who is speaking every 100 ms on change. There is no echo cancellation.
+jitter buffer (60 ms cushion, 240 ms cap) and mixes with a soft limiter, the 8 most recently
+loud at most. A hole of up to four packets is filled: the last missing frame from the copy
+the next packet carries (`Decoder::recover`), the others concealed. A packet from the past
+is dropped unless the speaker started counting again (a second without packets, 500 behind,
+or three stale packets in a row), which is what a restart looks like; the core no longer
+starts the count again on rejoining. There is no echo cancellation.
+
+`tincan_audio::session` owns the lifecycle and `src-tauri/src/voice.rs` only feeds it:
+`Handle::voice` with where the core says we are, `devices` when Settings change, `packet`
+for each voice packet, `stop` on exit. The devices are open only while in a voice channel.
+Packets that arrive outside one are dropped; changing channel clears the mixer and flushes
+both directions; while muted nothing is encoded and nothing recorded while muted is sent
+after. Who is speaking is emitted on change, checked every 100 ms during a call only.
+`Session` runs against a `Backend`, so all of this is tested with fake devices.
+
+`device.rs` (cpal 0.18) gives each direction its own thread (`tincan-speakers`,
+`tincan-mic`) and a lock-free queue (`ring.rs`): the sound card's callbacks only move
+samples and wake the thread, never lock or allocate. The speaker thread keeps about 15 ms
+ready beyond what the card asks for. The microphone queue is bounded: more than 200 ms
+waiting is thrown away, not sent late. A microphone with more than two inputs is not
+averaged; the input that carries sound is followed (`downmix.rs`). Going down in rate the
+resampler low-passes first.
 
 The output and microphone can be chosen in Settings (`Settings.audio_out`, `audio_in`: device
 IDs as `tincan_audio::devices()` lists them, empty for the system default; the core only
-stores them). Changing one mid-call restarts the engine; a chosen device that is gone falls
-back to the default. On Linux cpal is built with its `pulseaudio` feature (pure Rust, no
-system package) and prefers that host whenever a PipeWire or PulseAudio socket exists,
-because ALSA alone shows a sound server as a single "default" device. Through that host
-`low_latency` asks for a 10 ms buffer: the server's own default is a second or two. Speakers
-are opened before the microphone, which can take two seconds to wake.
+stores them). Changing one mid-call restarts the devices. A chosen device that is gone falls
+back to the default, also when it is unplugged mid-call (reported once through
+`audio_error`); a device that cannot be opened is tried again every five seconds
+(`supervise.rs`). Buffer underruns and the like are not reported. On Linux cpal is built
+with its `pulseaudio` feature (pure Rust, no system package) and prefers that host whenever
+a PipeWire or PulseAudio socket exists, because ALSA alone shows a sound server as a single
+"default" device. Through that host `low_latency` asks for a 10 ms buffer: the server's own
+default is a second or two. Speakers and microphone open at the same time, so a microphone
+that takes two seconds to wake does not delay hearing others. The device layer's handling
+of cpal errors and of a device lost mid-call has only been compiled, never provoked.
 
 ### Showing a screen
 
-`Node::stream_start(title)` only announces; the shell (`src-tauri/src/stream.rs`) runs a
-`tincan_video::Stream`, a thread that reads the screen (`Capturer`), converts and scales
-(`Converter`: BT.709 limited range; halving, then bilinear), encodes (`codec::Encoder`) and
+`Node::stream_start(title)` only announces, and returns a session number that
+`stream_send` and `stream_stop` must name (so a frame or a stop from a stream that was
+replaced does nothing). The shell (`src-tauri/src/stream.rs`) runs a
+`tincan_video::Stream`: a thread (`stream/mod.rs`) that reads the screen (`capture`,
+behind `trait Screen`), converts and scales (`Converter`: BT.709 limited range; halving,
+then bilinear, on a pool of threads kept between pictures), encodes (`encode::Encoder`) and
 hands each frame to `Node::stream_send`. It holds the screen, and an encoder, only while
-`StreamDemand.viewers` is above zero, and makes a key frame when `key` changes, at most one
-every `KEY_GAP`.
+`StreamDemand.viewers` is above zero. `stream/pace.rs` decides when pictures are due, when
+the stream is behind (`LATE_ENOUGH`) and when a key frame may be made (one when `key`
+changes, at most every `KEY_GAP`); it reads no clock, so it is tested.
 
-- `codec::Encoder` is H.264 either way, with no periodic key frames, at `bitrate_for`:
-  about 6 Mbit/s for 1080p at 60, 9 for 1440p, 17 for 4K. It is the graphics card's encoder
-  if `codec::hardware()` (an encoder is started once to find out), else software; the
-  card refusing a particular stream (too large a picture, no session free) also falls
-  back to software. `TINCAN_SOFTWARE_ENCODER` set to anything forces software.
-- On an NVIDIA card: NVENC (`nvenc/`), on Linux and Windows. Nothing is linked: the
+- Errors are `tincan_video::Error`: `Capture` (the same screen is reopened by its id, and
+  the stream gives up at the fifth failure without a good second between; it is never
+  swapped for another screen), `Encoder { hardware }` (a card that fails mid-stream is
+  replaced by software once, at software's size if the size was left open), `Unsupported`
+  (gives up at once). A panic on the thread is reported like any failure.
+  `Stream::encoding()` says what is encoding and why the card was passed over;
+  `stream_info` returns it as `encoding`.
+- The shell numbers every start and stop (`Live::turn`). A start announces only if its
+  number is still the latest and we are still in the voice channel it was asked in, under
+  the lock that also installs the stream. Its calls to the core are `announce`, `feed` and
+  `withdraw`, next to each other at the top of the file.
+- `encode::Encoder` is the one place that checks sizes, overlaps (`set_overlapped`; turning
+  it off returns the picture still held) and refuses to go on after an error. NVENC,
+  VA-API, AMF and OpenH264 are each a `Backend` (`submit`, `collect`). `encode/select.rs`
+  tries the cards in order and keeps each one's reason for `describe()`. H.264 either way,
+  no periodic key frames, at `bitrate_for`: about 6 Mbit/s for 1080p at 60, 9 for 1440p,
+  17 for 4K. `TINCAN_SOFTWARE_ENCODER` set to anything forces software.
+- On an NVIDIA card: NVENC (`encode/nvenc/`), on Linux and Windows. Nothing is linked: the
   driver's `libnvidia-encode` and `libcuda` (`nvEncodeAPI64.dll`, `nvcuda.dll`) are
   opened when first wanted, and the card is reached through a CUDA context, the one way
   that is the same on both systems. Interface version 12.0, so drivers from late 2022.
-  High profile, constant bit rate, the card's low-latency tuning. `nvenc/sys.rs` is
-  generated (below). A screen sent at its own size goes to the card as BGRA and the card
+  High profile, constant bit rate, the card's low-latency tuning. `encode/nvenc/sys.rs`
+  is generated (below). A screen sent at its own size goes to the card as BGRA and the card
   converts it (`encode_bgra`; a test holds its colours to `Converter`'s); only a scaled
   one is converted here first, and that scaling then costs more than everything else.
-- On an AMD card (`codec::Card::Amd`, module `amd`): VA-API on Linux (`vaapi/`, Mesa's
+- On an AMD card (`codec::Card::Amd`, module `amd`): VA-API on Linux (`encode/vaapi/`, Mesa's
   `radeonsi`; `libva` and `libva-drm` opened when first wanted, the card found by
-  trying `/dev/dri/renderD*`), AMD's AMF on Windows (`amf/`, `amfrt64.dll` from the
+  trying `/dev/dri/renderD*`), AMD's AMF on Windows (`encode/amf/`, `amfrt64.dll` from the
   driver, a Direct3D 11 context). Tried only when there is no NVIDIA encoder. Both take
   the picture as `Planes` (copied in as NV12), never as BGRA (`Encoder::takes_bgra`), so
   the conversion stays on the processor. **Neither has ever run: there was no AMD card
-  to run them on.** That is what `check.rs` is for: the first time a card of this kind
-  is asked about (`amd::problem`), it encodes fourteen small moving pictures on a
-  thread of its own (a hang or a panic counts as failing), with a
-  key frame asked for midway and the second half overlapped, and our own decoder has to
-  give back the same pictures at the right size; anything else and the computer encodes
-  in software, and `codec::describe` (printed by `screen-check`) says what went wrong.
+  to run them on.** That is what `encode/probe.rs` is for: the first
+  time such an encoder is asked about, it encodes fourteen small moving pictures on a
+  thread of its own (a hang or a panic counts as failing), with a key frame midway and part
+  of it overlapped, and our decoder has to give the same pictures back; anything else and
+  the computer encodes in software, and `encode::describe` (printed by `screen-check`) says
+  what went wrong. A note is left in the data folder (`encoder-check`, via
+  `encode::keep_verdicts`, which the shell calls with the app's data dir and version)
+  before the check and removed after, so an encoder that took the whole program down is
+  left alone until the next version. VA-API tries every `/dev/dri/renderD*` node this way
+  and uses the first that passes.
   It cannot catch what only shows at full size or after minutes, nor how fast the card is.
 - VA-API hands the stream's bookkeeping to its caller, so `vaapi/mod.rs` does what
   FFmpeg does: per picture a sequence (key frames only), picture and slice parameter
@@ -388,49 +488,74 @@ every `KEY_GAP`.
   cheap one. In software: a 1080p screen in full motion at 60 costs a bit over half a
   core, and a 4K screen sent whole reaches 53 a second for 1.7 cores with little moving.
 - `Settings.stream_height` (0 default, 720, 1080, 1440, 2160) caps the picture, never
-  enlarges it; 0 means 2160 where the card encodes and 1440 otherwise (decided in the
-  shell's `stream_start`). `stream_fps` is 30 or 60. Read when a stream starts.
-- Capture is a whole screen, never one window. X11: `XShmGetImage` on the root, with the
-  pointer drawn on from XFixes. Windows: the `windows-capture` crate (Graphics Capture API).
-  `supported()` is false on Wayland, in Steam's game mode, on macOS and on phones, and the
-  interface then offers nothing.
-- `Detector` (polled every 2 s by the shell while in a voice channel) reports the window in
+  enlarges it; 0 is passed as `None` and the stream decides: 2160 where the card encodes,
+  1440 in software, also after a fallback. `stream_fps` is 30 or 60. Read when a stream
+  starts.
+- Capture is a whole screen, never one window, opened by its id (`x11:<output name>`,
+  `win:<device name>`) or not at all. X11: `XShmGetImage` on the root, with the pointer
+  drawn on from XFixes (its image cached until XFixes says it changed); a RandR change
+  forces a reopen. Windows: the `windows-capture` crate (Graphics Capture API); only the
+  first picture is waited for, after that the newest is repeated. `supported()` is false
+  on Wayland, in Steam's game mode, on macOS and on phones, and the interface then offers
+  nothing.
+- `Detector` (`detect/`, polled every 2 s by the shell while in a voice channel) reports the window in
   front if it is in full screen (`_NET_WM_STATE_FULLSCREEN`; on Windows, covering its
   monitor), is not ours and is not in `NOT_GAMES` (browsers, players, terminals). There is
   no list of games: it is a guess. It goes on reporting that window while it exists, since
   pressing the button means leaving the game. The stream is of the screen the game is on.
 - Watching: `watch.rs` hands the frames `Node::stream_watch` receives to the window over a
-  Tauri `Channel` as raw bytes, and `Stream.tsx` decodes them with WebCodecs
-  (`VideoDecoder`, codec string read from the SPS) onto a canvas. No `VideoDecoder`, no
-  stream: the stage says so. If decoding falls behind or fails it starts watching again,
-  which brings a fresh key frame. Measured on one machine: about three frames behind.
+  Tauri `Channel` as raw bytes, and `stream/player.ts` decodes them with WebCodecs
+  (`VideoDecoder`, codec string read from the SPS) onto the canvas in `Stage.tsx`. No
+  `VideoDecoder`, no stream: the stage says so. If decoding falls behind or fails it starts
+  watching again, which brings a fresh key frame, and gives up after four quick restarts.
+  The window numbers each attempt (`watch`): `stream_unwatch` and `stream_ended` name it,
+  so neither can end the attempt that replaced it. Measured on one machine: about three
+  frames behind.
 
 ### UI contract
 
 The UI calls `invoke(cmd, args)` and listens for events. In Tauri that is the `api` command and
 the `tincan-event` event; in the dev server it is `POST /api/invoke/{cmd}` and `GET /api/events`
-(SSE). Add a command by adding it to `api.rs` and it is available in both.
+(SSE). Add a command by adding a variant to `Command` in `api.rs` and it is available in
+both; its arguments are the variant's fields, checked by serde.
+
+A command fails with `{ code, message }` (the dev server: any non-2xx with `{ error, code }`).
+`message` is for the person; the interface decides by `code` only (`ApiError.code`), never
+by the text: `locked`, `bad_password`, `not_here` (the room, member or picture is gone),
+`in_use` (another copy has this data folder open), else `error`.
 
 Commands: `get_state`, `set_name`, `create_room`, `join_room`, `leave_room`, `approve_join`,
 `deny_join`, `remove_member`, `create_channel`, `send_message`, `get_messages`, `voice_join`,
 `voice_leave`, `voice_set_muted`, `send_image` (base64 `data`, `width`, `height`, optional
-`text`), `get_image` (returns `mime` and base64 `data`), `link_start`, `link_cancel`,
-`link_join`, `fetch_image`, `get_security`, `set_password` (`current`, `new`; null removes),
-`get_settings`, `set_settings` (`settings`: an object with any of
-the fields), `set_focus` (`room` or null), `reset_invite`, `set_accepting`, `forget_declined`.
+`text`), `get_image` (returns `mime` and base64 `data`), `link_start` (returns `code` and
+when it `expires`), `link_cancel` (`code`: only that offer), `link_join`, `fetch_image`,
+`get_security`, `set_password` (`current`, `new`; null removes), `get_settings`,
+`set_settings` (`settings`: an object with any of the fields), `set_volume` (`person`,
+`volume`), `set_ignored` (`person`, `ignored`), `set_room_muted` (`room`, `muted`),
+`set_focus` (`room` or null), `reset_invite`, `set_accepting`, `forget_declined`.
 `remove_member` takes an optional `purge`, `send_image` an optional base64 `thumb`.
 
+Settings that are lists or maps are changed one entry at a time (`set_volume`,
+`set_ignored`, `set_room_muted`), never by sending the whole list back, so two changes at
+once cannot undo each other. Every settings answer and event carries `rev`, which only goes
+up; the interface keeps the highest it has seen.
+
+`locked` and `unlock` (`password`) are answered by `Session` before there is a core, the
+same in both shells.
+
 Events (`UiEvent`, tagged by `type`): `profile`, `room` (a full `RoomView` snapshot, sent on any
-non-message change), `room_removed`, `message`, `my_voice`, `image` (a missing image arrived), `settings`, `resync`
-(sent by the core when messages were deleted).
-The shells add `speaking`,
-`audio_error`, `update_ready` and `resync` (events were dropped: refetch everything), and for
-streams `game` (what is in full screen, or null), `stream_error` and `stream_ended`.
+non-message change), `room_removed`, `message`, `my_voice`, `image` (a missing image arrived),
+`settings`, `link_done` (`code`: another device used the link code we were showing),
+`resync` (messages were deleted, or this listener fell behind: fetch everything again;
+`next_event` turns a lagging receiver into it), `closed` (the core has stopped).
+The shells add `speaking`, `audio_error`, `update_ready`, and for streams `game` (what is
+in full screen, or null), `stream_error` and `stream_ended` (`device`, `watch`).
 
 Streams are Tauri-only commands like the updater's, not part of `api.rs`: `stream_info`
 (whether this computer can show its screen, its screens, the game noticed), `stream_start`
-(`source`, `title`, both optional), `stream_stop`, `stream_watch` (`room`, `device`, a
-`Channel` for the frames) and `stream_unwatch`. One stream is watched at a time. A
+(`source`, `title`, both optional), `stream_stop`, `stream_watch` (`room`, `device`, `watch`:
+the window's number for this attempt, and a `Channel` for the frames) and `stream_unwatch`
+(`watch`). One stream is watched at a time. A
 `VoiceParticipant` has `stream` (a title) while its device is showing; `MyVoiceView` has
 `stream` and `viewers` (people). The dev server shows who is live but cannot show or watch.
 
@@ -447,8 +572,11 @@ IDs are hex strings in JSON. Channel IDs are `u32` so they survive as JS numbers
 are `author:seq`; messages are ordered by `(ts, id)`, with `ts` clamped to the time of receipt
 so a wrong clock cannot push a message into the future.
 
-Unread markers are UI-side: last-read timestamps per channel live in `localStorage`. Muted
-chatrooms (`Settings.muted_rooms`) do not show as unread.
+Unread markers are UI-side: last-read timestamps per channel live in `localStorage`, and are
+compared with `ChannelView.latest_ts` from the snapshot. A message counts as read only when
+it is loaded, the window has focus and the list is at the bottom. Muted chatrooms
+(`Settings.muted_rooms`) do not show as unread. `RoomView.status` is `joined`, `pending`,
+`denied` or `removed`.
 
 `RoomView.invite` is what to hand out, not `id`. An `ImageView` that is `held` is not coming
 by itself. Per-person voice volume travels as `VoicePacket.gain`, which the shell hands to
@@ -463,52 +591,80 @@ the mixer; the mixer plays the 8 most recent speakers at most.
   `cpal::Error` with `kind()`).
 - `NetMode::Default` uses n0's address lookup and relays. `NetMode::Local(MemoryLookup)` is for
   tests: relays off, endpoints registered on loopback in a shared table.
-- Locks in `node.rs` are `std::sync::Mutex` and are never held across an `.await`. When two
-  are needed together the order is room `state`, then `store`. `apply` is synchronous on
-  purpose; `room.append` serialises local writes so two cannot take the same sequence number.
+- Locks in `node/` are `std::sync::Mutex` and are never held across an `.await` (the two
+  that serialise writers, `Room.append` and `Room.owner_lock`, are tokio mutexes and are).
+  When two are needed together the order is room `state`, then `store`. `apply_batch` is
+  synchronous on purpose.
+- One data folder, one running copy: `Node::spawn` takes `tincan.lock` and fails with
+  `in_use` if another process has it. Two copies on one database would hand out the same
+  sequence numbers.
+- Secrets (`SecretBytes`: device, profile and room keys, the vault key) are wiped when
+  dropped and never printed. With a password set a key found unsealed in the database is
+  refused, not used. Deriving the key from the password runs off the async threads.
+- Text from other people that ends up on screen is cut down where it comes in:
+  `clean_name` for names, `clean_label` for channel names, stream titles and room names
+  (control and invisible characters out, length capped).
 - `reduce` is also used to rebuild state from disk at startup (room-key events first, then
   each member's), so it must not depend on arrival order: e.g. `Admit` only sets the display
   name for a member not seen before, so a later `Profile` wins either way.
-- Size limits live in `types.rs` (`MAX_NAME_LEN`, `MAX_TEXT_LEN`, `MAX_MEMBERS`, `MAX_FRAME`).
-  The composer's `maxLength` mirrors `MAX_TEXT_LEN`.
-- The dev server is unauthenticated on localhost (it only checks the Host header). It is a
-  development tool, not a way to ship the app.
+- Size limits live in `event.rs` (`MAX_NAME_LEN`, `MAX_TEXT_LEN`, `MAX_MEMBERS`) and
+  `wire/mod.rs` (`MAX_FRAME`). `src/limits.ts` mirrors them; fields are cut with `clip()`,
+  by character, not with `maxLength`.
+- In the interface a command that can fail goes through `useAction`, so its dialog stays
+  open with the reason and cannot be sent twice.
+- The dev server is unauthenticated on localhost (it checks the Host header, and Origin
+  where the browser sends one). It is a development tool, not a way to ship the app.
 - Tauri debug builds load the UI from `http://localhost:1420`, so vite must be running
   (`npm run tauri dev` does this). The CSP in `tauri.conf.json` allows inline styles because
-  React sets `style` attributes.
+  React sets `style` attributes. The webview's own file drop is off (`dragDropEnabled:
+  false`) so a dropped picture reaches the page once, and the opener may only open
+  `http(s)` links.
 - Closing the desktop window hides it (`src-tauri/src/tray.rs`); the app keeps running with
   a tray icon whose menu opens the window or quits. If no tray icon could be made, closing
   quits as before. `tauri-plugin-single-instance` makes a second launch show the running
   copy's window, which is also the way back on desktops that show no tray (stock GNOME); it
   is left out when `TINCAN_DATA_DIR` is set, so a second identity can still run alongside.
-- `.github/workflows/check.yml` tests the core and compiles the desktop app on Linux, Windows
-  and macOS on every push. The desktop crate cannot be compiled without the GTK packages, so
+- `.github/workflows/check.yml` runs on every push and pull request, on Linux, Windows and
+  macOS: `cargo test --locked`, `cargo clippy --locked --all-targets -- -D warnings`, the
+  same lint for `tincan-audio` and `tincan-video` with `--features device`, the desktop app
+  (`-p tincan`), and `npm run build`; on Linux also `npm run lint` and `npm test`, and that
+  `site/icon.svg` is still `src-tauri/app-icon.svg` (the website workflow checks that too);
+  on Windows also the video crate with `--no-default-features --features device,card`. A
+  separate job builds the Android debug APK and does not fail the run. The release workflow
+  calls this workflow for the commit it publishes. The Windows and macOS test runs are new
+  and have not run yet. The desktop crate cannot be compiled without the GTK packages, so
   on a machine without them this is where a change to `src-tauri` first gets checked.
 - **Password** (optional, Settings › Security; `set_password`, `get_security`): the secret
   keys (device, profile, room keys and copies) are stored under a random vault key
   (XChaCha20-Poly1305), itself wrapped with Argon2id of the password (`kv` `vault`,
   `Store::seal`/`unseal`; a bare key is 32 bytes, a sealed one longer). The rest of the
   database and the images are not encrypted. With one set, `locked(data_dir)` is true and
-  `Node::spawn` needs `Config.password`; the shells then start without a core, answer only
-  `locked` and `unlock` themselves, and the UI shows `Lock.tsx` and reloads once unlocked.
+  `Node::spawn` needs `Config.password`; `Session` then starts without a core and answers
+  only `locked` and `unlock`, and the UI shows `Lock.tsx` and reloads once unlocked.
+  Changing the password writes the newly wrapped keys beside the old and swaps them in one
+  transaction, so a crash midway leaves one that works.
   It is asked for at start only: there is no locking again while running, no biometric
   unlock, and no recovery if it is forgotten.
-- The Windows half of `crates/video` (`screen/windows.rs`, `amf/`, and `nvenc/` as built
-  for Windows) was written on Linux and only type-checked: `cargo clippy -p tincan-video
+- The Windows half of `crates/video` (`capture/windows.rs`, `detect/windows.rs`,
+  `encode/amf/`, and `encode/nvenc/` and `encode/loader.rs` as built for Windows) was
+  written on Linux and only type-checked (CI now does the same on a real Windows runner): `cargo clippy -p tincan-video
   --no-default-features --features device,card --target x86_64-pc-windows-msvc` (leaving
   OpenH264 out, which needs a C++ compiler for the target; `card`, the graphics cards'
-  encoders, is a feature of its own for this). It has never run.
-- `crates/video/src/nvenc/sys.rs` is made by `bindgen` (the `bindgen-cli` crate, with
+  encoders, is a feature of its own for this). It has never run. Vendor libraries are
+  loaded from System32 only (`loader::open`).
+- Never drop a `Stream` while holding `Showing.live`: dropping joins the stream's thread,
+  which may be waiting for that lock to say it failed.
+- `crates/video/src/encode/nvenc/sys.rs` is made by `bindgen` (the `bindgen-cli` crate, with
   libclang) from `nvEncodeAPI.h` of NVIDIA's Video Codec SDK 12.0 (also in FFmpeg's
   `nv-codec-headers`), then given its heading by hand: `--allowlist-type` for
   `NV_ENCODE_API_FUNCTION_LIST`, `NVENCSTATUS`, `NV_ENC_PIC_FLAGS`, `NV_ENC_DEVICE_TYPE`
-  and the parameter structures `nvenc/mod.rs` fills in, `--allowlist-var 'NVENCAPI_.*'`,
+  and the parameter structures `encode/nvenc/mod.rs` fills in, `--allowlist-var 'NVENCAPI_.*'`,
   `--opaque-type` for the HEVC, AV1 and other structures it never touches,
   `--default-enum-style consts --no-prepend-enum-name --with-derive-default
   --no-derive-debug --no-layout-tests --no-doc-comments`. The header's GUIDs and
   structure versions are macros and static data bindgen leaves out: those used are
   written out in `nvenc/mod.rs`. A newer header raises the driver version needed.
-- `vaapi/sys.rs` and `amf/sys.rs` are made the same way, types and numbers only. libva:
+- `encode/vaapi/sys.rs` and `encode/amf/sys.rs` are made the same way, types and numbers only. libva:
   from `va/va.h` and `va/va_enc_h264.h` of `libva-dev` 2.20, allowlisting the H.264
   encoding parameter structures, `VAImage`, `VACodedBufferSegment`, `VAConfigAttrib`,
   `VASurfaceAttrib`, the profile, entry point, buffer and attribute enumerations and the
@@ -529,7 +685,7 @@ the mixer; the mixer plays the 8 most recent speakers at most.
   a window marked `_NET_WM_STATE_FULLSCREEN` with `xprop` stands in for a game.
 - **No `title` attributes and no `<select>`.** WebKitGTK draws both as separate system
   windows, and Steam's game mode (gamescope) treats a new window as the app's window and
-  rearranges the screen. Use `data-tip` (shown by `Tips` in `ui.tsx`) and `Picker`.
+  rearranges the screen. Use `data-tip` (shown by `Tips` in `src/ui/`) and `Picker`. ESLint refuses both.
 - In Steam's game mode (`tv.rs`, detected by `GAMESCOPE_WAYLAND_DISPLAY` or
   `XDG_CURRENT_DESKTOP=gamescope`) the window goes fullscreen, the webview is zoomed so the
   layout is always about 800 px tall whatever the screen's resolution, and there is no tray:
@@ -537,7 +693,7 @@ the mixer; the mixer plays the 8 most recent speakers at most.
 - "Add a chatroom" asks create or join first and then shows one field. An invite code typed
   as the name of a new chatroom is joined instead (people did this).
 - Don't use `pkill -f` with a pattern that also appears in the command line running it.
-- The key picture (`KeyArt` in `ui.tsx`) is drawn from the person's ID alone: 64 bits pick
+- The key picture (`src/ui/KeyArt.tsx`, pinned by a test) is drawn from the person's ID alone: 64 bits pick
   the mirrored 8×8 pattern, four more bytes the colours. Changing how it is drawn changes
   everyone's picture, which defeats its purpose; treat it as frozen.
 - Narrow layout: at 860 px the member list, and at 700 px the rail and sidebar, become panels
@@ -553,11 +709,29 @@ the mixer; the mixer plays the 8 most recent speakers at most.
 - **The version lives only in `package.json`**; `tauri.conf.json` points at it
   (`"version": "../package.json"`). The Cargo crate versions are not used for releases.
 - `.github/workflows/release.yml` runs on pushes to `main` that touch `package.json` (or by
-  hand). If no published release `vX.Y.Z` exists for the current version it builds all
-  platforms into a draft release with `tauri-apps/tauri-action`, then a final job publishes it
-  only after every platform succeeded. Release with `npm version patch && git push --follow-tags`.
-  The tag has to be pushed with the commit: without it the build finishes and then fails at
-  "create a release" with *Resource not accessible by integration* (this happened with 0.2.0).
+  hand). Jobs, in order: `version` stops if `vX.Y.Z` is already published (a failed lookup
+  fails the run rather than counting as "not released") and otherwise insists the tag exists,
+  is exactly the commit being built, and is on main; `check` runs the whole Check workflow for
+  that commit; `prepare` deletes any draft left by an earlier run and makes one empty draft;
+  `build` (one job per system, `tauri-apps/tauri-action`) uploads into that draft by ID;
+  `publish` then looks at the draft itself and only makes it public if every installer is
+  there once, nothing is from another version, every update signature verifies (minisign)
+  against the public key in `tauri.conf.json`, and `latest.json` names windows-x86_64,
+  darwin-x86_64, darwin-aarch64 and linux-x86_64 and points only at files of this release.
+  Release with `npm version patch && git push --follow-tags`. The tag has to be pushed with
+  the commit: without it `version` fails at once and says so.
+- The build jobs each add their part to `latest.json` (read, change, upload), so one can
+  overwrite another's. `publish` catches that and says which system's build job to run again
+  ("Re-run failed jobs" keeps the draft; a full re-run starts a clean one).
+- Every action in the workflows is pinned to a full commit hash, with the version in a
+  comment, because they run beside the update signing key. To move one:
+  `git ls-remote https://github.com/<owner>/<repo> 'refs/tags/<tag>^{}'` (without `^{}` for a
+  tag that is not annotated), and read what changed. The Rust toolchain comes from the
+  runner's own rustup, not an action. Workflows have read-only permissions except the jobs
+  that upload (`prepare`, `build`, `publish`, the Pages deploy).
+- The rewritten release workflow has not run yet: the first release with it is the test,
+  the `minisign` step in particular (it assumes Tauri's `.sig` files are base64 of a minisign
+  signature, as the public key is, and that `.deb`/`.rpm` signatures are optional).
 - Node 24 everywhere: `.nvmrc`, `node-version` in the workflows, and action versions that
   themselves run on Node 24.
 - Targets: Windows NSIS installer (per-user, no admin), macOS universal `.dmg`, Linux
@@ -573,7 +747,9 @@ the mixer; the mixer plays the 8 most recent speakers at most.
   `releases/latest/download/latest.json`); builds without it never check. The app checks 15 s
   after start and every 6 hours, downloads and verifies in the background, emits
   `update_ready`, and installs only when the user clicks *Restart to update* (on Windows
-  installing ends the app, so it must not happen unprompted). Commands: `app_info`,
+  installing ends the app, so it must not happen unprompted). The core is stopped only
+  once the install has worked, except on Windows where it has to be first: there a failed
+  install restarts the app rather than leave it without a core. Commands: `app_info`,
   `check_update`, `install_update`. These are Tauri-only, not part of `api.rs`. So is
   `audio_devices` (in `voice.rs`), which lists inputs and outputs for Settings.
 - Updates are signed with a minisign key. The public key is in `tauri.conf.json`
@@ -603,14 +779,18 @@ the mixer; the mixer plays the 8 most recent speakers at most.
   native audio code cannot. `src-tauri/tauri.android.conf.json` gives it its own identifier
   (`chat.tincan.app`) and a minimum of Android 8 (API 26), which cpal's AAudio backend needs
   to link.
-- Backup: the manifest lets Android back up `tincan.db` (keys and history, not `images/`)
-  to the person's Google account, only where the backup is encrypted with the screen lock
-  (`res/xml/data_extraction_rules.xml`, and `backup_rules.xml` for Android 11 and
-  earlier). Phone-to-phone transfer is excluded: an old phone that still works should link
-  the new one instead. Never seen to back up or restore. Two things a restore can do that
-  nothing guards against: bring back a device whose original is still in use (two devices
-  with one key), and bring back a log older than what peers hold of it, so that anything
-  written before the first sync reuses sequence numbers and is ignored by everyone else.
+- Nothing is backed up or copied to a new phone: `allowBackup="false"`, and both rule files
+  (`res/xml/data_extraction_rules.xml` for Android 12 and later, `backup_rules.xml` before)
+  exclude every domain, because from Android 12 a phone-to-phone transfer can go ahead
+  whatever `allowBackup` says. The database holds the device's signing keys and its numbered
+  log: a restored copy beside a phone still in use is two devices with one key, and one older
+  than what peers hold signs under numbers already used. Until restoring is designed (a
+  recovered phone should come back as a new device), linking a second device is the way to
+  keep a profile. For when it is: Tauri's `app_data_dir` on Android is the app's data
+  directory, which the backup rules call the `root` domain, not `file`.
+- `MainActivity.kt` still asks for the microphone at launch. Asking at the first voice join
+  needs a Tauri mobile plugin command (Kotlin `requestPermissions`, Rust glue) that the
+  interface awaits before `voice_join`, with a denied state.
 - `tauri-plugin-updater` is a desktop-only dependency. On mobile `update_mobile.rs` stands in
   for `update.rs` with the same three commands, so the window's code does not differ.
 - Build with the Android SDK, an NDK and a JDK installed, and the Rust Android targets added:
@@ -624,31 +804,59 @@ the mixer; the mixer plays the 8 most recent speakers at most.
 
   This has produced a debug APK on Linux (NDK 27). It has never been installed or run, so
   whether audio, the file picker and the layout behave on a real phone is unknown. The
-  release workflow does not build it.
+  release workflow does not build it. The Check workflow builds this debug APK on every
+  push in a job that reports failure without failing the run.
 
 ## Testing
 
-- `crates/core/tests/e2e.rs` is the main safety net: join approval and denial, sync both ways,
-  member-to-member sync with the owner offline, catch-up after restart, renames, voice frames
-  reaching only the same channel, mute, remove and re-admit; images arriving, including from
-  a member with the owner gone; linking devices in both directions, automatic admission,
-  rename and room list sync between devices, and removing a person with two devices; the
-  posting limit, ignoring and un-ignoring, remove-and-delete, declined and paused requests,
-  a replaced invite code; owner actions from a linked device, with the device the room was made
-  on both running and gone, the linked device taking join requests meanwhile and handing
-  them back; a room log split between two owner devices and repaired; the password; held images and previews; seven data-saver devices as a partial
-  mesh, with voice presence and audio across it. Add to it when changing the protocol or
-  the reducer.
-- `crates/audio` unit tests cover the codec round trip with packet loss, DTX, mixing range and
-  the resampler.
-- `crates/video` unit tests cover the colours and scaling of the conversion and an encode
-  and decode round trip, with and without slices; and, only on a machine whose graphics
-  card has an encoder (they pass saying so otherwise, as on CI): the same round trip on
-  the card, the card's own colour conversion, and overlapped encoding; and the stream
-  headers written for VA-API (that our decoder takes them, not that a driver does); and that
-  the check an untried card's encoder must pass lets working encoders through and stops
-  pictures that are blank, moved or have their colours swapped. `showing_a_screen` in `e2e.rs` covers the
-  transport: who may watch, key frames first, a viewer who falls behind, stopping.
+- `crates/core/tests/` is the main safety net, one file a subject. `chat.rs`: join approval
+  and denial, sync both ways, member-to-member sync with the owner offline, catch-up after
+  restart, renames, voice frames reaching only the same channel, mute, remove and re-admit.
+  `images.rs`: images arriving, including from a member with the owner gone; held images
+  and previews. `devices.rs`: linking devices in both directions, automatic admission,
+  rename and room list sync between devices, removing a person with two devices; owner
+  actions from a linked device, with the device the room was made on both running and
+  gone, the linked device taking join requests meanwhile and handing them back; a room log
+  split between two owner devices and repaired. `limits.rs`: the posting limit, ignoring
+  and un-ignoring, remove-and-delete, declined and paused requests, a replaced invite code;
+  seven data-saver devices as a partial mesh, with voice presence and audio across it.
+  `password.rs`. `screen.rs` (`showing_a_screen`): who may watch, key frames first, a
+  viewer who falls behind, stopping. Add to them when changing the protocol or the reducer.
+- Core unit tests sit beside what they test (the reducer, decoders of old wire forms,
+  settings, the vault, error codes).
+- `crates/audio` unit tests cover: the codec round trip with a lost packet, recovery of a
+  lost frame from the next packet, DTX; the mixer (restart after rejoin, late and repeated
+  packets, silence not filled in, trimming, per-speaker gain, the eight-speaker cut-off,
+  mixing range); the resampler (duration, chunking, aliasing, zero rate); the sample queue
+  across two threads; the downmix; device supervision (loss, retry, stop); and the session
+  with fake devices (start/stop, packets outside a call, channel switch, mute, device
+  change, speaking, the thread).
+- `crates/video` unit tests cover: pictures and bounded copies (`picture.rs`); colours,
+  scaling, padded rows and too-small sizes (`convert.rs`); the worker pool; the generic
+  encoder with a stand-in backend (sizes, overlap, stopping after an error); pacing and key
+  frames; the stream loop with stand-ins for screen and encoder (idle, card failing
+  mid-stream, software failing too, screen gone, panic, overlap, stopping promptly);
+  choosing a screen by id; the game detector; the check an untried encoder must pass and
+  its note on disk; the VA-API headers, including the slice header parsed back. On a
+  machine whose card has an encoder (they pass saying so otherwise): round trip, the card's
+  colour conversion with a gradient in padded rows, and overlap on the card.
+- `npm test` drives the state layer (`createApp` with a hand-answered core,
+  `state/testing.ts`) through loading, paging, resync, removal, unread and settings
+  orderings; the stream player; linkify; the image cache; focus in dialogs (jsdom); and
+  pins the key picture for four IDs. Not covered: Composer, Lightbox, Lock, anything
+  Tauri-only.
+- `crates/devserver` has one test: which Host and Origin headers are answered.
+- Wanted and not written: a crash in the middle of `apply_batch` (that memory is rebuilt
+  and nothing half-applied stays), the reducer fed one set of events in every order,
+  random bytes into every wire decoder and `image_dimensions`, a room created on a linked
+  device.
+- Since the codebase was restructured the desktop app has only been compiled (`cargo clippy -p
+  tincan`), not run: voice through the new audio session, streaming through the new video
+  crate and the reworked shell are checked by their unit tests, `mic-check` and
+  `screen-check`, and the interface by a headless browser against two `tincan-dev`
+  instances (naming, creating, joining, approving, messages, a picture, channels, unread,
+  reload, settings, menus, narrow layout). Run the app before releasing. What follows was
+  true of the code before that.
 - Streaming was run end to end on Linux/X11 (two copies of the app on a virtual display).
   In software: start from the button and from a detected full-screen window, watch, full
   window, stop, leave voice. On the graphics card: start from the button and watch, also

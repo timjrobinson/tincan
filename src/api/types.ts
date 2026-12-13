@@ -127,7 +127,9 @@ export type CoreEvent =
   | { type: "stream_error"; message: string }
   /// `watch` is the number `stream_watch` was given.
   | { type: "stream_ended"; device: string; watch?: number }
-  | { type: "resync" };
+  | { type: "resync" }
+  /// The core has stopped (the app is closing or restarting to update).
+  | { type: "closed" };
 
 /// Command errors the interface acts on, rather than only showing. Anything else is "error".
-export type ErrorCode = "locked" | "bad_password" | "not_here" | "error";
+export type ErrorCode = "locked" | "bad_password" | "not_here" | "in_use" | "error";
