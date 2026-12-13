@@ -2,6 +2,12 @@
 
 use super::*;
 
+/// How long after connecting each further member is asked what we lack, and the longest.
+const FIRST_HAVE_STAGGER: Duration = Duration::from_millis(1500);
+const FIRST_HAVE_LATEST: Duration = Duration::from_secs(8);
+/// How long a room joined afresh counts as having its history still to fetch.
+const NEW_HERE: Duration = Duration::from_secs(120);
+
 impl Inner {
     /// Whether a room should be on the network. Always, unless data saver is on: then only
     /// while it is being looked at or talked in, or for a short while now and then.
@@ -48,6 +54,10 @@ impl Inner {
     pub(super) fn start_dialing(self: &Arc<Self>, room: &Arc<Room>) {
         // For a device admitted before certificates were posted.
         self.publish_cert(room);
+        // Once: let back in a moment after being removed, the loops are still running.
+        if room.on_network.swap(true, Ordering::Relaxed) {
+            return;
+        }
         let (inner, r) = (self.clone(), room.clone());
         room.spawn(async move { inner.dial_loop(r).await });
         room.spawn(self.clone().blob_loop(room.clone()));
@@ -386,9 +396,25 @@ impl Inner {
         lock(&room.dialing).remove(&peer);
         lock(&room.dial_backoff).clear(&peer);
         debug!(me = %self.me.fmt_short(), peer = %peer.fmt_short(), we_dialed, "peer connected");
-        let _ = tx.try_send(PeerMsg::Have {
-            heads: self.have_heads(room),
-        });
+        // Members are asked at once for what we lack. Except by a device new to the room:
+        // it asks the first it reaches, and the others a little later, by which time
+        // much is here. It would otherwise be sent the whole history by every member at
+        // the same moment.
+        let others = lock(&room.peers).len().saturating_sub(1) as u32;
+        let new_here = room.new_since.is_some_and(|at| at.elapsed() < NEW_HERE);
+        if others == 0 || !new_here {
+            let _ = tx.try_send(PeerMsg::Have {
+                heads: self.have_heads(room),
+            });
+        } else {
+            let (inner, r, tx) = (self.clone(), room.clone(), tx.clone());
+            room.spawn(async move {
+                tokio::time::sleep((FIRST_HAVE_STAGGER * others).min(FIRST_HAVE_LATEST)).await;
+                let _ = tx.try_send(PeerMsg::Have {
+                    heads: inner.have_heads(&r),
+                });
+            });
+        }
         if let Some(msg) = self.voice_msg(room) {
             let _ = tx.try_send(msg);
         }
@@ -448,12 +474,15 @@ impl Inner {
                         break;
                     }
                     if let Some(p) = lock(&room.peers).get_mut(&peer).filter(|p| p.conn_id == conn_id) {
-                        for (author, head) in &heads {
+                        // "Everything" means it wants nothing of that author for now
+                        // (ignored, or written by a version it cannot read), not that
+                        // it holds what they write next.
+                        for (author, head) in heads.iter().filter(|(_, head)| *head != u64::MAX) {
                             let known = p.known.entry(*author).or_insert(0);
                             *known = (*known).max(*head);
                         }
                     }
-                    self.note_own_claim(room, &heads);
+                    self.note_own_claim(room, peer, &heads);
                     let _ = theirs_tx.send(heads);
                 }
                 PeerMsg::Events(events) => {
@@ -465,8 +494,12 @@ impl Inner {
                             *known = (*known).max(ev.seq.saturating_add(1));
                         }
                     }
+                    let fresh;
                     let gap = match self.apply_batch(room, events, Some(peer)) {
-                        Ok(outcome) => outcome.gap,
+                        Ok(outcome) => {
+                            fresh = outcome.new;
+                            outcome.gap
+                        }
                         Err(err) => {
                             warn!("could not take in events: {err:#}");
                             break;
@@ -478,11 +511,16 @@ impl Inner {
                             heads: self.have_heads(room),
                         });
                     }
+                    // What we already had costs little: several peers catching a new
+                    // device up send much of the same.
+                    let cost = fresh as f64 + (count - fresh.min(count)) as f64 / 10.0;
                     let wait = lock(&budget.events_in)
-                        .take(count as f64)
+                        .take(cost)
                         .max(lock(&budget.bytes_in).take(bytes as f64));
                     if !wait.is_zero() {
-                        tokio::time::sleep(wait.min(Duration::from_secs(30))).await;
+                        // All of it: capped short, a frame packed with small events
+                        // would buy many times the rate.
+                        tokio::time::sleep(wait.min(Duration::from_secs(600))).await;
                     }
                 }
                 PeerMsg::Voice { channel, muted, stream } => {

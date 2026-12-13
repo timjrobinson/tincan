@@ -50,8 +50,8 @@ impl Inner {
         .context("handshake timed out")??;
         drop(starting);
         ensure!(!room.is_closed(), "this chatroom has been left");
-        let name = req.name.trim().to_string();
-        check_name(&name)?;
+        // What cannot be seen in a name is left out before the owner is shown it.
+        let name = clean_name(&req.name)?;
         let person = match &req.cert {
             Some(cert) => {
                 cert.verify(&requester)?;
@@ -113,7 +113,8 @@ impl Inner {
                     let declined = lock(&room.declined);
                     declined.contains(&requester) || declined.contains(&person)
                 };
-                let has_code = lock(&room.invite).is_none_or(|token| req.token == Some(token));
+                let has_code = lock(&room.invite)
+                    .is_none_or(|token| req.token.is_some_and(|theirs| same_token(&theirs, &token)));
                 let open = room.accepting.load(Ordering::Relaxed);
                 if declined {
                     // The owner has answered this one. They are not asked again.
@@ -275,7 +276,7 @@ impl Inner {
             let done = match reply {
                 JoinReply::Info { room_name } => {
                     if check_name(&room_name).is_ok() {
-                        lock(&room.state).name = room_name;
+                        lock(&room.state).name = shown_name(&room_name);
                     }
                     false
                 }
@@ -290,7 +291,7 @@ impl Inner {
                         st.status = Status::Joined;
                         st.owner = Some(owner);
                         if check_name(&room_name).is_ok() {
-                            st.name = room_name;
+                            st.name = shown_name(&room_name);
                         }
                         st.admits.insert(self.me, admit);
                     }

@@ -11,6 +11,8 @@ pub const NAME_TS: &str = "name_ts";
 pub const SETTINGS: &str = "settings";
 /// What is kept of the password (`vault::VaultRow`).
 pub const VAULT: &str = "vault";
+/// Set once the images kept from before they were checked on arrival have been checked.
+pub const BLOBS_VETTED: &str = "blobs_vetted";
 
 /// Prefixes of the per-room entries. `Store::delete_room` removes every one of them, so a
 /// new kind of entry belongs in this list.

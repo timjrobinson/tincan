@@ -79,7 +79,7 @@ impl Node {
             v.viewers.clear();
             (room, session)
         };
-        inner.demand.send_modify(|d| d.viewers = 0);
+        inner.publish_viewers(false);
         if let Some(room) = lock(&inner.rooms).get(&room).cloned() {
             inner.announce_voice(&room);
         }
@@ -103,7 +103,7 @@ impl Node {
             v.viewers.clear();
             v.at
         };
-        inner.demand.send_modify(|d| d.viewers = 0);
+        inner.publish_viewers(false);
         if let Some((room, _)) = at {
             if let Some(room) = lock(&inner.rooms).get(&room).cloned() {
                 inner.announce_voice(&room);
@@ -255,10 +255,8 @@ impl Inner {
             send.finish()?;
             return Ok(());
         };
-        self.demand.send_modify(|d| {
-            d.viewers = viewers;
-            d.key += 1;
-        });
+        let _ = viewers;
+        self.publish_viewers(true);
         self.emit_my_voice();
 
         let sending = async {
@@ -290,10 +288,25 @@ impl Inner {
             ours.then(|| v.viewers.len())
         };
         if let Some(left) = gone {
-            self.demand.send_modify(|d| d.viewers = left);
+            let _ = left;
+        self.publish_viewers(false);
             self.emit_my_voice();
         }
         result
+    }
+
+    /// Tells the shell how many are watching, and with `key` that a key frame is wanted.
+    /// The number is read and sent under the one lock, so that two viewers coming and
+    /// going at once cannot leave the shell with the count of whichever was slower.
+    pub(super) fn publish_viewers(&self, key: bool) {
+        let v = lock(&self.voice);
+        let viewers = v.viewers.len();
+        self.demand.send_modify(|d| {
+            d.viewers = viewers;
+            if key {
+                d.key += 1;
+            }
+        });
     }
 
     /// Stops sending our screen to one device, if that is its connection.
@@ -306,7 +319,8 @@ impl Inner {
             v.viewers.remove(&peer);
             v.viewers.len()
         };
-        self.demand.send_modify(|d| d.viewers = left);
+        let _ = left;
+        self.publish_viewers(false);
         self.emit_my_voice();
     }
 }

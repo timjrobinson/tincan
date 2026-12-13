@@ -10,6 +10,8 @@ const BLOB_RETRY: Duration = Duration::from_secs(60);
 /// The longest a transfer may go without a single byte moving.
 const BLOB_IDLE: Duration = Duration::from_secs(30);
 const BLOB_CHUNK: usize = 64 * 1024;
+/// Bytes a second below which a peer is given up on for this image and another asked.
+const BLOB_SLOWEST: f64 = 16.0 * 1024.0;
 
 impl Node {
     /// An image's type and bytes, once it has arrived (`Code::NotHere` until then).
@@ -105,7 +107,7 @@ impl Inner {
 
     /// Marks an image as present and tells the UI, for every room that shows it. `via`
     /// is the room whose member it came from.
-    pub(super) fn blob_arrived(&self, hash: &BlobHash, via: &RoomId) -> Result<()> {
+    pub(super) fn blob_arrived(&self, hash: &BlobHash, via: Option<&RoomId>) -> Result<()> {
         let rooms = lock(&self.store).set_blob_have(hash, via, now_ms())?;
         for room in rooms {
             self.emit(UiEvent::Image {
@@ -152,6 +154,38 @@ impl Inner {
         }
     }
 
+    /// Once, after updating from a version that kept whatever bytes matched a hash: what
+    /// is not a picture we would show is deleted, and no longer handed to others.
+    pub(super) fn vet_blobs(self: &Arc<Self>) {
+        if lock(&self.store).kv_get(keys::BLOBS_VETTED).ok().flatten().is_some() {
+            return;
+        }
+        let inner = self.clone();
+        self.spawn_task(async move {
+            let done = tokio::task::spawn_blocking(move || -> Result<()> {
+                let present = lock(&inner.store).present_blobs()?;
+                for hash in present {
+                    let path = inner.blob_path(&hash);
+                    let Ok(data) = std::fs::read(&path) else { continue };
+                    let usable = blake3::hash(&data).as_bytes() == &hash
+                        && image_mime(&data).is_some()
+                        && image_fits(&data, u32::MAX, MAX_IMAGE_PIXELS);
+                    if !usable {
+                        lock(&inner.store).drop_blob(&hash, true)?;
+                        let _ = std::fs::remove_file(&path);
+                    }
+                }
+                lock(&inner.store).kv_set(keys::BLOBS_VETTED, &[1])
+            })
+            .await;
+            match done {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => warn!("could not check the stored images: {err:#}"),
+                Err(err) => warn!("could not check the stored images: {err}"),
+            }
+        });
+    }
+
     /// Deletes images until what is left fits the limit in the settings: other people's
     /// before our own, and of each the ones that have been here longest. They stay in
     /// the conversation, to be fetched again if asked for.
@@ -195,7 +229,9 @@ impl Inner {
             // Peers that did not answer this round. Version 0.1 never does.
             let mut deaf: HashSet<PublicKey> = HashSet::new();
             for (hash, size) in missing {
-                let mut got = self.blob_path(&hash).exists();
+                // Here already, from another chatroom: shown, and not fetched again.
+                let had = self.blob_path(&hash).exists();
+                let mut got = had;
                 let mut refused = false;
                 let mut peers: Vec<(PublicKey, Connection)> = lock(&room.peers)
                     .iter()
@@ -231,7 +267,8 @@ impl Inner {
                         warn!("failed to set an image aside: {err:#}");
                     }
                 } else if got {
-                    if let Err(err) = self.blob_arrived(&hash, &room.id) {
+                    // Only what a member of this room gave us is given to its members.
+                    if let Err(err) = self.blob_arrived(&hash, (!had).then_some(&room.id)) {
                         warn!("failed to record image: {err:#}");
                     }
                     self.trim_cache();
@@ -246,7 +283,9 @@ impl Inner {
 
     /// Asks one peer for an image.
     async fn fetch_blob(&self, conn: &Connection, hash: &BlobHash, size: u32) -> Result<Fetched> {
-        let (mut send, mut recv) = conn.open_bi().await?;
+        let (mut send, mut recv) = timeout(HANDSHAKE_TIMEOUT, conn.open_bi())
+            .await
+            .context("no stream")??;
         let reply = timeout(HANDSHAKE_TIMEOUT, async {
             write_frame(&mut send, &BlobRequest { hash: *hash }).await?;
             let _ = send.finish();
@@ -263,8 +302,12 @@ impl Inner {
         );
         // Read as it comes, giving up only when nothing has moved for a while: a slow
         // connection is not a dead one, and a dead one does not hold us for minutes.
+        // Nor does one that only ever trickles: the others wait behind this one.
+        let started = Instant::now();
+        let allowed = BLOB_IDLE + Duration::from_secs_f64(size as f64 / BLOB_SLOWEST);
         let mut data = Vec::with_capacity(size as usize);
         while data.len() < size as usize {
+            ensure!(started.elapsed() < allowed, "too slow");
             let want = (size as usize - data.len()).min(BLOB_CHUNK);
             let chunk = timeout(BLOB_IDLE, recv.read_chunk(want))
                 .await

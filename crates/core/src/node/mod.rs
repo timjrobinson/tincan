@@ -320,9 +320,14 @@ struct Room {
     /// The most a member has said it holds of what this device wrote, and when. While
     /// that is more than we hold, we have lost some of our own log (a restored backup)
     /// and must have it back before writing, or we would use its numbers twice.
-    own_claim: Mutex<Option<(u64, Instant)>>,
+    own_claim: Mutex<HashMap<PublicKey, (u64, Instant)>>,
+    /// Whether the room's dial and image loops are running.
+    on_network: AtomicBool,
     /// Joined afresh and not yet heard from any member what it holds: the same danger.
     fresh: AtomicBool,
+    /// When the room was opened, if it was joined afresh then: for a while after it has
+    /// a whole history to fetch.
+    new_since: Option<Instant>,
     /// Devices told of their removal lately, so that it is not said at every knock.
     told_removed: Mutex<HashMap<PublicKey, Instant>>,
     /// Open join requests still connected and waiting for the owner's decision.
@@ -568,6 +573,7 @@ impl Node {
         let _ = inner.router.set(router);
 
         inner.reconcile_blobs();
+        inner.vet_blobs();
         for row in rows {
             let id = row.id;
             if let Err(err) = inner.load_room(row).await {

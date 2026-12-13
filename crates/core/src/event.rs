@@ -252,6 +252,19 @@ pub fn clean_name(name: &str) -> Result<String> {
     Ok(name)
 }
 
+/// A name someone else chose, as it is kept and shown. `check_name` cannot turn a name
+/// away for what is in it (the event carrying it is validly signed and has to be taken),
+/// so what cannot be seen, and what turns the text around it, is left out here, the same
+/// for everyone.
+pub fn shown_name(name: &str) -> String {
+    let shown = clean_label(name, MAX_NAME_LEN);
+    if shown.is_empty() {
+        "Unnamed".into()
+    } else {
+        shown
+    }
+}
+
 /// Text from a peer that is shown on one line (a stream's title), made safe to show.
 pub fn clean_label(text: &str, max: usize) -> String {
     text.chars()
@@ -265,6 +278,13 @@ pub fn clean_label(text: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_from_others_are_shown_without_tricks() {
+        assert_eq!(shown_name("\u{202e}ecilA\u{200b}"), "ecilA");
+        assert_eq!(shown_name("\u{200b}\u{202e}"), "Unnamed");
+        assert_eq!(shown_name("Zoë 🙂"), "Zoë 🙂");
+    }
 
     #[test]
     fn typed_names_lose_what_cannot_be_seen() {

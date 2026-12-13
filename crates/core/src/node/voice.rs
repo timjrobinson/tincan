@@ -29,7 +29,7 @@ impl Node {
             (previous, moved)
         };
         if moved {
-            inner.demand.send_modify(|d| d.viewers = 0);
+            inner.publish_viewers(false);
         }
         if let Some((old, _)) = previous.filter(|(old, _)| *old != room.id) {
             if let Some(old) = lock(&inner.rooms).get(&old).cloned() {
@@ -49,7 +49,7 @@ impl Node {
             v.viewers.clear();
             v.at.take()
         };
-        inner.demand.send_modify(|d| d.viewers = 0);
+        inner.publish_viewers(false);
         if let Some((room, _)) = previous {
             if let Some(room) = lock(&inner.rooms).get(&room).cloned() {
                 inner.announce_voice(&room);

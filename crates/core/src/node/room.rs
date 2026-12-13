@@ -371,8 +371,10 @@ impl Inner {
             dial_backoff: Mutex::default(),
             budgets: Mutex::new(HashMap::new()),
             stalled: Mutex::new(HashSet::new()),
-            own_claim: Mutex::new(None),
+            own_claim: Mutex::new(HashMap::new()),
+            on_network: AtomicBool::new(false),
             fresh: AtomicBool::new(fresh),
+            new_since: fresh.then(Instant::now),
             told_removed: Mutex::new(HashMap::new()),
             waiters: Mutex::new(HashMap::new()),
             tasks: Mutex::new(Vec::new()),
@@ -448,6 +450,7 @@ impl Inner {
 
     /// Takes a room off the network: its tasks, its connections, our voice if it is there.
     pub(super) fn stop_network(&self, room: &Room) {
+        room.on_network.store(false, Ordering::Relaxed);
         for task in lock(&room.tasks).drain(..) {
             task.abort();
         }
@@ -469,7 +472,7 @@ impl Inner {
             }
         };
         if was_here {
-            self.demand.send_modify(|d| d.viewers = 0);
+            self.publish_viewers(false);
             self.emit_my_voice();
         }
     }

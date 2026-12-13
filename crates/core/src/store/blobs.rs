@@ -78,12 +78,18 @@ impl Store {
     /// Notes that an image's file is here now, for every room that refers to it; and that
     /// it came through `via`, whose members may therefore have it from us. Returns the
     /// rooms that show it.
-    pub fn set_blob_have(&self, hash: &BlobHash, via: &RoomId, now: u64) -> Result<Vec<RoomId>> {
+    ///
+    /// Without `via` the file was here already, from another room: no room's members get
+    /// it from us on the strength of that. Whoever only knows its hash must not be able
+    /// to have the picture by posting the hash somewhere we both are.
+    pub fn set_blob_have(&self, hash: &BlobHash, via: Option<&RoomId>, now: u64) -> Result<Vec<RoomId>> {
         self.atomic(|| {
-            self.db.execute(
-                "UPDATE room_blobs SET servable = 1 WHERE room_id = ? AND hash = ?",
-                params![via.as_bytes(), hash],
-            )?;
+            if let Some(via) = via {
+                self.db.execute(
+                    "UPDATE room_blobs SET servable = 1 WHERE room_id = ? AND hash = ?",
+                    params![via.as_bytes(), hash],
+                )?;
+            }
             let mut stmt = self.db.prepare(
                 "UPDATE room_blobs SET have = 1, held = 0, added = ? WHERE hash = ? RETURNING room_id",
             )?;
@@ -247,7 +253,7 @@ mod tests {
             now,
         };
         store.put_blob_ref(&a, blob(hash, false, false, 1)).unwrap();
-        assert_eq!(store.set_blob_have(&hash, &a, 2).unwrap(), [a]);
+        assert_eq!(store.set_blob_have(&hash, Some(&a), 2).unwrap(), [a]);
         // Room B's log now names the same image. The file exists, so it shows...
         let seen = store.put_blob_ref(&b, blob(hash, true, false, 3)).unwrap();
         assert!(seen.have && !seen.servable);

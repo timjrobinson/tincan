@@ -59,8 +59,10 @@ impl Inner {
                 SignedEvent::create(&room.id, secret, seq, &Event { ts, body })
             })
             .collect::<Result<Vec<_>>>()?;
-        let outcome = self.apply_batch(room, events, None)?;
-        ensure!(outcome.new == count, "the chatroom changed meanwhile. Try again");
+        // All of them or none: if another device's event took one of these numbers in the
+        // meantime, the rest must not go in without it.
+        let outcome = self.apply(room, events, None, true)?;
+        debug_assert_eq!(outcome.new, count);
         Ok(())
     }
 
@@ -111,25 +113,47 @@ impl Inner {
         // much, a number we pick could be one already used.
         ensure!(!room.fresh.load(Ordering::Relaxed), SYNCING);
         let claimed = lock(&room.own_claim)
+            .values()
             .filter(|(_, at)| at.elapsed() < OWN_CLAIM_TTL)
-            .map_or(0, |(head, _)| head);
+            .map(|(head, _)| *head)
+            .max()
+            .unwrap_or(0);
         let cutoff = me.cutoff.unwrap_or(u64::MAX);
         ensure!(seq >= claimed.min(cutoff), SYNCING);
         Ok(seq)
     }
 
     /// A member said how much it holds of what this device wrote.
-    pub(super) fn note_own_claim(self: &Arc<Self>, room: &Arc<Room>, theirs: &[(PublicKey, u64)]) {
+    pub(super) fn note_own_claim(
+        self: &Arc<Self>,
+        room: &Arc<Room>,
+        from: PublicKey,
+        theirs: &[(PublicKey, u64)],
+    ) {
         let claimed = theirs
             .iter()
             .find(|(author, _)| *author == self.me)
-            // "Everything" is what a device says of someone it ignores: no claim at all.
-            .filter(|(_, head)| *head != u64::MAX)
             .map_or(0, |(_, head)| *head);
-        if claimed > lock(&room.state).head(&self.me) {
-            let mut claim = lock(&room.own_claim);
-            let known = claim.filter(|(_, at)| at.elapsed() < OWN_CLAIM_TTL).map_or(0, |c| c.0);
-            *claim = Some((claimed.max(known), Instant::now()));
+        if claimed == u64::MAX {
+            // "Everything" is what a device says of someone it ignores: it tells us
+            // nothing about what there is of ours.
+            return;
+        }
+        {
+            let ours = lock(&room.state).head(&self.me);
+            let mut claims = lock(&room.own_claim);
+            claims.retain(|_, (_, at)| at.elapsed() < OWN_CLAIM_FORGET);
+            if claimed <= ours {
+                claims.remove(&from);
+            } else if let Some((head, _)) = claims.get_mut(&from) {
+                // Saying it again does not make it hold longer: a device that claims and
+                // never sends could otherwise keep us from writing for good. The time
+                // runs from its first claim, and it is not heard on this for a while
+                // after.
+                *head = (*head).max(claimed);
+            } else if claims.len() < MAX_MEMBERS {
+                claims.insert(from, (claimed, Instant::now()));
+            }
         }
         if room.fresh.swap(false, Ordering::Relaxed) {
             if let Err(err) = lock(&self.store).kv_delete(&keys::fresh(&room.id)) {
@@ -157,13 +181,30 @@ impl Inner {
         events: Vec<SignedEvent>,
         source: Option<PublicKey>,
     ) -> Result<Outcome> {
-        ensure!(!room.is_closed(), "this chatroom has been left");
+        self.apply(room, events, source, false)
+    }
+
+    /// `apply_batch`. With `whole`, an event that cannot be taken undoes the others too.
+    fn apply(
+        self: &Arc<Self>,
+        room: &Arc<Room>,
+        events: Vec<SignedEvent>,
+        source: Option<PublicKey>,
+        whole: bool,
+    ) -> Result<Outcome> {
+        const MEANWHILE: &str = "the chatroom changed meanwhile. Try again";
         let ignored = lock(&self.ignored).clone();
         let mut outcome = Outcome::default();
         let mut after;
+        let mut refused = false;
         {
             let mut st = lock(&room.state);
             let store = lock(&self.store);
+            // Under the locks that leaving takes before it deletes: a write that waited
+            // for them must not bring the room back.
+            ensure!(!room.is_closed(), "this chatroom has been left");
+            // What the store holds, to go back to if this cannot be written.
+            let before = (st.status, st.name.clone(), st.owner);
             after = After {
                 new: Vec::new(),
                 effects: Vec::new(),
@@ -187,7 +228,12 @@ impl Inner {
                             continue;
                         }
                     }
-                    let event = match st.check(&room.id, &ev) {
+                    let checked = st.check(&room.id, &ev);
+                    if whole && !matches!(checked, Ok(Check::New(_))) {
+                        refused = true;
+                        bail!(MEANWHILE);
+                    }
+                    let event = match checked {
                         Ok(Check::New(event)) => event,
                         Ok(Check::Dup) => {
                             if ev.author == room.id {
@@ -246,7 +292,7 @@ impl Inner {
             });
             if let Err(err) = done {
                 // The state has run ahead of what is stored. Back to what is.
-                match self.replay(&store, room.id, st.status, st.name.clone(), st.owner, false) {
+                match self.replay(&store, room.id, before.0, before.1, before.2, false) {
                     Ok(mut rebuilt) => {
                         rebuilt.join_requests = std::mem::take(&mut st.join_requests);
                         if let Some(admit) = st.admits.get(&self.me) {
@@ -256,7 +302,10 @@ impl Inner {
                     }
                     Err(again) => warn!("could not rebuild a room after a failed write: {again:#}"),
                 }
-                return Err(err.context("could not save to the database"));
+                return Err(match refused {
+                    true => err,
+                    false => err.context("could not save to the database"),
+                });
             }
             if after.trimmed {
                 // What was deleted may have left its mark on the state (a name, a
@@ -382,6 +431,11 @@ impl Inner {
                     if member == self.me {
                         continue;
                     }
+                    // An old removal replayed while catching up, of someone let back in
+                    // since: their connection is as good as it was.
+                    if lock(&room.state).member(&member).is_some_and(|m| m.active) {
+                        continue;
+                    }
                     // It gets nothing more from us from this moment; the connection is
                     // kept a little longer so that it hears of its removal through it.
                     let conn_id = {
@@ -425,6 +479,7 @@ impl Inner {
                 });
             }
             // Back in after a removal: the room goes on the network again.
+            // (`start_dialing` does nothing if it never went off it.)
             (Status::Removed, Status::Joined) => self.start_dialing(room),
             _ => {}
         }
@@ -434,6 +489,11 @@ impl Inner {
         if after.trimmed {
             // Messages the interface may be showing are gone.
             self.emit(UiEvent::Resync);
+            // And the numbers they had will be used again: what peers were known to hold
+            // says nothing about what comes under them now.
+            for peer in lock(&room.peers).values_mut() {
+                peer.known.clear();
+            }
         }
         if from_room {
             *lock(&room.digest) = None;
@@ -589,6 +649,11 @@ impl Inner {
         // most likely): sending it again every minute would cost both ends for nothing.
         let mut tried: HashMap<PublicKey, (u64, Instant)> = HashMap::new();
         while theirs.changed().await.is_ok() {
+            // Removed while connected: the connection lives a moment longer so that it
+            // hears of that, and gets nothing else.
+            if lock(&room.peers).get(&peer).is_some_and(|p| p.revoked) {
+                return;
+            }
             let wait = lock(&budget.haves).take(1.0);
             if !wait.is_zero() {
                 tokio::time::sleep(wait).await;
@@ -674,6 +739,9 @@ const EVENT_BATCH: usize = 100;
 const STUCK_RETRY: Duration = Duration::from_secs(600);
 /// How long a member's word about what it holds of our own log keeps us from writing.
 const OWN_CLAIM_TTL: Duration = Duration::from_secs(30);
+/// And how long after that the same device is not heard on it again, unless what it
+/// claimed has arrived meanwhile.
+const OWN_CLAIM_FORGET: Duration = Duration::from_secs(600);
 
 #[cfg(test)]
 mod tests {

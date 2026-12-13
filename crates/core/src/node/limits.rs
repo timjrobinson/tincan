@@ -89,7 +89,9 @@ impl Budget {
     fn new(policy: &Policy) -> Self {
         const MB: f64 = 1024.0 * 1024.0;
         Self {
-            events_in: Mutex::new(Bucket::new(20_000.0, 20.0)),
+            // The steady rate is what a room's whole history is caught up at once the
+            // burst is spent: a hundred thousand events in under ten minutes.
+            events_in: Mutex::new(Bucket::new(20_000.0, 200.0)),
             bytes_in: Mutex::new(Bucket::new(32.0 * MB, 128.0 * 1024.0)),
             haves: Mutex::new(Bucket::new(4.0, 0.2)),
             voice_changes: Mutex::new(Bucket::new(6.0, 1.0)),

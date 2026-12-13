@@ -13,7 +13,7 @@ use iroh::PublicKey;
 use serde::Serialize;
 
 use crate::{
-    event::{ChannelKind, Event, EventBody, SignedEvent},
+    event::{shown_name, ChannelKind, Event, EventBody, SignedEvent},
     ids::{BlobHash, ChannelId, RoomId},
     wire::JoinAsk,
 };
@@ -436,7 +436,7 @@ impl RoomState {
                 }
                 // Another device of someone already here is not news.
                 let arrived = !self.person_active(person);
-                self.admit(device, person, name);
+                self.admit(device, person, &shown_name(name));
                 if let Some(channel) = self.notice_channel().filter(|_| arrived) {
                     out.push(notice(channel, *person, "joined"));
                 }
@@ -537,6 +537,7 @@ impl RoomState {
                 }
             }
             EventBody::Profile { name } => {
+                let name = &shown_name(name);
                 if self.member(&ev.author).is_some() {
                     let person = self.person_of(&ev.author);
                     // The author's own clock, unclamped: this has to come out the same for

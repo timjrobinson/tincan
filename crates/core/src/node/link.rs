@@ -457,7 +457,9 @@ impl Inner {
                         None => Err(anyhow!("your other device is not in this chatroom")),
                     };
                     let error = done.err().map(|err| format!("{err:#}"));
-                    if tx.send(LinkMsg::Done { id, error }).await.is_err() {
+                    // A device that takes nothing for this long is not there.
+                    let sent = timeout(HANDSHAKE_TIMEOUT, tx.send(LinkMsg::Done { id, error })).await;
+                    if !matches!(sent, Ok(Ok(()))) {
                         break;
                     }
                 }
@@ -637,12 +639,16 @@ impl Inner {
             if !batch.is_empty() {
                 batches.push(batch);
             }
-            // As fast as the other device reads them, and no faster.
-            for events in batches {
-                if tx.send(LinkMsg::RoomLog { room: id, events }).await.is_err() {
-                    break;
+            // As fast as the other device reads them, and no faster; and not from here,
+            // which is where its messages are read: two devices each waiting to send the
+            // other a long log, neither reading, would wait for ever.
+            self.spawn_task(async move {
+                for events in batches {
+                    if tx.send(LinkMsg::RoomLog { room: id, events }).await.is_err() {
+                        break;
+                    }
                 }
-            }
+            });
         }
         // Who has been turned away, so that every device of the owner turns them away.
         for (id, cleared, who) in theirs.declined.into_iter().take(1024) {
