@@ -1,18 +1,26 @@
-//! Connects the core's voice transport to the sound devices: packets from peers go into the
-//! mixer, microphone packets go out through the node, and the window hears who is talking.
+//! Connects the core's voice transport to the sound devices. All of the behaviour is in
+//! `tincan_audio::session`: this only passes things along. Packets from peers and where
+//! the core says we are go in; microphone packets go out through the node, and the window
+//! hears who is talking and what went wrong.
 
-use std::{
-    sync::{Arc, Mutex},
-    time::Duration,
-};
-
-use tincan_audio::{Choice, DeviceList, Engine, Mixer};
-use tincan_core::{Node, PublicKey, Settings, UiEvent};
+use tincan_audio::{Choice, DeviceList, Devices, Event, Handle, Voice};
+use tincan_core::{MyVoiceView, Node, PublicKey, Settings, UiEvent};
 use serde_json::json;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::EVENT;
+
+/// The running voice session, kept so that it can be stopped on the way out. What tells
+/// two channels apart is the chatroom and the channel in it.
+pub struct Session(Handle<PublicKey, (String, u32)>);
+
+/// Closes the microphone and speakers and waits until they are. Called when the app exits.
+pub fn stop(app: &AppHandle) {
+    if let Some(session) = app.try_state::<Session>() {
+        session.0.stop();
+    }
+}
 
 /// The sound devices the person picked in Settings.
 fn choice(settings: &Settings) -> Choice {
@@ -21,6 +29,13 @@ fn choice(settings: &Settings) -> Choice {
         input: pick(&settings.audio_in),
         output: pick(&settings.audio_out),
     }
+}
+
+fn place(voice: Option<MyVoiceView>) -> Option<Voice<(String, u32)>> {
+    voice.map(|v| Voice {
+        place: (v.room, v.channel),
+        muted: v.muted,
+    })
 }
 
 /// The microphones and outputs to choose from, for Settings.
@@ -40,98 +55,68 @@ pub async fn audio_devices() -> Result<serde_json::Value, String> {
 }
 
 pub fn spawn(node: Node, app: AppHandle) {
-    let mixer: Arc<Mutex<Mixer<PublicKey>>> = Arc::default();
+    let (sender, window) = (node.clone(), app.clone());
+    let session = tincan_audio::spawn(
+        Devices,
+        node.id(),
+        choice(&node.settings()),
+        move |packet: &[u8]| sender.voice_send(packet),
+        move |event| {
+            let payload = match event {
+                Event::Speaking(ids) => {
+                    let ids: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
+                    json!({ "type": "speaking", "ids": ids })
+                }
+                Event::Error(message) => json!({ "type": "audio_error", "message": message }),
+            };
+            let _ = window.emit(EVENT, payload);
+        },
+    );
+    let session = match session {
+        Ok(session) => session,
+        Err(err) => {
+            tracing::error!("no voice: could not start its thread: {err}");
+            return;
+        }
+    };
+    if !app.manage(Session(session)) {
+        // Started twice: the first one stands.
+        stop(&app);
+        return;
+    }
 
     if let Some(mut packets) = node.take_voice_receiver() {
-        let mixer = mixer.clone();
+        let app = app.clone();
         tauri::async_runtime::spawn(async move {
             while let Some(packet) = packets.recv().await {
-                let mut mixer = mixer.lock().unwrap_or_else(|e| e.into_inner());
-                if let Err(err) = mixer.push(packet.peer, packet.seq, &packet.data) {
+                // Dropped by the session unless we are in a voice channel.
+                let session = app.state::<Session>();
+                if let Err(err) = session.0.packet(packet.peer, packet.seq, &packet.data, packet.gain) {
                     tracing::debug!("dropped a voice packet: {err:#}");
                 }
-                // The volume the person chose for this speaker.
-                mixer.set_gain(packet.peer, packet.gain);
             }
         });
     }
 
     tauri::async_runtime::spawn(async move {
         let mut events = node.subscribe();
-        let mut engine: Option<Engine> = None;
-        let mut devices = choice(&node.settings());
-        let mut muted = false;
-        let mut speaking: Vec<String> = Vec::new();
-        let mut tick = tokio::time::interval(Duration::from_millis(100));
-        let me = node.id().to_string();
+        // Whatever happened before we were listening.
+        app.state::<Session>().0.voice(place(node.state().voice));
         loop {
-            tokio::select! {
-                event = events.recv() => {
-                    let voice = match event {
-                        Ok(UiEvent::MyVoice { voice }) => voice,
-                        Ok(UiEvent::Settings { settings }) => {
-                            let chosen = choice(&settings);
-                            if chosen == devices {
-                                continue;
-                            }
-                            devices = chosen;
-                            // Another device was picked mid-call: start over on it.
-                            if let Some(running) = engine.take() {
-                                let _ = tokio::task::spawn_blocking(move || drop(running)).await;
-                            }
-                            node.state().voice
-                        }
-                        Ok(_) => continue,
-                        // May have missed a change: ask.
-                        Err(RecvError::Lagged(_)) => node.state().voice,
-                        Err(RecvError::Closed) => break,
-                    };
-                    muted = voice.as_ref().is_some_and(|v| v.muted);
-                    match (voice.is_some(), engine.is_some()) {
-                        (true, false) => {
-                            let (sender, errors) = (node.clone(), app.clone());
-                            engine = Some(Engine::start(
-                                mixer.clone(),
-                                devices.clone(),
-                                move |packet| sender.voice_send(packet),
-                                move |message| {
-                                    let _ = errors.emit(EVENT, json!({ "type": "audio_error", "message": message }));
-                                },
-                            ));
-                        }
-                        (false, true) => {
-                            // Stopping waits for the audio thread, which can take a moment.
-                            let stopping = engine.take();
-                            let _ = tokio::task::spawn_blocking(move || drop(stopping)).await;
-                            mixer.lock().unwrap_or_else(|e| e.into_inner()).clear();
-                        }
-                        _ => {}
-                    }
+            let session = app.state::<Session>();
+            match events.recv().await {
+                Ok(UiEvent::MyVoice { voice }) => session.0.voice(place(voice)),
+                Ok(UiEvent::Settings { settings }) => session.0.devices(choice(&settings)),
+                Ok(_) => {}
+                // May have missed a change: ask.
+                Err(RecvError::Lagged(_)) => {
+                    session.0.devices(choice(&node.settings()));
+                    session.0.voice(place(node.state().voice));
                 }
-                _ = tick.tick() => {
-                    let mut now: Vec<String> = match &engine {
-                        Some(engine) => {
-                            let mut ids: Vec<String> = mixer
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .speaking()
-                                .iter()
-                                .map(|id| id.to_string())
-                                .collect();
-                            if engine.speaking() && !muted {
-                                ids.push(me.clone());
-                            }
-                            ids
-                        }
-                        None => Vec::new(),
-                    };
-                    now.sort();
-                    if now != speaking {
-                        speaking = now;
-                        let _ = app.emit(EVENT, json!({ "type": "speaking", "ids": speaking }));
-                    }
-                }
+                Err(RecvError::Closed) => break,
             }
         }
+        // The core is gone: so is the call.
+        app.state::<Session>().0.voice(None);
     });
 }
