@@ -8,7 +8,7 @@
 use std::{future::Future, ops::Deref, path::Path, time::Duration};
 
 use tincan_core::{
-    parse_hash, parse_key, parse_room, ChannelKind, Config, ImageView, MemoryLookup,
+    parse_device, parse_hash, parse_person, parse_room, ChannelKind, Config, ImageView, MemoryLookup,
     MessageView, NetMode, Node, Picture, RoomView, VideoFrame,
 };
 use tokio::sync::mpsc;
@@ -61,16 +61,16 @@ impl Client {
     }
 
     pub async fn approve_join(&self, room: &str, requester: &str) -> Result<()> {
-        self.0.approve_join(&parse_room(room)?, &parse_key(requester)?).await
+        self.0.approve_join(&parse_room(room)?, &parse_device(requester)?).await
     }
 
     pub async fn deny_join(&self, room: &str, requester: &str) -> Result<()> {
-        self.0.deny_join(&parse_room(room)?, &parse_key(requester)?).await
+        self.0.deny_join(&parse_room(room)?, &parse_device(requester)?).await
     }
 
     pub async fn remove_member(&self, room: &str, member: &str, purge: bool) -> Result<()> {
         self.0
-            .remove_member(&parse_room(room)?, &parse_key(member)?, purge)
+            .remove_member(&parse_room(room)?, &parse_person(member)?, purge)
             .await
     }
 
@@ -133,7 +133,7 @@ impl Client {
     }
 
     pub async fn stream_watch(&self, room: &str, device: &str) -> Result<mpsc::Receiver<VideoFrame>> {
-        self.0.stream_watch(&parse_room(room)?, &parse_key(device)?).await
+        self.0.stream_watch(&parse_room(room)?, &parse_device(device)?).await
     }
 }
 

@@ -72,19 +72,19 @@ impl Node {
         // Capitals too: that is how the code is drawn as a QR code.
         let code = code.trim().to_ascii_lowercase();
         let parsed = (code.len() == 96 && code.is_ascii())
-            .then(|| Some((parse_key(&code[..64]).ok()?, from_hex::<16>(&code[64..])?)))
+            .then(|| Some((parse_device(&code[..64]).ok()?, from_hex::<16>(&code[64..])?)))
             .flatten();
         let (peer, token) = parsed.context("that is not a valid device code")?;
         ensure!(peer != inner.me, "that code was made on this device");
         ensure!(
-            inner.person() == inner.me && lock(&inner.known_siblings).is_empty(),
+            inner.person().is_device(&inner.me) && lock(&inner.known_siblings).is_empty(),
             "this device is already linked to a profile"
         );
         ensure!(
             lock(&inner.rooms).is_empty(),
             "leave the chatrooms on this device first: linking replaces its profile"
         );
-        let conn = timeout(CONNECT_TIMEOUT, inner.endpoint.connect(peer, ALPN_LINK))
+        let conn = timeout(CONNECT_TIMEOUT, inner.endpoint.connect(peer.key(), ALPN_LINK))
             .await
             .ok()
             .and_then(|r| r.ok())
@@ -134,7 +134,7 @@ impl Inner {
     }
 
     pub(super) fn profile_state(&self) -> ProfileState {
-        let mut devices: Vec<PublicKey> = lock(&self.known_siblings).iter().copied().collect();
+        let mut devices: Vec<DeviceId> = lock(&self.known_siblings).iter().copied().collect();
         devices.push(self.me);
         let rooms: Vec<Arc<Room>> = lock(&self.rooms).values().cloned().collect();
         // Each lock let go before the next is taken: a guard made inside the struct below
@@ -181,7 +181,7 @@ impl Inner {
                 .iter()
                 .filter(|r| r.signing_key().is_some())
                 .map(|r| {
-                    let head = lock(&r.state).head(&r.id);
+                    let head = lock(&r.state).head(&r.id.as_author());
                     let (count, digest) = self.room_digest(r, head);
                     (r.id, count, digest)
                 })
@@ -207,7 +207,7 @@ impl Inner {
 
     /// Notes a device that a room claims is this person's, to be tried. It is remembered as
     /// one of ours (`learn_sibling`) only when a connection to it has proved that.
-    pub(super) fn hint_sibling(&self, device: PublicKey) {
+    pub(super) fn hint_sibling(&self, device: DeviceId) {
         if device == self.me || lock(&self.known_siblings).contains(&device) {
             return;
         }
@@ -218,7 +218,7 @@ impl Inner {
     }
 
     /// Remembers another device of this person. True if it was new.
-    pub(super) fn learn_sibling(&self, device: PublicKey) -> bool {
+    pub(super) fn learn_sibling(&self, device: DeviceId) -> bool {
         if device == self.me {
             return false;
         }
@@ -279,12 +279,13 @@ impl Inner {
     }
 
     /// Whether the other end of a connection is a device of the same person as this one.
-    pub(super) fn check_sibling(&self, peer: &PublicKey, hello: &LinkMsg) -> Result<()> {
+    pub(super) fn check_sibling(&self, peer: &DeviceId, hello: &LinkMsg) -> Result<()> {
         let LinkMsg::Hello { cert } = hello else {
             bail!("expected hello");
         };
         let person = self.person();
-        if *peer == person {
+        // The person's first device is its own proof.
+        if person.is_device(peer) {
             return Ok(());
         }
         let cert = cert.as_ref().context("no device certificate")?;
@@ -293,8 +294,8 @@ impl Inner {
         Ok(())
     }
 
-    pub(super) async fn dial_sibling(self: &Arc<Self>, peer: PublicKey) -> Result<()> {
-        let conn = timeout(CONNECT_TIMEOUT, self.endpoint.connect(peer, ALPN_LINK))
+    pub(super) async fn dial_sibling(self: &Arc<Self>, peer: DeviceId) -> Result<()> {
+        let conn = timeout(CONNECT_TIMEOUT, self.endpoint.connect(peer.key(), ALPN_LINK))
             .await
             .context("timed out")??;
         let cert = lock(&self.identity).cert.clone();
@@ -317,7 +318,7 @@ impl Inner {
     /// The other end of both uses of the link protocol: a new device presenting a code, or
     /// one of ours connecting to stay in step.
     pub(super) async fn accept_link(self: &Arc<Self>, conn: Connection) -> Result<()> {
-        let peer = conn.remote_id();
+        let peer = DeviceId::from_key(conn.remote_id());
         let starting = self.begin_handshake(peer)?;
         let (mut send, recv, first) = timeout(HANDSHAKE_TIMEOUT, async {
             let (send, mut recv) = conn.accept_bi().await?;
@@ -374,7 +375,7 @@ impl Inner {
         conn: Connection,
         mut send: SendStream,
         mut recv: RecvStream,
-        peer: PublicKey,
+        peer: DeviceId,
         we_dialed: bool,
     ) {
         let conn_id = self.conn_ids.fetch_add(1, Ordering::Relaxed);
@@ -468,7 +469,7 @@ impl Inner {
                         continue;
                     };
                     // Anything that differs from what we hold comes to light here.
-                    let events = events.into_iter().filter(|ev| ev.author == room.id).collect();
+                    let events = events.into_iter().filter(|ev| ev.author.is_room(&room.id)).collect();
                     if let Err(err) = self.apply_batch(&room, events, Some(peer)) {
                         warn!("could not take in a room log: {err:#}");
                     }
@@ -504,7 +505,7 @@ impl Inner {
 
     /// Takes on whatever another of our devices knows more recently: the name, the list of
     /// devices, and which rooms the person is in.
-    pub(super) async fn merge_profile(self: &Arc<Self>, from: PublicKey, theirs: ProfileState) -> Result<()> {
+    pub(super) async fn merge_profile(self: &Arc<Self>, from: DeviceId, theirs: ProfileState) -> Result<()> {
         let mut changed = false;
         for device in theirs.devices.into_iter().take(MAX_SIBLINGS) {
             changed |= self.learn_sibling(device);
@@ -556,7 +557,7 @@ impl Inner {
             let Some(room) = lock(&self.rooms).get(&id).cloned() else {
                 continue;
             };
-            if key.public() != id || room.signing_key().is_some() {
+            if RoomId::from_key(key.public()) != id || room.signing_key().is_some() {
                 continue;
             }
             lock(&self.store).secret_set(&keys::room_key(&id), &key.to_bytes())?;
@@ -609,7 +610,7 @@ impl Inner {
             let Some(room) = rooms.iter().find(|r| r.id == id) else {
                 continue;
             };
-            if room.signing_key().is_none() || count > lock(&room.state).head(&id) {
+            if room.signing_key().is_none() || count > lock(&room.state).head(&id.as_author()) {
                 continue;
             }
             if self.room_digest(room, count) == (count, digest) {
@@ -662,7 +663,7 @@ impl Inner {
             let cleared = cleared.max(mine);
             let mut differs = false;
             if cleared > mine {
-                let left: HashSet<PublicKey> = {
+                let left: HashSet<Asker> = {
                     let store = lock(&self.store);
                     store.atomic(|| {
                         store.clear_declined_upto(&id, cleared)?;
@@ -673,18 +674,18 @@ impl Inner {
                 *lock(&room.declined) = left;
                 differs = true;
             }
-            for (person, ts) in who.into_iter().take(4096) {
-                if ts <= cleared || lock(&room.declined).contains(&person) {
+            for (who, ts) in who.into_iter().take(4096) {
+                if ts <= cleared || lock(&room.declined).contains(&who) {
                     continue;
                 }
-                lock(&self.store).add_declined(&id, &person, ts)?;
-                lock(&room.declined).insert(person);
+                lock(&self.store).add_declined(&id, &who, ts)?;
+                lock(&room.declined).insert(who);
                 differs = true;
                 // Anyone of theirs waiting here has their answer.
-                let waiting: Vec<PublicKey> = lock(&room.state)
+                let waiting: Vec<DeviceId> = lock(&room.state)
                     .join_requests
                     .iter()
-                    .filter(|r| r.requester == person || r.person == person)
+                    .filter(|r| r.requester.as_asker() == who || r.person.as_asker() == who)
                     .map(|r| r.requester)
                     .collect();
                 for requester in waiting {

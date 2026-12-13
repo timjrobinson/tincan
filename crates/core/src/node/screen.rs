@@ -219,7 +219,7 @@ impl Inner {
     pub(super) async fn serve_watch(
         &self,
         room: &Room,
-        peer: PublicKey,
+        peer: DeviceId,
         conn_id: u64,
         mut send: SendStream,
         mut recv: RecvStream,
@@ -310,7 +310,7 @@ impl Inner {
     }
 
     /// Stops sending our screen to one device, if that is its connection.
-    pub(super) fn drop_viewer(&self, peer: PublicKey, conn_id: u64) {
+    pub(super) fn drop_viewer(&self, peer: DeviceId, conn_id: u64) {
         let left = {
             let mut v = lock(&self.voice);
             if v.viewers.get(&peer).is_none_or(|w| w.conn_id != conn_id) {

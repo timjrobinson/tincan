@@ -93,7 +93,7 @@ impl Store {
             let mut stmt = self.db.prepare(
                 "UPDATE room_blobs SET have = 1, held = 0, added = ? WHERE hash = ? RETURNING room_id",
             )?;
-            let rooms = stmt.query_map(params![now as i64, hash], |r| key(r.get(0)?))?;
+            let rooms = stmt.query_map(params![now as i64, hash], |r| key(r.get(0)?).map(RoomId::from_key))?;
             Ok(rooms.collect::<rusqlite::Result<_>>()?)
         })
     }
@@ -240,8 +240,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("t.db")).unwrap();
         let (a, b) = (
-            iroh::SecretKey::generate().public(),
-            iroh::SecretKey::generate().public(),
+            RoomId::from_key(iroh::SecretKey::generate().public()),
+            RoomId::from_key(iroh::SecretKey::generate().public()),
         );
         let hash = [3u8; 32];
         let blob = |hash, have, posted, now| NewBlob {
@@ -272,6 +272,6 @@ mod tests {
         let (theirs, ours) = ([4u8; 32], [5u8; 32]);
         store.put_blob_ref(&a, blob(ours, true, true, 1)).unwrap();
         store.put_blob_ref(&a, blob(theirs, true, false, 9)).unwrap();
-        assert_eq!(store.oldest_blobs(1).unwrap(), [(theirs, 10)]);
+        assert_eq!(store.oldest_blobs(2).unwrap(), [(other, 3), (theirs, 10)]);
     }
 }

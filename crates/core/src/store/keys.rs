@@ -70,7 +70,7 @@ mod tests {
 
     #[test]
     fn every_room_entry_is_deleted_with_its_room() {
-        let room = iroh::SecretKey::generate().public();
+        let room = RoomId::from_key(iroh::SecretKey::generate().public());
         for key in [
             invite(&room),
             closed(&room),

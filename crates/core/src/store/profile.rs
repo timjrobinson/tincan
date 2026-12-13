@@ -2,11 +2,10 @@
 //! last writer wins) and each other (`siblings`).
 
 use anyhow::Result;
-use iroh::PublicKey;
 use rusqlite::params;
 
 use super::{key, Store};
-use crate::ids::RoomId;
+use crate::ids::{DeviceId, RoomId};
 
 impl Store {
     /// Room, whether the person wants to be in it, and when that was decided.
@@ -15,7 +14,7 @@ impl Store {
             .db
             .prepare("SELECT room_id, joined, ts FROM profile_rooms")?;
         let rows = stmt.query_map([], |r| {
-            Ok((key(r.get(0)?)?, r.get(1)?, r.get::<_, i64>(2)? as u64))
+            Ok((RoomId::from_key(key(r.get(0)?)?), r.get(1)?, r.get::<_, i64>(2)? as u64))
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -34,13 +33,13 @@ impl Store {
         Ok(())
     }
 
-    pub fn siblings(&self) -> Result<Vec<PublicKey>> {
+    pub fn siblings(&self) -> Result<Vec<DeviceId>> {
         let mut stmt = self.db.prepare("SELECT device FROM siblings")?;
-        let rows = stmt.query_map([], |r| key(r.get(0)?))?;
+        let rows = stmt.query_map([], |r| key(r.get(0)?).map(DeviceId::from_key))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    pub fn add_sibling(&self, device: &PublicKey) -> Result<()> {
+    pub fn add_sibling(&self, device: &DeviceId) -> Result<()> {
         self.db.execute(
             "INSERT OR IGNORE INTO siblings (device) VALUES (?)",
             [device.as_bytes()],

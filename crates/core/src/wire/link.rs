@@ -1,12 +1,11 @@
 //! `tincan/link/1`: between the devices of one person.
 
 use anyhow::{bail, Result};
-use iroh::PublicKey;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     event::{ChannelKind, DeviceCert, SignedEvent},
-    ids::{InviteToken, RoomId},
+    ids::{Asker, DeviceId, InviteToken, PersonId, RoomId},
     store::SecretBytes,
 };
 
@@ -71,7 +70,7 @@ enum LinkMsgV3 {
 struct ProfileStateV3 {
     name: Option<(String, u64)>,
     rooms: Vec<(RoomId, bool, u64)>,
-    devices: Vec<PublicKey>,
+    devices: Vec<DeviceId>,
 }
 
 /// What a person's devices keep the same between them. Each part is last-writer-wins.
@@ -80,7 +79,7 @@ pub struct ProfileState {
     pub name: Option<(String, u64)>,
     /// Room, whether the person wants to be in it, and when that was decided.
     pub rooms: Vec<(RoomId, bool, u64)>,
-    pub devices: Vec<PublicKey>,
+    pub devices: Vec<DeviceId>,
     /// The keys of the person's own chatrooms, so that any of their devices can act as the
     /// owner. Each is checked against the room ID it comes with.
     pub keys: Vec<(RoomId, SecretBytes)>,
@@ -103,13 +102,13 @@ pub struct ProfileState {
 }
 
 /// People turned away from a chatroom, each with when.
-pub type Declined = Vec<(PublicKey, u64)>;
+pub type Declined = Vec<(Asker, u64)>;
 
 /// A join request as the device that received it describes it to the person's others.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct JoinAsk {
-    pub requester: PublicKey,
-    pub person: PublicKey,
+    pub requester: DeviceId,
+    pub person: PersonId,
     pub name: String,
     pub ts: u64,
 }
@@ -118,9 +117,10 @@ pub struct JoinAsk {
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum OwnerCmd {
-    Approve { requester: PublicKey },
-    Deny { requester: PublicKey },
-    Remove { member: PublicKey, purge: bool },
+    Approve { requester: DeviceId },
+    Deny { requester: DeviceId },
+    /// `member` is a person: every device of theirs goes.
+    Remove { member: PersonId, purge: bool },
     Channel { kind: ChannelKind, name: String },
     /// Two different room events were signed with the same number, by two of the owner's
     /// devices out of touch with each other. Members hold one or the other, so what both
@@ -141,10 +141,11 @@ mod tests {
             _Grant,
             _Refused,
             _Hello,
-            State(Option<(String, u64)>, Vec<(RoomId, bool, u64)>, Vec<PublicKey>),
+            State(Option<(String, u64)>, Vec<(RoomId, bool, u64)>, Vec<DeviceId>),
         }
         let room = SecretKey::generate();
-        let rooms = vec![(room.public(), true, 7)];
+        let id = RoomId::from_key(room.public());
+        let rooms = vec![(id, true, 7)];
         // What 0.3 sends stops after the devices.
         let old = postcard::to_stdvec(&Old::State(None, rooms.clone(), vec![])).unwrap();
         let LinkMsg::State(state) = LinkMsg::decode(&old).unwrap() else {
@@ -155,7 +156,7 @@ mod tests {
         // What we send, 0.3 reads as far as it knows.
         let new = postcard::to_stdvec(&LinkMsg::State(ProfileState {
             rooms: rooms.clone(),
-            keys: vec![(room.public(), SecretBytes(room.to_bytes()))],
+            keys: vec![(id, SecretBytes(room.to_bytes()))],
             ..Default::default()
         }))
         .unwrap();

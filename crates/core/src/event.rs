@@ -2,10 +2,10 @@
 //! that ties a device to a person. `EventBody` is positional: only ever append variants.
 
 use anyhow::{bail, ensure, Result};
-use iroh::{PublicKey, SecretKey, Signature};
+use iroh::{SecretKey, Signature};
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{BlobHash, ChannelId, RoomId};
+use crate::ids::{Author, BlobHash, ChannelId, DeviceId, PersonId, RoomId};
 
 pub const MAX_NAME_LEN: usize = 32;
 pub const MAX_TEXT_LEN: usize = 8000;
@@ -33,19 +33,20 @@ pub enum ChannelKind {
 /// What an event says. New variants must only ever be appended: the encoding is positional.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum EventBody {
-    /// Room key only. Names the room and its owner.
-    RoomMeta { name: String, owner: PublicKey },
+    /// Room key only. Names the room and its owner: the device the room was made on.
+    RoomMeta { name: String, owner: DeviceId },
     /// Room key only. Creates a channel, or renames it if the id exists.
     Channel {
         id: ChannelId,
         kind: ChannelKind,
         name: String,
     },
-    /// Room key only. This signed event is the member's proof of membership.
-    Admit { member: PublicKey, name: String },
+    /// Room key only. This signed event is the member's proof of membership. The device
+    /// is taken to be its own person (`PersonId::of_first_device`).
+    Admit { member: DeviceId, name: String },
     /// Room key only. Revokes a membership. `upto` is the first sequence number of the
     /// member's own events that no longer counts.
-    Remove { member: PublicKey, upto: u64 },
+    Remove { member: DeviceId, upto: u64 },
     /// Members only.
     Message { channel: ChannelId, text: String },
     /// Members only. Changes the author's display name.
@@ -63,8 +64,8 @@ pub enum EventBody {
     /// Room key only. Like `Admit`, for a device that showed it belongs to `person`: everything
     /// it writes counts as theirs. `name` is only used if the room has no name for them yet.
     AdmitDevice {
-        device: PublicKey,
-        person: PublicKey,
+        device: DeviceId,
+        person: PersonId,
         name: String,
     },
     /// Members only. An `Image` with a small preview of it, shown until (or instead of) the
@@ -96,13 +97,13 @@ pub struct Event {
 /// is what lets two peers work out what the other is missing from a short list of counters.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SignedEvent {
-    pub author: PublicKey,
+    pub author: Author,
     pub seq: u64,
     pub payload: Vec<u8>,
     pub sig: Signature,
 }
 
-fn signing_bytes(room: &RoomId, author: &PublicKey, seq: u64, payload: &[u8]) -> Vec<u8> {
+fn signing_bytes(room: &RoomId, author: &Author, seq: u64, payload: &[u8]) -> Vec<u8> {
     let mut buf = Vec::with_capacity(SIGN_DOMAIN.len() + 72 + payload.len());
     buf.extend_from_slice(SIGN_DOMAIN);
     buf.extend_from_slice(room.as_bytes());
@@ -115,7 +116,7 @@ fn signing_bytes(room: &RoomId, author: &PublicKey, seq: u64, payload: &[u8]) ->
 impl SignedEvent {
     pub fn create(room: &RoomId, key: &SecretKey, seq: u64, event: &Event) -> Result<Self> {
         let payload = postcard::to_stdvec(event)?;
-        let author = key.public();
+        let author = Author::from_key(key.public());
         let sig = key.sign(&signing_bytes(room, &author, seq, &payload));
         Ok(Self {
             author,
@@ -132,6 +133,7 @@ impl SignedEvent {
             "event too large"
         );
         self.author
+            .key()
             .verify(
                 &signing_bytes(room, &self.author, self.seq, &self.payload),
                 &self.sig,
@@ -168,8 +170,8 @@ impl SignedEvent {
     }
 
     /// Verifies that this is the room's admission of the device `member`.
-    pub fn verify_admit(&self, room: &RoomId, member: &PublicKey) -> Result<()> {
-        ensure!(self.author == *room, "admission not signed by the room");
+    pub fn verify_admit(&self, room: &RoomId, member: &DeviceId) -> Result<()> {
+        ensure!(self.author.is_room(room), "admission not signed by the room");
         match self.verify(room)?.body {
             EventBody::Admit { member: m, .. } | EventBody::AdmitDevice { device: m, .. }
                 if m == *member =>
@@ -198,18 +200,18 @@ impl std::error::Error for Unreadable {}
 /// a person's devices hold that key, so any of them can link another.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DeviceCert {
-    pub person: PublicKey,
-    pub device: PublicKey,
+    pub person: PersonId,
+    pub device: DeviceId,
     pub sig: Signature,
 }
 
-fn device_bytes(person: &PublicKey, device: &PublicKey) -> Vec<u8> {
+fn device_bytes(person: &PersonId, device: &DeviceId) -> Vec<u8> {
     [DEVICE_DOMAIN, person.as_bytes(), device.as_bytes()].concat()
 }
 
 impl DeviceCert {
-    pub fn create(profile: &SecretKey, device: PublicKey) -> Self {
-        let person = profile.public();
+    pub fn create(profile: &SecretKey, device: DeviceId) -> Self {
+        let person = PersonId::from_key(profile.public());
         Self {
             person,
             device,
@@ -219,9 +221,10 @@ impl DeviceCert {
 
     /// Checks that `device`, the key the other end of a connection proved it holds, belongs
     /// to the person named.
-    pub fn verify(&self, device: &PublicKey) -> Result<()> {
+    pub fn verify(&self, device: &DeviceId) -> Result<()> {
         ensure!(self.device == *device, "certificate is for another device");
         self.person
+            .key()
             .verify(&device_bytes(&self.person, &self.device), &self.sig)
             .map_err(|_| anyhow::anyhow!("bad device certificate"))
     }
@@ -297,11 +300,11 @@ mod tests {
     #[test]
     fn an_event_of_a_kind_added_later_is_told_apart() {
         let room = SecretKey::generate();
-        let id = room.public();
+        let id = RoomId::from_key(room.public());
         // A variant number this version does not know, signed properly.
         let mut payload = postcard::to_stdvec(&1u64).unwrap();
         payload.push(200);
-        let author = room.public();
+        let author = id.as_author();
         let sig = room.sign(&signing_bytes(&id, &author, 0, &payload));
         let ev = SignedEvent { author, seq: 0, payload, sig };
         assert!(ev.verify(&id).unwrap_err().is::<Unreadable>());

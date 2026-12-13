@@ -4,7 +4,7 @@
 //! hears who is talking and what went wrong.
 
 use tincan_audio::{Choice, DeviceList, Devices, Event, Handle, Voice};
-use tincan_core::{MyVoiceView, Node, PublicKey, Settings, UiEvent};
+use tincan_core::{DeviceId, MyVoiceView, Node, Settings, UiEvent};
 use serde_json::json;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -12,7 +12,7 @@ use crate::EVENT;
 
 /// The running voice session, kept so that it can be stopped on the way out. What tells
 /// two channels apart is the chatroom and the channel in it.
-pub struct Session(Handle<PublicKey, (String, u32)>);
+pub struct Session(Handle<DeviceId, (String, u32)>);
 
 /// Closes the microphone and speakers and waits until they are. Called when the app exits.
 pub fn stop(app: &AppHandle) {

@@ -1,12 +1,11 @@
 //! `tincan/join/1`: someone who wants in, to the room's own endpoint.
 
 use anyhow::Result;
-use iroh::PublicKey;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     event::{DeviceCert, SignedEvent},
-    ids::InviteToken,
+    ids::{DeviceId, InviteToken},
 };
 
 /// Sent by someone who wants in, to the room's own endpoint.
@@ -59,7 +58,9 @@ pub enum JoinReply {
     Info { room_name: String },
     Approved {
         admit: SignedEvent,
-        owner: PublicKey,
+        /// The device that answered, for the joiner to connect to first. The room's log
+        /// then says which device the room was made on (`RoomMeta`).
+        owner: DeviceId,
         room_name: String,
     },
     Denied,
