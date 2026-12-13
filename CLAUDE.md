@@ -466,7 +466,7 @@ changes, at most every `KEY_GAP`); it reads no clock, so it is tested.
   the conversion stays on the processor. **Neither has ever run: there was no AMD card
   to run them on.** That is what `encode/probe.rs` is for: the first
   time such an encoder is asked about, it encodes fourteen small moving pictures on a
-  thread of its own (a hang or a panic counts as failing), with a key frame midway and part
+  thread of its own (a hang or a panic counts as failing), with a second key frame asked for at the fifth and part
   of it overlapped, and our decoder has to give the same pictures back; anything else and
   the computer encodes in software, and `encode::describe` (printed by `screen-check`) says
   what went wrong. A note is left in the data folder (`encoder-check`, via
