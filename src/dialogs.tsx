@@ -584,7 +584,7 @@ function ScreenSettings() {
       </div>
       <p className="note">
         Your screen is sent at its own size unless it is larger than this. Automatic is up to
-        4K where the graphics card does the encoding (NVIDIA, for now), which takes little of
+        4K where the graphics card does the encoding (NVIDIA or AMD), which takes little of
         your processor at any size, and up to 1440p otherwise, where a larger picture and
         more frames take more of it while you play. Either way it takes your connection:
         about 6 Mbit/s for 1080p at 60, 9 for 1440p, 17 for 4K, to each person watching.

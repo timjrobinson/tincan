@@ -157,7 +157,7 @@ fn run(options: &Options, shared: &Shared, frame: &mut dyn FnMut(bool, u64, &[u8
             // A screen sent at its own size goes to the graphics card as it is, if there
             // is one encoding; otherwise it is converted, and scaled, here.
             let whole = size == (screen.width & !1, screen.height & !1);
-            let encoded = if whole && encoder.is_hardware() {
+            let encoded = if whole && encoder.takes_bgra() {
                 encoder.encode_bgra(screen.data, screen.stride, ts, key)?
             } else {
                 let planes =

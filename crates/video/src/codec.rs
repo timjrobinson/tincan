@@ -1,6 +1,6 @@
 //! H.264, set up for a screen sent live: no frame waits for a later one and key frames
-//! come only when asked for. On the graphics card where there is one that can (`nvenc`),
-//! otherwise through OpenH264 with the work spread over a few threads.
+//! come only when asked for. On the graphics card where there is one that can (`nvenc`
+//! for NVIDIA's, `vaapi` and `amf` for AMD's), otherwise through OpenH264 with the work spread over a few threads.
 
 use anyhow::{anyhow, bail, Result};
 use openh264::{
@@ -19,29 +19,65 @@ const SOFTWARE_ONLY: &str = "TINCAN_SOFTWARE_ENCODER";
 
 /// Whether pictures will be encoded by the graphics card on this computer.
 pub fn hardware() -> bool {
-    std::env::var_os(SOFTWARE_ONLY).is_none() && crate::nvenc::available()
+    card().is_some()
+}
+
+/// Which encoder this computer gets, in words, and for a graphics card passed over, why.
+pub fn describe() -> String {
+    match card() {
+        Some(Card::Nvidia) => "the graphics card (NVIDIA)".into(),
+        Some(Card::Amd) => "the graphics card (AMD, or another through the same interface)".into(),
+        None if std::env::var_os(SOFTWARE_ONLY).is_some() => "software, as asked".into(),
+        None => format!(
+            "software (no NVIDIA encoder; the other: {})",
+            crate::amd::problem().unwrap_or("fine")
+        ),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Card {
+    Nvidia,
+    /// On Linux this is VA-API, which is also how Intel's encoder is reached.
+    Amd,
+}
+
+/// The graphics card's encoder to use, if there is one that works: each is tried once to
+/// find out.
+fn card() -> Option<Card> {
+    if std::env::var_os(SOFTWARE_ONLY).is_some() {
+        None
+    } else if crate::nvenc::available() {
+        Some(Card::Nvidia)
+    } else if crate::amd::problem().is_none() {
+        Some(Card::Amd)
+    } else {
+        None
+    }
 }
 
 pub struct Encoder(Kind);
 
 enum Kind {
     Software(Box<Software>),
-    #[cfg(feature = "nvenc")]
-    Nvenc(crate::nvenc::Encoder),
+    Nvidia(crate::nvenc::Encoder),
+    Amd(crate::amd::Encoder),
 }
 
 impl Encoder {
     /// For pictures of one size, `fps` of them a second. `threads` is for the software
     /// encoder, which is what this is if the graphics card cannot do it.
     pub fn new(width: usize, height: usize, fps: u32, threads: usize) -> Result<Self> {
-        #[cfg(feature = "nvenc")]
-        if hardware() {
-            // It can still refuse: a picture too large for it, or all its sessions in use.
-            if let Ok(encoder) = crate::nvenc::Encoder::new(width, height, fps) {
-                return Ok(Self(Kind::Nvenc(encoder)));
-            }
+        // A card can still refuse: a picture too large for it, or all its sessions in use.
+        let on_card = match card() {
+            Some(Card::Nvidia) => crate::nvenc::Encoder::new(width, height, fps).map(Kind::Nvidia).ok(),
+            Some(Card::Amd) => crate::amd::Encoder::new(width, height, fps).map(Kind::Amd).ok(),
+            None => None,
+        };
+        match on_card {
+            Some(kind) => Ok(Self(kind)),
+            None => Self::software(width, height, fps, threads),
         }
-        Self::software(width, height, fps, threads)
     }
 
     /// One that does not use the graphics card.
@@ -49,20 +85,23 @@ impl Encoder {
         Ok(Self(Kind::Software(Box::new(Software::new(width, height, fps, threads)?))))
     }
 
-    /// Whether the graphics card is doing it, in which case `encode_bgra` can be used.
+    /// Whether the graphics card is doing it.
     pub fn is_hardware(&self) -> bool {
         !matches!(self.0, Kind::Software(_))
     }
 
+    /// Whether `encode_bgra` can be used: on a card that converts the colours itself.
+    pub fn takes_bgra(&self) -> bool {
+        matches!(self.0, Kind::Nvidia(_))
+    }
+
     /// As `encode`, for a picture of the encoder's size still as the screen has it (BGRA,
     /// rows `stride` bytes apart): the graphics card converts it, which spares the
-    /// processor the work. Only with `is_hardware`.
+    /// processor the work. Only with `takes_bgra`.
     pub fn encode_bgra(&mut self, bgra: &[u8], stride: usize, ts: u64, key: bool) -> Result<Option<Encoded<'_>>> {
-        let _ = (bgra, stride, ts, key);
         match &mut self.0 {
-            Kind::Software(_) => bail!("the software encoder takes planes"),
-            #[cfg(feature = "nvenc")]
-            Kind::Nvenc(encoder) => encoder.encode_bgra(bgra, stride, ts, key),
+            Kind::Nvidia(encoder) => encoder.encode_bgra(bgra, stride, ts, key),
+            _ => bail!("this encoder takes planes"),
         }
     }
 
@@ -73,8 +112,8 @@ impl Encoder {
     pub fn encode(&mut self, picture: &Planes, ts: u64, key: bool) -> Result<Option<Encoded<'_>>> {
         match &mut self.0 {
             Kind::Software(encoder) => encoder.encode(picture, ts, key),
-            #[cfg(feature = "nvenc")]
-            Kind::Nvenc(encoder) => encoder.encode(picture, ts, key),
+            Kind::Nvidia(encoder) => encoder.encode(picture, ts, key),
+            Kind::Amd(encoder) => encoder.encode(picture, ts, key),
         }
     }
 
@@ -84,8 +123,8 @@ impl Encoder {
     pub fn set_overlapped(&mut self, overlapped: bool) {
         match &mut self.0 {
             Kind::Software(_) => {}
-            #[cfg(feature = "nvenc")]
-            Kind::Nvenc(encoder) => encoder.set_overlapped(overlapped),
+            Kind::Nvidia(encoder) => encoder.set_overlapped(overlapped),
+            Kind::Amd(encoder) => encoder.set_overlapped(overlapped),
         }
     }
 }
@@ -257,11 +296,11 @@ mod tests {
     /// would have: a flat green tells BT.709 from BT.601 by some thirty levels of luma.
     #[test]
     fn the_card_converts_colours_as_we_do() {
-        if !hardware() {
-            println!("no graphics card encoder here: nothing was tried");
+        let (w, h) = (640, 360);
+        if !Encoder::new(w, h, 60, 1).unwrap().takes_bgra() {
+            println!("no graphics card here that converts colours: nothing was tried");
             return;
         }
-        let (w, h) = (640, 360);
         for colour in [[0u8, 255, 0, 255], [255, 0, 0, 255], [30, 60, 220, 255], [255, 255, 255, 255]] {
             let frame: Vec<u8> = colour.iter().copied().cycle().take(w * h * 4).collect();
             let mut converter = Converter::new(1);
@@ -316,6 +355,71 @@ mod tests {
             shown += decoder.decode(encoded.data).unwrap().is_some() as usize;
         }
         assert!(shown >= 27, "only {shown} decoded");
+    }
+
+    /// Looking for the other kind of card's encoder ends in an answer either way: here
+    /// most often that there is none, which is the way most computers will go.
+    #[test]
+    fn a_card_that_is_not_there_is_passed_over() {
+        match crate::amd::problem() {
+            None => println!("an encoder through VA-API or AMF is here and passed its check"),
+            Some(why) => println!("no encoder through VA-API or AMF: {why}"),
+        }
+        println!("encoding here is by {}", describe());
+    }
+
+    /// An encoder as the check sees one, with something done to each picture first.
+    struct Through(Encoder, fn(&Planes) -> Planes);
+
+    impl crate::encoded::Card for Through {
+        fn encode(&mut self, picture: &Planes, ts: u64, key: bool) -> Result<Option<Encoded<'_>>> {
+            let picture = (self.1)(picture);
+            self.0.encode(&picture, ts, key)
+        }
+
+        fn set_overlapped(&mut self, overlapped: bool) {
+            self.0.set_overlapped(overlapped);
+        }
+    }
+
+    fn copy(picture: &Planes) -> Planes {
+        Planes {
+            width: picture.width,
+            height: picture.height,
+            y: picture.y.clone(),
+            u: picture.u.clone(),
+            v: picture.v.clone(),
+        }
+    }
+
+    /// The check that an untried card's encoder has to pass lets through the encoders
+    /// known to work, and stops ones that get the picture wrong.
+    #[cfg(all(any(target_os = "linux", windows), target_pointer_width = "64"))]
+    #[test]
+    fn the_check_tells_a_good_encoder_from_a_bad_one() {
+        let (w, h) = crate::check::SIZE;
+        let encoder = || Encoder::new(w, h, 60, 2).unwrap();
+        crate::check::proves(&mut Through(encoder(), copy)).unwrap();
+        crate::check::proves(&mut Through(Encoder::software(w, h, 60, 1).unwrap(), copy)).unwrap();
+        let swapped: fn(&Planes) -> Planes = |picture| Planes {
+            u: picture.v.clone(),
+            v: picture.u.clone(),
+            ..copy(picture)
+        };
+        let shifted: fn(&Planes) -> Planes = |picture| {
+            let mut y = picture.y.clone();
+            y.rotate_left(picture.width * 40 + 24);
+            Planes { y, ..copy(picture) }
+        };
+        let frozen: fn(&Planes) -> Planes = |picture| Planes {
+            y: vec![picture.y[0]; picture.y.len()],
+            ..copy(picture)
+        };
+        for (what, spoil) in [("colours swapped", swapped), ("moved", shifted), ("blank", frozen)] {
+            let outcome = crate::check::proves(&mut Through(encoder(), spoil));
+            println!("{what}: {outcome:?}");
+            assert!(outcome.is_err(), "a picture {what} got through");
+        }
     }
 
     #[test]

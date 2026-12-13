@@ -31,6 +31,7 @@ cargo run -p tincan-audio --features device --example mic-check
 # List the screens, say what is in full screen, then capture and encode the main screen for
 # 3 s and report which encoder, frames and bit rate (arguments: a file for the H.264, lines,
 # frames a second, seconds). TINCAN_SOFTWARE_ENCODER=1 keeps the graphics card out of it.
+# Where it falls back to software it says why the card was passed over.
 cargo run --release -p tincan-video --features device --example screen-check
 
 # Debug logs from the end-to-end test
@@ -56,7 +57,7 @@ builds and is several times slower, so install `nasm` before judging speed).
 | --- | --- | --- |
 | `crates/core` | `tincan-core` | Identity, rooms, signed event log, sync, join approval, voice transport, storage. No UI, no audio devices. |
 | `crates/audio` | `tincan-audio` | Opus encode/decode, jitter buffer, mixer, resampler. Microphone and speakers (cpal) behind the `device` feature. |
-| `crates/video` | `tincan-video` | Showing a screen: BGRA to YUV with scaling, H.264 encoding (NVIDIA's encoder where there is one, else OpenH264). Screen capture and full-screen game detection behind the `device` feature (X11, Windows). |
+| `crates/video` | `tincan-video` | Showing a screen: BGRA to YUV with scaling, H.264 encoding (the graphics card's encoder where it is NVIDIA's or AMD's, else OpenH264). Screen capture and full-screen game detection behind the `device` feature (X11, Windows). |
 | `src-tauri` | `tincan` | Desktop shell (Tauri 2). One command, one event, plus the glue between core voice and audio devices, and between screen capture and the core. |
 | `crates/devserver` | `tincan-dev` | Development shell: serves `dist/` and the same API over HTTP + server-sent events on localhost. No audio. |
 | `src` | | The interface: React 19 + TypeScript + Vite. Hand-written CSS, no component library. |
@@ -335,7 +336,7 @@ every `KEY_GAP`.
   if `codec::hardware()` (an encoder is started once to find out), else software; the
   card refusing a particular stream (too large a picture, no session free) also falls
   back to software. `TINCAN_SOFTWARE_ENCODER` set to anything forces software.
-- On the card: NVENC only (`nvenc/`), on Linux and Windows. Nothing is linked: the
+- On an NVIDIA card: NVENC (`nvenc/`), on Linux and Windows. Nothing is linked: the
   driver's `libnvidia-encode` and `libcuda` (`nvEncodeAPI64.dll`, `nvcuda.dll`) are
   opened when first wanted, and the card is reached through a CUDA context, the one way
   that is the same on both systems. Interface version 12.0, so drivers from late 2022.
@@ -343,6 +344,34 @@ every `KEY_GAP`.
   generated (below). A screen sent at its own size goes to the card as BGRA and the card
   converts it (`encode_bgra`; a test holds its colours to `Converter`'s); only a scaled
   one is converted here first, and that scaling then costs more than everything else.
+- On an AMD card (`codec::Card::Amd`, module `amd`): VA-API on Linux (`vaapi/`, Mesa's
+  `radeonsi`; `libva` and `libva-drm` opened when first wanted, the card found by
+  trying `/dev/dri/renderD*`), AMD's AMF on Windows (`amf/`, `amfrt64.dll` from the
+  driver, a Direct3D 11 context). Tried only when there is no NVIDIA encoder. Both take
+  the picture as `Planes` (copied in as NV12), never as BGRA (`Encoder::takes_bgra`), so
+  the conversion stays on the processor. **Neither has ever run: there was no AMD card
+  to run them on.** That is what `check.rs` is for: the first time a card of this kind
+  is asked about (`amd::problem`), it encodes fourteen small moving pictures on a
+  thread of its own (a hang or a panic counts as failing), with a
+  key frame asked for midway and the second half overlapped, and our own decoder has to
+  give back the same pictures at the right size; anything else and the computer encodes
+  in software, and `codec::describe` (printed by `screen-check`) says what went wrong.
+  It cannot catch what only shows at full size or after minutes, nor how fast the card is.
+- VA-API hands the stream's bookkeeping to its caller, so `vaapi/mod.rs` does what
+  FFmpeg does: per picture a sequence (key frames only), picture and slice parameter
+  buffer, the picture before as the one reference (two surfaces by turns), constant bit
+  rate without filler. Older Mesa (23 was read) writes the headers itself and refuses
+  a configuration that offers them; newer Mesa (25 was read) and Intel's driver must be
+  given them, and Mesa reads its settings out of them. So `headers.rs` writes the SPS, PPS and slice
+  header, and they are sent exactly where `VAConfigAttribEncPackedHeaders` says they are
+  taken. They were checked with FFmpeg's `trace_headers` filter, not by a driver.
+  Picture order type 2, 16-bit frame numbers, and a key frame forced every 32768
+  pictures so that no counter wraps (an old Mesa keeps its own, 5 bits wide). VA-API is
+  also how Intel's encoder is reached, so an Intel card that passes the check is used
+  too; that was not the aim and is as untried.
+- AMF is driven as FFmpeg drives it, through the C form of its interfaces: low-latency
+  usage, constant bit rate, `IDRPeriod` 0 (which is also what allows a key frame to be
+  forced), pictures in host-memory NV12 surfaces, `QueryOutput` asked until it answers.
 - The card takes about 9 ms over a 4K picture whatever the preset (RTX 4090), and reading
   a 4K screen takes 7, so waiting for each result just misses 60 a second. A stream that
   keeps falling behind (`LATE_ENOUGH`) therefore switches the encoder to
@@ -464,11 +493,11 @@ the mixer; the mixer plays the 8 most recent speakers at most.
   `locked` and `unlock` themselves, and the UI shows `Lock.tsx` and reloads once unlocked.
   It is asked for at start only: there is no locking again while running, no biometric
   unlock, and no recovery if it is forgotten.
-- The Windows half of `crates/video` (`screen/windows.rs`, and `nvenc/` as built for
-  Windows) was written on Linux and only type-checked: `cargo clippy -p tincan-video
-  --no-default-features --features device,nvenc --target x86_64-pc-windows-msvc` (leaving
-  OpenH264 out, which needs a C++ compiler for the target; `nvenc` is a feature of its own
-  for this). It has never run.
+- The Windows half of `crates/video` (`screen/windows.rs`, `amf/`, and `nvenc/` as built
+  for Windows) was written on Linux and only type-checked: `cargo clippy -p tincan-video
+  --no-default-features --features device,card --target x86_64-pc-windows-msvc` (leaving
+  OpenH264 out, which needs a C++ compiler for the target; `card`, the graphics cards'
+  encoders, is a feature of its own for this). It has never run.
 - `crates/video/src/nvenc/sys.rs` is made by `bindgen` (the `bindgen-cli` crate, with
   libclang) from `nvEncodeAPI.h` of NVIDIA's Video Codec SDK 12.0 (also in FFmpeg's
   `nv-codec-headers`), then given its heading by hand: `--allowlist-type` for
@@ -479,6 +508,18 @@ the mixer; the mixer plays the 8 most recent speakers at most.
   --no-derive-debug --no-layout-tests --no-doc-comments`. The header's GUIDs and
   structure versions are macros and static data bindgen leaves out: those used are
   written out in `nvenc/mod.rs`. A newer header raises the driver version needed.
+- `vaapi/sys.rs` and `amf/sys.rs` are made the same way, types and numbers only. libva:
+  from `va/va.h` and `va/va_enc_h264.h` of `libva-dev` 2.20, allowlisting the H.264
+  encoding parameter structures, `VAImage`, `VACodedBufferSegment`, `VAConfigAttrib`,
+  `VASurfaceAttrib`, the profile, entry point, buffer and attribute enumerations and the
+  `VA_*` numbers `vaapi/mod.rs` uses. AMF: from `core/Factory.h`, `core/Buffer.h`,
+  `core/Surface.h`, `components/Component.h` and `components/VideoEncoderVCE.h` of
+  github.com/GPUOpen-LibrariesAndSDKs/AMF (1.5.3), **as C and for Windows**
+  (`-- -x c --target=x86_64-pc-windows-msvc -ffreestanding`, with empty stand-ins for
+  the system headers it includes and `wchar_t` defined as 16 bits): on Windows two
+  functions in the component's table are the other way round than on Linux, so
+  bindings made for Linux would call the wrong ones. The objects `amf/mod.rs` never
+  looks inside were made opaque and are declared by hand at the top of the file.
 - To try streaming without a second machine or windows popping up: run two copies of
   `target/debug/tincan` (with vite on :1420) on an `Xvfb` display with different
   `TINCAN_DATA_DIR`s, with `XDG_RUNTIME_DIR` pointed at an empty directory and
@@ -603,7 +644,10 @@ the mixer; the mixer plays the 8 most recent speakers at most.
 - `crates/video` unit tests cover the colours and scaling of the conversion and an encode
   and decode round trip, with and without slices; and, only on a machine whose graphics
   card has an encoder (they pass saying so otherwise, as on CI): the same round trip on
-  the card, the card's own colour conversion, and overlapped encoding. `showing_a_screen` in `e2e.rs` covers the
+  the card, the card's own colour conversion, and overlapped encoding; and the stream
+  headers written for VA-API (that our decoder takes them, not that a driver does); and that
+  the check an untried card's encoder must pass lets working encoders through and stops
+  pictures that are blank, moved or have their colours swapped. `showing_a_screen` in `e2e.rs` covers the
   transport: who may watch, key frames first, a viewer who falls behind, stopping.
 - Streaming was run end to end on Linux/X11 (two copies of the app on a virtual display).
   In software: start from the button and from a detected full-screen window, watch, full
@@ -613,6 +657,9 @@ the mixer; the mixer plays the 8 most recent speakers at most.
   and data dirs (they talk over the real iroh network).
 - Not covered by anything automated: actual audio between two machines, and anything of
   streaming between two machines or on Windows.
+- Never run at all: encoding on an AMD card, on either system (see *Showing a screen*).
+  The first person to stream from one is the test; `screen-check` on their computer
+  says which encoder it got and, if software, why.
 
 ## Not built yet
 
@@ -629,9 +676,9 @@ the mixer; the mixer plays the 8 most recent speakers at most.
 - Detecting a metered connection: data saver is a switch, on by default on phones.
 - Notifications, message editing and deletion, typing indicators.
 - Push to talk, echo cancellation, deafen.
-- For streams: the game's sound (viewers hear only the voice channel); the encoders of
-  AMD and Intel graphics (VAAPI on Linux, Media Foundation or AMF and Quick Sync on
-  Windows), without which those computers encode in software; scaling on the card, and
+- For streams: the game's sound (viewers hear only the voice channel); Intel's
+  encoder on Windows (Quick Sync), without which those computers encode in software;
+  for AMD cards, converting the colours on the card as NVIDIA's does; scaling on the card, and
   reading the screen straight into it instead of through memory; showing the screen on
   Wayland (needs the
   ScreenCast portal and PipeWire), in Steam's game mode and on macOS; one window rather

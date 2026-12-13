@@ -20,3 +20,32 @@ pub fn bitrate_for(width: usize, height: usize, fps: u32) -> u32 {
     let rate = if fps > 30 { 1.0 } else { 0.65 };
     ((6_000_000.0 * size.powf(0.75) * rate) as u32).clamp(500_000, 20_000_000)
 }
+
+/// The lowest H.264 level (`level_idc`) that allows pictures this size this often.
+pub fn level_for(width: usize, height: usize, fps: u32) -> u8 {
+    let blocks = width.div_ceil(16) * height.div_ceil(16);
+    let rate = blocks * fps as usize;
+    // Level, blocks a second, blocks a picture.
+    const LEVELS: [(u8, usize, usize); 7] = [
+        (31, 108_000, 3_600),
+        (32, 216_000, 5_120),
+        (40, 245_760, 8_192),
+        (42, 522_240, 8_704),
+        (50, 589_824, 22_080),
+        (51, 983_040, 36_864),
+        (52, 2_073_600, 36_864),
+    ];
+    LEVELS
+        .iter()
+        .find(|(_, per_second, per_picture)| rate <= *per_second && blocks <= *per_picture)
+        .map_or(52, |level| level.0)
+}
+
+/// An encoder on a graphics card that takes pictures as planes.
+#[allow(dead_code)]
+pub trait Card {
+    /// As `codec::Encoder::encode`.
+    fn encode(&mut self, picture: &crate::convert::Planes, ts: u64, key: bool) -> anyhow::Result<Option<Encoded<'_>>>;
+    /// As `codec::Encoder::set_overlapped`.
+    fn set_overlapped(&mut self, overlapped: bool);
+}

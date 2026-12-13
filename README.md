@@ -72,7 +72,9 @@ To try two people on one computer, give the second one its own identity:
   in the channel chooses to watch (click the name marked *Live*, then *Watch stream*). When a
   game is in full screen a *Stream …* button appears above it. It is H.264, encoded by
   the graphics card where that is an NVIDIA one (4K at 60 frames a second then takes a
-  fraction of one processor core) and in software otherwise: about 6 Mbit/s for 1080p at
+  fraction of one processor core) or an AMD one (written without such a card to try it
+  on: the app checks the card's output when it first streams and falls back to software
+  if it is not right), and in software otherwise: about 6 Mbit/s for 1080p at
   60 frames a second, 17 for 4K, to each person watching, and nothing while nobody
   watches. Sending works on Windows (not yet tried on a real machine)
   and on Linux under X11; watching works wherever the app runs. The game's sound is not

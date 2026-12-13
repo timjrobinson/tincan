@@ -30,7 +30,7 @@ fn main() {
         println!("No screens.");
         return;
     };
-    let encoder = if codec::hardware() { "the graphics card" } else { "software" };
+    let encoder = codec::describe();
     println!("Encoding with {encoder}.");
     let mut args = std::env::args().skip(1);
     let mut file = args.next().map(|path| std::fs::File::create(path).expect("create the file"));
