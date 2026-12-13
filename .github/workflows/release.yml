@@ -1,6 +1,19 @@
 # Publishes a GitHub release with installers for Windows, macOS and Linux whenever the
 # version in package.json changes on main. To release: `npm version patch` (or minor/major)
-# and push. Can also be started by hand from the Actions tab.
+# and `git push --follow-tags`. Can also be started by hand from the Actions tab.
+#
+# What happens, in order:
+#   version  reads package.json; stops if that version is already published; otherwise
+#            insists that the tag vX.Y.Z exists and points at exactly this commit, on main.
+#   check    the whole Check workflow, for this commit.
+#   prepare  throws away any draft left by an earlier run and makes an empty one.
+#   build    one job per system fills the draft with installers and update signatures.
+#   publish  only after all of the above: looks at what is actually in the draft (every
+#            installer once, nothing else, latest.json naming every platform, every update
+#            signature good for the key the app carries) and only then makes it public.
+#
+# Actions are pinned to full commit hashes because they run beside the update signing key,
+# which can never be replaced. See the note at the top of check.yml before moving one.
 name: Release
 
 on:
@@ -8,6 +21,9 @@ on:
     branches: [main]
     paths: [package.json]
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: release
@@ -19,28 +35,114 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.read.outputs.version }}
+      tag: ${{ steps.read.outputs.tag }}
       release: ${{ steps.read.outputs.release }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # All of main, to see that the commit being released is on it.
+          fetch-depth: 0
       - id: read
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           version=$(node -p "require('./package.json').version")
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          # A published release for this version means there is nothing to do. A leftover
-          # draft from a failed run is fine: the build fills it in again.
-          if [ "$(gh release view "v$version" --json isDraft --jq .isDraft 2>/dev/null)" = "false" ]; then
-            echo "v$version is already released"
-            echo "release=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "release=true" >> "$GITHUB_OUTPUT"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::The version in package.json is not X.Y.Z: $version"
+            exit 1
           fi
+          tag="v$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+          # A published release for this version means there is nothing to do. This asks
+          # for published releases only, so a leftover draft counts as not there. Anything
+          # but a clear yes or no stops the run: a failed lookup is not "no release".
+          code=$(curl -sS -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/$tag")
+          case "$code" in
+            200)
+              echo "$tag is already released"
+              echo "release=false" >> "$GITHUB_OUTPUT"
+              exit 0 ;;
+            404) ;;
+            *)
+              echo "::error::Could not find out whether $tag is released (HTTP $code)."
+              exit 1 ;;
+          esac
+
+          # The tag has to exist and be this very commit: the release is attached to the
+          # tag, so anything else would publish installers built from other code than the
+          # tag shows. (An annotated tag, which `npm version` makes, is looked through.)
+          refs=$(git ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}")
+          tagged=$(printf '%s\n' "$refs" | awk '$2 ~ /\^\{\}$/ { print $1 }')
+          if [ -z "$tagged" ]; then
+            tagged=$(printf '%s\n' "$refs" | awk 'NF { print $1 }' | head -n 1)
+          fi
+          if [ -z "$tagged" ]; then
+            echo "::error::There is no tag $tag. Push it with the commit: git push --follow-tags"
+            exit 1
+          fi
+          if [ "$tagged" != "$GITHUB_SHA" ]; then
+            echo "::error::$tag is commit $tagged, but this run is for $GITHUB_SHA."
+            exit 1
+          fi
+          git fetch --quiet origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD; then
+            echo "::error::$GITHUB_SHA is not on main."
+            exit 1
+          fi
+          echo "release=true" >> "$GITHUB_OUTPUT"
+
+  check:
+    name: Check
+    needs: version
+    if: needs.version.outputs.release == 'true'
+    uses: ./.github/workflows/check.yml
+
+  prepare:
+    name: Start a draft
+    needs: version
+    if: needs.version.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      release_id: ${{ steps.draft.outputs.id }}
+    steps:
+      - id: draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.version.outputs.tag }}
+          BODY: |
+            **Windows**: download the `-setup.exe` and run it.
+            **Mac**: download the `.dmg`, open it and drag Tincan to Applications.
+            **Steam Machine, Steam Deck and other Linux**: download the `.AppImage` and run it. On Debian or Ubuntu you can use the `.deb` instead, on Fedora the `.rpm`.
+
+            See the README for first-run notes on each platform.
+        run: |
+          # A draft left by a run that failed may hold files from other code. Start clean.
+          stale=$(gh api "repos/$GH_REPO/releases" --paginate \
+            --jq ".[] | select(.draft and .tag_name == \"$TAG\") | .id")
+          for id in $stale; do
+            echo "Deleting the old draft $id"
+            gh api -X DELETE "repos/$GH_REPO/releases/$id"
+          done
+          # Stays a draft until every platform has built, so nobody sees half a release.
+          id=$(gh api -X POST "repos/$GH_REPO/releases" \
+            -f tag_name="$TAG" -f name="Tincan $TAG" -f body="$BODY" -F draft=true --jq .id)
+          if ! [[ "$id" =~ ^[0-9]+$ ]]; then
+            echo "::error::Making the draft release gave no ID."
+            exit 1
+          fi
+          echo "id=$id" >> "$GITHUB_OUTPUT"
 
   build:
     name: Build (${{ matrix.name }})
-    needs: version
-    if: needs.version.outputs.release == 'true'
+    needs: [version, prepare]
     permissions:
       contents: write
     strategy:
@@ -54,7 +156,7 @@ jobs:
             os: macos-latest
             # One download that runs on both Apple Silicon and Intel Macs.
             args: --target universal-apple-darwin --bundles app,dmg --config src-tauri/tauri.release.conf.json
-            rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
+            rust-targets: aarch64-apple-darwin x86_64-apple-darwin
           - name: Linux
             # An older Ubuntu, so the result runs on older systems too.
             os: ubuntu-22.04
@@ -64,7 +166,9 @@ jobs:
       # The bundled Opus sources ask for a CMake older than current ones accept by default.
       CMAKE_POLICY_VERSION_MINIMUM: "3.5"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
@@ -75,7 +179,8 @@ jobs:
             patchelf rpm cmake nasm
 
       # The H.264 encoder is built from source and wants an assembler for its fast paths on
-      # x86. Without one it still builds, several times slower.
+      # x86 (the Intel half of the universal Mac build included). Without one it still
+      # builds, several times slower: a release should not ship that.
       - name: Install nasm (macOS)
         if: runner.os == 'macOS'
         run: brew install nasm
@@ -87,16 +192,22 @@ jobs:
           choco install nasm -y --no-progress
           Add-Content $env:GITHUB_PATH "C:\Program Files\NASM"
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.rust-targets }}
+      # rustup is already on the runners; no action needed to fetch a toolchain.
+      - name: Install Rust
+        shell: bash
+        env:
+          TARGETS: ${{ matrix.rust-targets }}
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          if [ -n "$TARGETS" ]; then rustup target add $TARGETS; fi
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: ". -> target"
 
@@ -116,9 +227,16 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           if [ -n "$APPLE_CERTIFICATE" ]; then
+            # The many-line form with a random end marker, so a secret holding a line
+            # break (or the marker of a simpler form) is passed on whole.
             for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY \
                 APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
-              echo "$name=${!name}" >> "$GITHUB_ENV"
+              end="END_$(openssl rand -hex 16)"
+              {
+                echo "$name<<$end"
+                printf '%s\n' "${!name}"
+                echo "$end"
+              } >> "$GITHUB_ENV"
             done
             echo "Signing with a Developer ID"
           else
@@ -135,7 +253,7 @@ jobs:
             exit 1
           fi
 
-      - uses: tauri-apps/tauri-action@v0
+      - uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
         env:
           GITHUB_TOKEN: ${{ github.token }}
           # Where installed copies look for the next version, and the key that proves an
@@ -144,27 +262,134 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
-          tagName: v__VERSION__
-          releaseName: Tincan v__VERSION__
-          releaseBody: |
-            **Windows**: download the `-setup.exe` and run it.
-            **Mac**: download the `.dmg`, open it and drag Tincan to Applications.
-            **Steam Machine, Steam Deck and other Linux**: download the `.AppImage` and run it. On Debian or Ubuntu you can use the `.deb` instead, on Fedora the `.rpm`.
-
-            See the README for first-run notes on each platform.
-          # Stays a draft until every platform has built, so nobody sees half a release.
-          releaseDraft: true
-          prerelease: false
+          # The draft made above, by ID, so that three jobs starting together cannot each
+          # make one. The tag is still needed: it goes into the addresses in latest.json.
+          releaseId: ${{ needs.prepare.outputs.release_id }}
+          tagName: ${{ needs.version.outputs.tag }}
+          # Goes into latest.json as the update's notes.
+          releaseBody: See the release page for what to download on each system.
           args: ${{ matrix.args }}
 
   publish:
-    name: Publish the release
-    needs: [version, build]
+    name: Verify and publish the release
+    needs: [version, prepare, build, check]
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.version.outputs.version }}
+      TAG: ${{ needs.version.outputs.tag }}
+      RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
     steps:
-      - env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: gh release edit "v${{ needs.version.outputs.version }}" --draft=false --latest
+      # For the public half of the update key, which is in the app's configuration.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install minisign
+        run: sudo apt-get update && sudo apt-get install -y minisign
+
+      - name: Verify what is in the draft
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+
+          release=$(gh api "repos/$GH_REPO/releases/$RELEASE_ID")
+          [ "$(jq -r .draft <<<"$release")" = true ] || fail "Release $RELEASE_ID is not a draft."
+          [ "$(jq -r .tag_name <<<"$release")" = "$TAG" ] || fail "Release $RELEASE_ID is not for $TAG."
+
+          # The tag may have been moved while the builds ran.
+          tagged=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)
+          [ "$tagged" = "$GITHUB_SHA" ] || fail "$TAG is now commit $tagged, not $GITHUB_SHA."
+
+          mkdir files
+          gh api "repos/$GH_REPO/releases/$RELEASE_ID/assets" --paginate \
+            --jq '.[] | [.id, .state, .size, .name] | @tsv' > assets.tsv
+          cut -f4 assets.tsv | sort > names.txt
+          cat names.txt
+
+          while IFS=$'\t' read -r id state size name; do
+            [ "$state" = uploaded ] || fail "$name was not uploaded completely."
+            [ "$size" -gt 0 ] || fail "$name is empty."
+            case "$name" in */*|.*) fail "Strange file name: $name" ;; esac
+            # A version in a file name has to be this one.
+            for v in $(grep -oE '[0-9]+\.[0-9]+\.[0-9]+' <<<"$name" || true); do
+              [ "$v" = "$VERSION" ] || fail "$name is from version $v, not $VERSION."
+            done
+            gh api -H "Accept: application/octet-stream" \
+              "repos/$GH_REPO/releases/assets/$id" > "files/$name"
+            [ "$(stat -c %s "files/$name")" = "$size" ] || fail "$name came down with the wrong size."
+          done < assets.tsv
+
+          # Exactly these, once each: what people download, what the app updates from (the
+          # Windows installer and the AppImage serve as both), the signatures, the index.
+          # The .deb and .rpm may come with a signature too; if so it is checked below.
+          expect() {
+            local found
+            found=$(grep -cE "$1" names.txt || true)
+            [ "$found" = 1 ] || fail "Expected one file matching $1, found $found."
+          }
+          expect '-setup\.exe$'
+          expect '-setup\.exe\.sig$'
+          expect '\.dmg$'
+          expect '\.app\.tar\.gz$'
+          expect '\.app\.tar\.gz\.sig$'
+          expect '\.AppImage$'
+          expect '\.AppImage\.sig$'
+          expect '\.deb$'
+          expect '\.rpm$'
+          expect '^latest\.json$'
+          extra=$(grep -vE '(-setup\.exe|\.dmg|\.app\.tar\.gz|\.AppImage|\.deb|\.rpm)(\.sig)?$|^latest\.json$' names.txt || true)
+          [ -z "$extra" ] || fail "Files that do not belong in a release: $extra"
+
+          # Every update signature is good for the key installed copies carry.
+          jq -r .plugins.updater.pubkey src-tauri/tauri.conf.json | base64 -d > update.pub
+          for sig in files/*.sig; do
+            file="${sig%.sig}"
+            [ -f "$file" ] || fail "$(basename "$sig") signs a file that is not there."
+            base64 -d "$sig" > signature.minisig
+            minisign -Vm "$file" -p update.pub -x signature.minisig \
+              || fail "$(basename "$file") is not signed with the update key."
+          done
+
+          # latest.json is what installed copies read. It has to be for this version, name
+          # every platform, and point each at a file of this release with its signature.
+          # (The build jobs each add their part to it; one overwriting another's shows here.)
+          index=files/latest.json
+          got=$(jq -r .version "$index")
+          [ "$got" = "$VERSION" ] || [ "$got" = "$TAG" ] || fail "latest.json is for version $got."
+          for platform in windows-x86_64 darwin-x86_64 darwin-aarch64 linux-x86_64; do
+            jq -e --arg p "$platform" '.platforms[$p]' "$index" > /dev/null \
+              || fail "latest.json has nothing for $platform. Run that system's build job again."
+          done
+          prefix="https://github.com/$GH_REPO/releases/download/$TAG/"
+          jq -r '.platforms | to_entries[] | [.key, .value.url, (.value.signature | gsub("\\s"; ""))] | @tsv' "$index" \
+            > platforms.tsv
+          while IFS=$'\t' read -r platform url signature; do
+            name="${url#"$prefix"}"
+            [ "$url" = "$prefix$name" ] || fail "latest.json: $platform points outside this release: $url"
+            grep -qxF "$name" names.txt || fail "latest.json: $platform points at $name, which is not in the release."
+            [ -n "$signature" ] || fail "latest.json: $platform has no signature."
+            [ -f "files/$name.sig" ] || fail "latest.json: $platform points at $name, which has no signature file."
+            [ "$signature" = "$(tr -d '[:space:]' < "files/$name.sig")" ] \
+              || fail "latest.json: the signature for $platform is not the one beside $name."
+          done < platforms.tsv
+          # And the other way round: every signed file is offered to somebody.
+          for sig in files/*.sig; do
+            name=$(basename "${sig%.sig}")
+            cut -f2 platforms.tsv | grep -qxF "$prefix$name" \
+              || fail "latest.json does not offer $name. Run that system's build job again."
+          done
+
+          {
+            echo "### $TAG"
+            echo '```'
+            (cd files && sha256sum -- *)
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish
+        run: |
+          gh api -X PATCH "repos/$GH_REPO/releases/$RELEASE_ID" \
+            -F draft=false -f make_latest=true --jq .html_url

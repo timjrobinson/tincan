@@ -1,5 +1,10 @@
-# Tests the core and compiles the desktop app on every system for each push, so a change that
-# breaks one of them shows up here rather than in the middle of a release.
+# Tests and lints everything on every system for each push, so a change that breaks one of
+# them shows up here rather than in the middle of a release. The release workflow also calls
+# this for the commit it is about to publish.
+#
+# Actions are pinned to full commit hashes (the version is in the comment). To move one:
+# `git ls-remote https://github.com/<owner>/<repo> refs/tags/<tag>^{}` (or without `^{}`
+# for a tag that is not annotated) and read what changed in between.
 name: Check
 
 on:
@@ -7,10 +12,20 @@ on:
     branches: [main]
     paths-ignore: [site/**, "**.md"]
   pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
 
 concurrency:
-  group: check-${{ github.ref }}
+  # `github.workflow` is the caller's name when the release workflow runs this, so a release
+  # and an ordinary push of the same commit do not cancel each other.
+  group: check-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
+
+env:
+  # The bundled Opus sources ask for a CMake older than current ones accept by default.
+  CMAKE_POLICY_VERSION_MINIMUM: "3.5"
 
 jobs:
   check:
@@ -26,11 +41,13 @@ jobs:
           - name: macOS
             os: macos-latest
     runs-on: ${{ matrix.os }}
-    env:
-      # The bundled Opus sources ask for a CMake older than current ones accept by default.
-      CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+    defaults:
+      run:
+        shell: bash
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
@@ -52,25 +69,92 @@ jobs:
           choco install nasm -y --no-progress
           Add-Content $env:GITHUB_PATH "C:\Program Files\NASM"
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
+      # rustup is already on the runners; no action needed to fetch a toolchain.
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy --no-self-update
+          rustup default stable
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - run: npm ci
-      - run: npm run build
 
-      - name: Test the core and audio
+      # The interface: lint and tests once (they do not depend on the system), the
+      # type-check and bundle everywhere because the desktop app embeds the result.
+      - name: Lint and test the interface
         if: runner.os == 'Linux'
         run: |
-          cargo test
-          cargo clippy --all-targets -- -D warnings
+          npm run lint
+          npm test
+      - run: npm run build
+
+      - name: The website's icon is the app's icon
+        if: runner.os == 'Linux'
+        run: cmp site/icon.svg src-tauri/app-icon.svg
+
+      # Core, audio, video and the dev server. No sound card, screen or graphics card is
+      # needed: the tests that want an encoder on the card pass saying there is none.
+      - name: Test
+        run: cargo test --locked
+
+      - name: Lint
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      # The parts that talk to devices are behind a feature the default build leaves out.
+      - name: Lint the device code
+        run: |
+          cargo clippy --locked -p tincan-audio --features device --all-targets -- -D warnings
+          cargo clippy --locked -p tincan-video --features device --all-targets -- -D warnings
+
+      # The graphics cards' encoders without the software one: the form that can be
+      # type-checked for Windows from another system, kept compiling here.
+      - name: Lint the video crate without OpenH264
+        if: runner.os == 'Windows'
+        run: >
+          cargo clippy --locked -p tincan-video --no-default-features --features device,card
+          --all-targets -- -D warnings
 
       - name: Compile the desktop app
-        run: cargo clippy -p tincan -- -D warnings
+        run: cargo clippy --locked -p tincan -- -D warnings
+
+  # The phone build (see "Android" in CLAUDE.md). It has only ever been built, never run,
+  # and is not released, so a failure here is reported without failing the workflow.
+  android:
+    name: Android (debug APK)
+    runs-on: ubuntu-22.04
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install Rust with the Android target
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustup target add aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: android
+
+      - run: sudo apt-get update && sudo apt-get install -y cmake nasm
+      - run: npm ci
+
+      - name: Build
+        run: |
+          # The runner image comes with the SDK, an NDK and Java 17.
+          export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          export ANDROID_NDK_ROOT="$NDK_HOME"   # CMake needs this to cross-compile Opus
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          npx tauri android build --debug --apk --target aarch64
