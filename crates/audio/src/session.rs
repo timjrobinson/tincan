@@ -237,7 +237,8 @@ where
             return;
         }
         self.choice = choice;
-        if self.sound.take().is_some() {
+        // Also when the devices picked before could not be opened: these may.
+        if self.sound.take().is_some() || self.voice.is_some() {
             self.open();
         }
     }
@@ -586,6 +587,22 @@ mod tests {
             rig.events(),
             [Event::Error("Microphone unavailable: no microphone found".into())]
         );
+    }
+
+    #[test]
+    fn picking_another_device_tries_again_after_a_start_that_failed() {
+        let mut rig = rig();
+        rig.shared.refuse.store(true, Ordering::Relaxed);
+        rig.session.set_voice(at("den", false));
+        assert!(!rig.session.active());
+        rig.shared.refuse.store(false, Ordering::Relaxed);
+        rig.log();
+        rig.session.set_devices(Choice {
+            input: Some("usb".into()),
+            output: None,
+        });
+        assert!(rig.session.active());
+        assert_eq!(rig.log(), ["open usb muted=false"]);
     }
 
     #[test]

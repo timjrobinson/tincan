@@ -53,6 +53,18 @@ fn failure(err: impl std::fmt::Display) -> ApiError {
     }
 }
 
+/// Whether an address is the app's own page: the built interface, or vite's in a debug
+/// build.
+fn ours(url: &tauri::Url) -> bool {
+    match (url.scheme(), url.host_str()) {
+        ("tauri", _) | ("about", _) => true,
+        ("http" | "https", Some("tauri.localhost")) => true,
+        // Vite, in a debug build. On a phone it is reached at the computer's address.
+        ("http", Some(_)) => cfg!(debug_assertions) && url.port() == Some(1420),
+        _ => false,
+    }
+}
+
 /// Every command of the core, and `locked` and `unlock` before there is one.
 #[tauri::command]
 async fn api(app: AppHandle, cmd: String, args: Value) -> Result<Value, ApiError> {
@@ -105,7 +117,16 @@ pub fn run() {
     } else {
         builder
     };
-    let builder = builder.plugin(tauri_plugin_opener::init());
+    let builder = builder
+        .plugin(tauri_plugin_opener::init())
+        .plugin(
+            // The window shows the app and nothing else. A link that gets past the
+            // interface (which opens links in the browser) must not load in its place:
+            // whatever is in the window can call every command.
+            tauri::plugin::Builder::<tauri::Wry>::new("stay")
+                .on_navigation(|_webview, url| ours(url))
+                .build(),
+        );
     #[cfg(desktop)]
     let builder = builder
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -173,4 +194,20 @@ pub fn run() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_window_stays_on_the_app() {
+        let ours = |url: &str| super::ours(&url.parse().unwrap());
+        assert!(ours("tauri://localhost/index.html"));
+        assert!(ours("http://tauri.localhost/"));
+        assert!(ours("https://tauri.localhost/"));
+        assert!(!ours("https://example.com/"));
+        assert!(!ours("http://tauri.localhost.example.com/"));
+        assert!(!ours("file:///etc/passwd"));
+        assert!(!ours("http://localhost:8080/"));
+        assert_eq!(ours("http://localhost:1420/"), cfg!(debug_assertions));
+    }
 }

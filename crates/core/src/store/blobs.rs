@@ -254,6 +254,12 @@ mod tests {
         };
         store.put_blob_ref(&a, blob(hash, false, false, 1)).unwrap();
         assert_eq!(store.set_blob_have(&hash, Some(&a), 2).unwrap(), [a]);
+        // Found on disk from elsewhere, with no room it came through: shown, not served.
+        let other = [7u8; 32];
+        store.put_blob_ref(&a, NewBlob { hash: other, size: 3, have: false, held: false, posted: false, now: 1 }).unwrap();
+        store.set_blob_have(&other, None, 2).unwrap();
+        let kept = store.blob_ref(&a, &other).unwrap().unwrap();
+        assert!(kept.have && !kept.servable);
         // Room B's log now names the same image. The file exists, so it shows...
         let seen = store.put_blob_ref(&b, blob(hash, true, false, 3)).unwrap();
         assert!(seen.have && !seen.servable);

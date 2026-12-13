@@ -18,6 +18,7 @@ use crate::EVENT;
 const FEED: Option<&str> = option_env!("TINCAN_UPDATE_URL");
 const FIRST_CHECK: Duration = Duration::from_secs(15);
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 /// A downloaded and verified update, waiting for a restart.
 #[derive(Default)]
@@ -58,6 +59,8 @@ async fn fetch(app: &AppHandle) -> anyhow::Result<Option<String>> {
     let updater = app
         .updater_builder()
         .endpoints(vec![feed.parse()?])?
+        // A download that stalls must not hold up every later check for good.
+        .timeout(DOWNLOAD_TIMEOUT)
         .build()?;
     let Some(update) = updater.check().await? else {
         return Ok(None);

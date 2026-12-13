@@ -156,6 +156,10 @@ impl<K: Eq + Hash + Copy> Mixer<K> {
                     };
                     stream.buf.extend(&self.pcm[..n]);
                 }
+            } else if ahead > MAX_HOLE && quiet < HOLE_WITHIN {
+                // Too many to fill in, but the one just before this is still in hand.
+                let n = stream.opus.recover(packet, &mut self.pcm)?;
+                stream.buf.extend(&self.pcm[..n]);
             }
         }
         stream.stale = None;

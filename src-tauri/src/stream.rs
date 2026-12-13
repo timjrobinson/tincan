@@ -177,6 +177,9 @@ pub async fn stream_start(app: AppHandle, source: Option<String>, title: Option<
     // Filled in once announced. Until then there is nobody to send a picture to.
     let session = Arc::new(AtomicU64::new(0));
     let (feeding, failed) = (session.clone(), session.clone());
+    // Set if the stream gives up, which it can do before it has been announced.
+    let died = Arc::new(AtomicBool::new(false));
+    let dying = died.clone();
     // Not announced yet: with nobody watching the thread only waits.
     let stream = Stream::start(
         Options {
@@ -188,12 +191,15 @@ pub async fn stream_start(app: AppHandle, source: Option<String>, title: Option<
         move |key, ts, data| feed(&feeder, feeding.load(Ordering::Relaxed), key, ts, data),
         move |message| {
             let (node, showing) = failing;
-            // Only if this is still the stream being shown: a later one is not ours to stop.
             let live = lock(&showing.live);
-            if live.turn != turn {
+            dying.store(true, Ordering::Relaxed);
+            // Only if this is the stream being shown: a later one is not ours to stop,
+            // and one not announced yet has nothing to take back. (Not by `turn`: a
+            // later start that came to nothing leaves this one showing.)
+            if !Arc::ptr_eq(&live.session, &failed) {
                 return;
             }
-            withdraw(&node, failed.load(Ordering::Relaxed));
+            withdraw(&node, failed.swap(0, Ordering::Relaxed));
             drop(live);
             let _ = errors.emit(EVENT, json!({ "type": "stream_error", "message": message }));
         },
@@ -204,6 +210,9 @@ pub async fn stream_start(app: AppHandle, source: Option<String>, title: Option<
         let mut live = lock(&showing.live);
         if !still(&live) {
             (Some(stream), Err(crate::failure(OVERTAKEN)))
+        } else if died.load(Ordering::Relaxed) {
+            // It has said why already (`stream_error`).
+            (Some(stream), Err(crate::failure("the screen could not be shown")))
         } else {
             match announce(&node, &title) {
                 Ok(number) => {

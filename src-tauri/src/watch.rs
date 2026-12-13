@@ -17,30 +17,47 @@ use tincan_core::{parse_key, parse_room, ApiError};
 
 use crate::EVENT;
 
-/// The stream being watched, if any: the window's number for it, and the task handing
-/// frames over once there is one.
 #[derive(Default)]
-pub struct Watching(Mutex<Option<(u64, Option<JoinHandle<()>>)>>);
+pub struct Watching(Mutex<State>);
+
+#[derive(Default)]
+struct State {
+    /// The stream being watched, if any: the window's number for it, and the task
+    /// handing frames over once there is one.
+    current: Option<(u64, Option<JoinHandle<()>>)>,
+    /// The highest number begun or ended. The window counts upwards, and its commands
+    /// can arrive out of order: a start is a command that runs on its own task, a stop
+    /// is not. A start numbered at or below this has been overtaken and does nothing.
+    seen: u64,
+}
 
 impl Watching {
-    fn lock(&self) -> std::sync::MutexGuard<'_, Option<(u64, Option<JoinHandle<()>>)>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Makes `watch` the one being watched, ending whatever was.
-    fn begin(&self, watch: u64) {
-        let old = self.lock().replace((watch, None));
+    /// Makes `watch` the one being watched, ending whatever was. False if a later start,
+    /// or its own stop, got here first.
+    fn begin(&self, watch: u64) -> bool {
+        let mut state = self.lock();
+        if watch <= state.seen {
+            return false;
+        }
+        state.seen = watch;
         // Ends the task and with it the receiver, which is what tells the other end.
-        if let Some((_, Some(task))) = old {
+        if let Some((_, Some(task))) = state.current.replace((watch, None)) {
             task.abort();
         }
+        true
     }
 
-    /// Stops `watch`, if it is still the one being watched.
+    /// Stops `watch`, if it is still the one being watched; and if it has not begun yet,
+    /// sees that it does not.
     fn end(&self, watch: u64) {
-        let mut current = self.lock();
-        if current.as_ref().is_some_and(|(id, _)| *id == watch) {
-            if let Some((_, Some(task))) = current.take() {
+        let mut state = self.lock();
+        state.seen = state.seen.max(watch);
+        if state.current.as_ref().is_some_and(|(id, _)| *id == watch) {
+            if let Some((_, Some(task))) = state.current.take() {
                 task.abort();
             }
         }
@@ -61,7 +78,9 @@ pub async fn stream_watch(
 ) -> Result<(), ApiError> {
     let node = crate::node(&app).ok_or_else(crate::locked)?;
     let watching = app.state::<Watching>();
-    watching.begin(watch);
+    if !watching.begin(watch) {
+        return Ok(());
+    }
     let started = async {
         let (room, device) = (parse_room(&room)?, parse_key(&device)?);
         node.stream_watch(&room, &device).await
@@ -74,9 +93,9 @@ pub async fn stream_watch(
         }
     };
     let events = app.clone();
-    let mut current = watching.lock();
+    let mut state = watching.lock();
     // Overtaken while asking: dropping `incoming` tells the other end we are not watching.
-    if current.as_ref().is_none_or(|(id, _)| *id != watch) {
+    if state.current.as_ref().is_none_or(|(id, _)| *id != watch) {
         return Ok(());
     }
     let task = tauri::async_runtime::spawn(async move {
@@ -94,7 +113,7 @@ pub async fn stream_watch(
             json!({ "type": "stream_ended", "device": device, "watch": watch }),
         );
     });
-    *current = Some((watch, Some(task)));
+    state.current = Some((watch, Some(task)));
     Ok(())
 }
 
@@ -102,4 +121,26 @@ pub async fn stream_watch(
 #[tauri::command]
 pub fn stream_unwatch(app: AppHandle, watch: u64) {
     app.state::<Watching>().end(watch);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commands_out_of_order() {
+        let watching = Watching::default();
+        // A stop that arrives before its start: the start does nothing.
+        watching.end(1);
+        assert!(!watching.begin(1));
+        // A later start, then an earlier one arriving late: the later stands.
+        assert!(watching.begin(3));
+        assert!(!watching.begin(2));
+        assert_eq!(watching.lock().current.as_ref().map(|(id, _)| *id), Some(3));
+        // Stopping an earlier one leaves it alone.
+        watching.end(2);
+        assert!(watching.lock().current.is_some());
+        watching.end(3);
+        assert!(watching.lock().current.is_none());
+    }
 }

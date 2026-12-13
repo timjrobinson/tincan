@@ -100,7 +100,7 @@ impl Inner {
 
     /// The number our next event takes, if we may write one now. The caller holds
     /// `room.append`.
-    fn own_seq(&self, room: &Room) -> Result<u64> {
+    pub(super) fn own_seq(&self, room: &Room) -> Result<u64> {
         const SYNCING: &str = "still syncing with the chatroom, try again in a moment";
         let st = lock(&room.state);
         ensure!(st.status == Status::Joined, "not a member of this chatroom");
@@ -788,5 +788,66 @@ mod tests {
         assert_eq!(seq(), before + 1);
         assert_eq!(texts(), ["one", "two"]);
         node.shutdown().await;
+    }
+
+    /// The same for events that came from a peer: none of the batch stays, here or in
+    /// memory, and they are taken properly when they come again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failed_write_of_a_peers_events_leaves_no_trace() {
+        let lookup = MemoryLookup::new();
+        let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+        let mut nodes = Vec::new();
+        for (dir, name) in dirs.iter().zip(["alice", "bob"]) {
+            let node = Node::spawn(Config {
+                data_dir: dir.path().to_path_buf(),
+                net: NetMode::Local(lookup.clone()),
+                data_saver: false,
+                password: None,
+            })
+            .await
+            .unwrap();
+            node.set_name(name).unwrap();
+            nodes.push(node);
+        }
+        let (alice, bob) = (&nodes[0], &nodes[1]);
+        let view = alice.create_room("den").await.unwrap();
+        let (id, channel) = (parse_room(&view.id).unwrap(), view.channels[0].id);
+        bob.join_room(&view.invite).await.unwrap();
+        let wait = |what: &'static str, cond: &dyn Fn() -> bool| {
+            let started = std::time::Instant::now();
+            while !cond() {
+                assert!(started.elapsed().as_secs() < 30, "timed out waiting for {what}");
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        };
+        let texts = |node: &Node| -> Vec<String> {
+            let page = node.messages(&id, channel, None, 50).unwrap_or_default();
+            page.into_iter()
+                .filter(|m| m.kind == crate::MessageKind::Text)
+                .map(|m| m.text)
+                .collect()
+        };
+        wait("bob to ask", &|| !alice.0.room(&id).unwrap().state.lock().unwrap().join_requests.is_empty());
+        alice.approve_join(&id, &bob.id()).await.unwrap();
+        alice.send_message(&id, channel, "one").unwrap();
+        wait("bob to be in", &|| texts(bob) == ["one"]);
+        let room = bob.0.room(&id).unwrap();
+        let head = || room.state.lock().unwrap().head(&alice.id());
+        let before = head();
+
+        bob.0.store.lock().unwrap().break_table("messages");
+        alice.send_message(&id, channel, "two").unwrap();
+        // It arrives, cannot be written, and is not counted as held.
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        assert_eq!(head(), before);
+        bob.0.store.lock().unwrap().mend_table("messages");
+        assert_eq!(texts(bob), ["one"]);
+
+        // Bob hung up on the write that failed; once back he is sent it again.
+        wait("the message to come again", &|| texts(bob) == ["one", "two"]);
+        assert_eq!(head(), before + 1);
+        for node in nodes {
+            node.shutdown().await;
+        }
     }
 }

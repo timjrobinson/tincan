@@ -378,6 +378,8 @@ jobs:
           # And the other way round: every signed file is offered to somebody.
           for sig in files/*.sig; do
             name=$(basename "${sig%.sig}")
+            # Nothing updates itself from a package: its signature need not be offered.
+            case "$name" in *.deb|*.rpm) continue ;; esac
             cut -f2 platforms.tsv | grep -qxF "$prefix$name" \
               || fail "latest.json does not offer $name. Run that system's build job again."
           done

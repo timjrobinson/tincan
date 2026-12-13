@@ -75,6 +75,14 @@ pub fn spawn(node: Node, app: AppHandle) {
         Ok(session) => session,
         Err(err) => {
             tracing::error!("no voice: could not start its thread: {err}");
+            // Said once the window is listening: joining a voice channel will show
+            // connected, and there will be no sound.
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                let message = format!("Voice will not work until Tincan is restarted ({err}).");
+                let _ = app.emit(EVENT, json!({ "type": "audio_error", "message": message }));
+            });
             return;
         }
     };

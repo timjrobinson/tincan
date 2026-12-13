@@ -108,6 +108,16 @@ impl Node {
         .await?
     }
 
+    /// Whether this device may write in the room at this moment: it is a member, and has
+    /// caught up with what others hold of its own log.
+    pub fn can_post(&self, room: &RoomId) -> bool {
+        let Ok(room) = self.0.room(room) else {
+            return false;
+        };
+        let _writing = lock(&room.append);
+        self.0.own_seq(&room).is_ok()
+    }
+
     /// A page of messages ending just before `before` (a message's `ts` and `id`), or the
     /// newest page.
     pub fn messages(

@@ -376,3 +376,71 @@ async fn a_split_room_log_is_repaired() {
     })
     .await;
 }
+
+/// A chatroom made on a device that was linked, not on the person's first: it is the
+/// person's, whoever looks, and their first device is let into it without being asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_made_on_a_linked_device() {
+    let lookup = MemoryLookup::new();
+    let dirs: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+    let pc = node(dirs[0].path(), &lookup, "Alice").await;
+    let bob = node(dirs[1].path(), &lookup, "Bob").await;
+    let phone = Client::spawn(Config {
+        data_dir: dirs[2].path().to_path_buf(),
+        net: NetMode::Local(lookup.clone()),
+        data_saver: false,
+        password: None,
+    })
+    .await
+    .unwrap();
+    phone.link_join(&pc.link_start().unwrap()).await.unwrap();
+    assert_eq!(phone.person(), pc.id());
+
+    let code = phone.create_room("Trip").await.unwrap().id;
+    let general = channel(&phone, &code, ChannelKind::Text);
+    let made = room(&phone, &code);
+    assert!(made.is_owner && made.mine);
+    // The member is Alice, not the phone.
+    assert_eq!(made.members.len(), 1);
+    assert_eq!(made.members[0].id, pc.id().to_string());
+    assert!(made.members[0].is_owner);
+    phone.send_message(&code, general, "made on the phone").unwrap();
+
+    // Her first device hears of the room from the phone and is in it, as her.
+    eventually("the pc to be in the room", || async {
+        pc.state().rooms.iter().any(|r| r.id == code && r.status == "joined")
+            && texts(&pc, &code).last().is_some_and(|t| t == "text:made on the phone")
+    })
+    .await;
+    let seen = room(&pc, &code);
+    assert!(seen.mine && !seen.is_owner);
+    assert_eq!(seen.members.len(), 1);
+    eventually("both devices to be counted", || async {
+        room(&phone, &code).members[0].devices == 2
+    })
+    .await;
+    eventually("the pc to be able to post", || async {
+        pc.send_message(&code, general, "from the pc").is_ok()
+    })
+    .await;
+
+    // Someone else sees one person, the owner, whichever device wrote.
+    join(&phone, &bob, &code).await;
+    eventually("Bob to have the history", || async {
+        let all = texts(&bob, &code);
+        all.contains(&"text:made on the phone".to_string()) && all.contains(&"text:from the pc".to_string())
+    })
+    .await;
+    let r = room(&bob, &code);
+    assert_eq!(r.members.len(), 2);
+    let owner = r.members.iter().find(|m| m.is_owner).unwrap();
+    assert_eq!((owner.id.as_str(), owner.devices), (pc.id().to_string().as_str(), 2));
+    let ch = channel(&bob, &code, ChannelKind::Text);
+    for m in bob.messages(&code, ch, None, 50).unwrap() {
+        if m.text == "made on the phone" || m.text == "from the pc" {
+            assert_eq!(m.author, pc.id().to_string(), "{}", m.text);
+        }
+    }
+    // One arrival notice for Alice, one for Bob.
+    assert_eq!(texts(&bob, &code).iter().filter(|t| *t == "system:joined").count(), 2);
+}

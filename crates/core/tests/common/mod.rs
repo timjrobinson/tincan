@@ -234,10 +234,10 @@ pub async fn settled(joiner: &Client, room_id: &str) {
             && r.members.iter().any(|m| m.id == me && m.active)
             && !r.channels.is_empty()
             && r.members.iter().any(|m| m.id != me && m.online)
+            // And has heard from a member what it holds, which is what lets it write.
+            && joiner.can_post(&tincan_core::parse_room(room_id).unwrap())
     })
     .await;
-    // And has heard from a member what it holds, which is what lets it write.
-    tokio::time::sleep(Duration::from_millis(400)).await;
 }
 
 pub fn png_sized(width: u32, height: u32, fill: u8, len: usize) -> Vec<u8> {

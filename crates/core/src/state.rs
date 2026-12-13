@@ -642,4 +642,129 @@ mod tests {
         assert_eq!(st.devices_of(&victim.public()).len(), 3);
         assert_eq!(st.claimed_of(&fake.public()), victim.public());
     }
+
+    /// Events reach a device in whatever order its peers send them, and at the next start
+    /// they are read back in another (the room's first, then each author's). Each author's
+    /// own order is all that is kept. The state has to come out the same every time.
+    #[test]
+    fn the_order_events_arrive_in_does_not_matter() {
+        use rand::{seq::SliceRandom, Rng};
+        let room = SecretKey::generate();
+        let (ann, ben, phone) = (SecretKey::generate(), SecretKey::generate(), SecretKey::generate());
+        let say = |text: &str| EventBody::Message { channel: 7, text: text.into() };
+        let rename = |name: &str| EventBody::Profile { name: name.into() };
+        // (author, when the author's clock says it was written, what)
+        let script: Vec<(&SecretKey, u64, EventBody)> = vec![
+            (&room, 1, EventBody::RoomMeta { name: "r".into(), owner: ann.public() }),
+            (&room, 2, EventBody::Channel { id: 7, kind: ChannelKind::Text, name: "general".into() }),
+            (&room, 3, EventBody::Admit { member: ann.public(), name: "Ann".into() }),
+            (&room, 4, EventBody::Admit { member: ben.public(), name: "Ben".into() }),
+            (&room, 5, EventBody::AdmitDevice { device: phone.public(), person: ann.public(), name: "Ann".into() }),
+            (&room, 6, EventBody::Channel { id: 8, kind: ChannelKind::Voice, name: "Talk".into() }),
+            (&room, 7, EventBody::Channel { id: 7, kind: ChannelKind::Text, name: "main".into() }),
+            (&ann, 10, say("one")),
+            (&ann, 30, rename("Annie")),
+            (&ann, 31, say("two")),
+            // Dated before the one above, written after it.
+            (&ann, 5, say("three")),
+            (&phone, 9, EventBody::Cert { cert: DeviceCert::create(&ann, phone.public()) }),
+            (&phone, 20, say("from the phone")),
+            // The same moment as Ann's own rename, and one later than both.
+            (&phone, 30, rename("Anna")),
+            (&phone, 40, rename("A.")),
+            (&ben, 11, say("hi")),
+            (&ben, 12, rename("Benny")),
+            (&ben, 12, rename("Benjamin")),
+            (&ben, 50, say("bye")),
+        ];
+        let mut next: HashMap<PublicKey, u64> = HashMap::new();
+        let events: Vec<SignedEvent> = script
+            .into_iter()
+            .map(|(key, ts, body)| {
+                let seq = next.entry(key.public()).or_insert(0);
+                let ev = SignedEvent::create(&room.public(), key, *seq, &Event { ts, body }).unwrap();
+                *seq += 1;
+                ev
+            })
+            .collect();
+
+        // What the state comes to, and the messages it gave rise to, for one order of
+        // arrival: `pick` says which author's next event is tried.
+        let run = |pick: &mut dyn FnMut(usize) -> usize| {
+            let mut st = RoomState::new(Status::Joined, "?".into(), None);
+            let mut queues: Vec<Vec<&SignedEvent>> = Vec::new();
+            for key in [&room, &ann, &ben, &phone] {
+                queues.push(events.iter().filter(|ev| ev.author == key.public()).rev().collect());
+            }
+            let mut said = Vec::new();
+            let mut stuck = 0;
+            while queues.iter().any(|q| !q.is_empty()) {
+                let at = pick(queues.len());
+                let Some(ev) = queues[at].last().copied() else { continue };
+                // Not acceptable yet (its author is not known to be a member): later.
+                let Ok(Check::New(event)) = st.check(&room.public(), ev) else {
+                    stuck += 1;
+                    assert!(stuck < 10_000, "an event is never accepted");
+                    continue;
+                };
+                queues[at].pop();
+                for effect in st.reduce(ev, &event, 1_000) {
+                    if let Effect::Message(m) = effect {
+                        said.push((m.author.to_string(), m.seq, m.person.to_string(), m.kind, m.text, m.ts));
+                    }
+                }
+            }
+            said.sort_by(|a, b| (&a.0, a.1, &a.4).cmp(&(&b.0, b.1, &b.4)));
+            let mut heads: Vec<_> = st.heads.iter().map(|(k, v)| (k.to_string(), *v)).collect();
+            heads.sort();
+            let mut names: Vec<_> = st
+                .names
+                .iter()
+                .map(|(k, n)| (k.to_string(), n.name.clone(), n.stamp))
+                .collect();
+            names.sort();
+            let members: Vec<_> = st
+                .members
+                .iter()
+                .map(|(k, m)| (k.to_string(), m.person.to_string(), m.proven, m.active, m.cutoff, m.min_seq))
+                .collect();
+            let channels: Vec<_> = st.channels.iter().map(|c| (c.id, c.name.clone())).collect();
+            format!("{} {:?}\n{heads:?}\n{names:?}\n{members:?}\n{channels:?}\n{said:?}", st.name, st.owner)
+        };
+
+        // As at start: all of one author's, the room's first.
+        let mut author = 0;
+        let mut tries = 0;
+        let rebuilt = run(&mut |n| {
+            tries += 1;
+            if tries % 64 == 0 {
+                author += 1;
+            }
+            author % n
+        });
+        assert!(rebuilt.contains("Benjamin") && rebuilt.contains("A.") && rebuilt.contains("main"));
+        let mut rng = rand::rng();
+        for _ in 0..300 {
+            // Some rounds favour one author heavily, which is what a single peer
+            // catching us up looks like.
+            let mut weights = [1usize, 1, 1, 1];
+            weights.shuffle(&mut rng);
+            if rng.random_bool(0.5) {
+                weights[0] = 20;
+            }
+            let arrived = run(&mut |n| {
+                let total: usize = weights[..n].iter().sum();
+                let mut at = rng.random_range(0..total);
+                (0..n).find(|i| match at.checked_sub(weights[*i]) {
+                    Some(left) => {
+                        at = left;
+                        false
+                    }
+                    None => true,
+                })
+                .unwrap()
+            });
+            assert_eq!(arrived, rebuilt);
+        }
+    }
 }
