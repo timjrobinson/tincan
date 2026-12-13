@@ -6,6 +6,7 @@ import { Who } from "../ui/Who";
 import { Picture } from "./Picture";
 import { Text } from "./Text";
 import { covers, estimate, heightKey, rowAt, rowsOf, sliceAround, type Row } from "./window";
+import { c } from "./classes";
 
 const timeFmt = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
 const dayFmt = new Intl.DateTimeFormat(undefined, {
@@ -233,12 +234,12 @@ export function MessageList({
 
   const nameOf = namesIn(room);
   return (
-    <div className="messages" data-scroller ref={scroller} onScroll={onScroll}>
-      <div className="messages-inner">
+    <div className={c("messages")} data-scroller ref={scroller} onScroll={onScroll}>
+      <div className={c("messages-inner")}>
         {head}
-        <div className="rows" ref={list} style={{ paddingTop: slice.before, paddingBottom: slice.after }}>
+        <div className={c("rows")} ref={list} style={{ paddingTop: slice.before, paddingBottom: slice.after }}>
           {rows.slice(slice.start, slice.end).map((row) => (
-            <div className="row" key={row.key} data-key={row.key} data-kind={row.kind} data-height={heightKey(row)}>
+            <div className={c("row")} key={row.key} data-key={row.key} data-kind={row.kind} data-height={heightKey(row)}>
               <RowView
                 row={row}
                 room={room.id}
@@ -273,14 +274,14 @@ function RowView({
   const m = row.m;
   if (row.kind === "day") {
     return (
-      <div className="day">
+      <div className={c("day")}>
         <span>{dayLabel(m.ts)}</span>
       </div>
     );
   }
   if (row.kind === "system") {
     return (
-      <div className="system">
+      <div className={c("system")}>
         <Who id={m.author} name={name}>
           <strong>{name}</strong>
         </Who>{" "}
@@ -290,17 +291,17 @@ function RowView({
     );
   }
   return (
-    <div className={`msg${row.head ? " head" : ""}`}>
+    <div className={c(`msg${row.head ? " head" : ""}`)}>
       {row.head ? (
         <Who id={m.author} name={name}>
           <Avatar id={m.author} name={name} size={38} />
         </Who>
       ) : (
-        <time className="gutter">{timeFmt.format(m.ts)}</time>
+        <time className={c("gutter")}>{timeFmt.format(m.ts)}</time>
       )}
-      <div className="body">
+      <div className={c("body")}>
         {row.head && (
-          <div className="meta">
+          <div className={c("meta")}>
             <Who id={m.author} name={name}>
               <strong>{name}</strong>
             </Who>

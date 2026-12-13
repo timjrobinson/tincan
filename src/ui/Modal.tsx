@@ -1,6 +1,7 @@
 import { useRef, type ReactNode } from "react";
 import { useModalFocus } from "./hooks";
 import { Icon } from "./Icon";
+import { c } from "./classes";
 
 export function Modal({
   title,
@@ -14,12 +15,12 @@ export function Modal({
   const ref = useRef<HTMLDivElement>(null);
   useModalFocus(ref, onClose);
   return (
-    <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose?.()}>
-      <div className="modal" role="dialog" aria-modal="true" aria-label={title} ref={ref} tabIndex={-1}>
+    <div className={c("scrim")} onMouseDown={(e) => e.target === e.currentTarget && onClose?.()}>
+      <div className={c("modal")} role="dialog" aria-modal="true" aria-label={title} ref={ref} tabIndex={-1}>
         <header>
           <h2>{title}</h2>
           {onClose && (
-            <button type="button" className="ghost icon-btn" onClick={onClose} aria-label="Close">
+            <button type="button" className={c("ghost icon-btn")} onClick={onClose} aria-label="Close">
               <Icon name="x" />
             </button>
           )}
@@ -33,7 +34,7 @@ export function Modal({
 /// Why something the person asked for did not happen, beside the button that asked.
 export function FormError({ error }: { error: string | null }) {
   return error ? (
-    <div className="form-error" role="alert">
+    <div className={c("form-error")} role="alert">
       {error}
     </div>
   ) : null;

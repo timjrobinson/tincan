@@ -1,6 +1,7 @@
 import { setIgnored, shallow, updateSettings, useStore } from "../../state";
 import { nameAnywhere } from "../../ui/format";
 import { Picker } from "../../ui/Picker";
+import { c } from "../classes";
 
 const KB = 1024;
 const MB = 1024 * KB;
@@ -29,7 +30,7 @@ export function DataSettings() {
     <>
       <section>
         <h3>Data</h3>
-        <label className="check">
+        <label className={c("check")}>
           <input
             type="checkbox"
             checked={saver}
@@ -44,7 +45,7 @@ export function DataSettings() {
             </small>
           </span>
         </label>
-        <div className="row">
+        <div className={c("row")}>
           <span>Download pictures by themselves</span>
           {/* With data saver on, only what it allows is on offer; the choice made without
               it is kept, and comes back when it is switched off. */}
@@ -55,7 +56,7 @@ export function DataSettings() {
             onChange={(auto_image_bytes) => updateSettings({ auto_image_bytes })}
           />
         </div>
-        <div className="row">
+        <div className={c("row")}>
           <span>Space for pictures, oldest cleared first</span>
           <Picker
             label="Space for pictures"
@@ -69,9 +70,9 @@ export function DataSettings() {
         <section>
           <h3>Ignored people</h3>
           {ignored.map((id, i) => (
-            <div className="row" key={id}>
+            <div className={c("row")} key={id}>
               <span>{names[i]}</span>
-              <button type="button" className="small" onClick={() => setIgnored(id, false)}>
+              <button type="button" className={c("small")} onClick={() => setIgnored(id, false)}>
                 Stop ignoring
               </button>
             </div>

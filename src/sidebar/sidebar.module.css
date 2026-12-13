@@ -42,7 +42,7 @@
   text-align: left;
 }
 
-.room-header .icon {
+.room-header :global(.icon) {
   color: var(--faint);
 }
 
@@ -138,7 +138,7 @@
   display: inline-flex;
 }
 
-.voice-volume > button.on {
+.voice-volume > button:global(.on) {
   color: var(--accent);
 }
 
@@ -294,7 +294,7 @@
   white-space: nowrap;
 }
 
-button.icon-btn.live {
+button:global(.icon-btn).live {
   color: var(--ok);
 }
 

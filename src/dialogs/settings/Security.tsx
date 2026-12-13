@@ -3,6 +3,7 @@ import { errorCode, errorText, invoke } from "../../api/core";
 import { toast } from "../../state";
 import { useAction } from "../../ui/hooks";
 import { FormError } from "../../ui/Modal";
+import { c } from "../classes";
 
 /// The optional password this device's keys are stored under.
 export function Security() {
@@ -52,19 +53,19 @@ export function Security() {
   return (
     <section>
       <h3>Security</h3>
-      <div className="row">
+      <div className={c("row")}>
         <span>
           {has
             ? "Tincan asks for your password when it starts"
             : "Ask for a password or passcode when Tincan starts"}
         </span>
-        <button type="button" className="small" onClick={() => setOpen(!open)}>
+        <button type="button" className={c("small")} onClick={() => setOpen(!open)}>
           {open ? "Cancel" : has ? "Change" : "Set a password"}
         </button>
       </div>
       {open && (
         <form
-          className="security"
+          className={c("security")}
           onSubmit={(e) => {
             e.preventDefault();
             if (ready) void change(next);
@@ -96,17 +97,17 @@ export function Security() {
             aria-label="New password again"
             autoComplete="new-password"
           />
-          <p className="menu-note">
+          <p className={c("menu-note")}>
             This device's keys are stored encrypted with it; your message history and pictures
             are not. It cannot be recovered: forget it and your profile on this device is gone.
             The longer it is, the harder it is to guess for someone who has a copy of your data.
           </p>
           <FormError error={error} />
-          <div className="row">
+          <div className={c("row")}>
             {has ? (
               <button
                 type="button"
-                className="small danger"
+                className={c("small danger")}
                 disabled={busy || current === ""}
                 onClick={() => void change(null)}
               >
@@ -115,7 +116,7 @@ export function Security() {
             ) : (
               <span />
             )}
-            <button className="primary" disabled={busy || !ready}>
+            <button className={c("primary")} disabled={busy || !ready}>
               {busy ? "Saving…" : has ? "Change password" : "Set password"}
             </button>
           </div>

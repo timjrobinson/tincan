@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { fingerprint, KeyArt } from "./KeyArt";
+import { c } from "./classes";
 
 /// Wraps a name or avatar. Resting the pointer on it, tapping it, or pressing Enter on
 /// it shows who that really is: the picture and fingerprint of their profile key. A
@@ -63,7 +64,7 @@ export function Who({
   return (
     <span
       ref={ref}
-      className={`who-target${className ? ` ${className}` : ""}`}
+      className={c(`who-target${className ? ` ${className}` : ""}`)}
       role="button"
       tabIndex={0}
       aria-label={`${name}: show their key picture`}
@@ -96,7 +97,7 @@ export function Who({
       {children}
       {at &&
         createPortal(
-          <div className="who-card" style={at} role="tooltip" id={card}>
+          <div className={c("who-card")} style={at} role="tooltip" id={card}>
             <KeyArt id={id} size={96} />
             <div>
               <strong>{name}</strong>

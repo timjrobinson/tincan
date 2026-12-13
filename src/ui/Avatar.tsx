@@ -1,4 +1,5 @@
 import { hueOf, initials } from "./format";
+import { c } from "./classes";
 
 export function Avatar({
   id,
@@ -13,7 +14,7 @@ export function Avatar({
 }) {
   return (
     <span
-      className={`avatar${speaking ? " speaking" : ""}`}
+      className={c(`avatar${speaking ? " speaking" : ""}`)}
       style={{
         width: size,
         height: size,

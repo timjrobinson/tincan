@@ -218,7 +218,7 @@
 }
 
 .picture.with-thumb > span,
-.picture.with-thumb > .icon {
+.picture.with-thumb > :global(.icon) {
   color: var(--over-picture);
   text-shadow: var(--over-picture-shadow);
 }

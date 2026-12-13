@@ -3,19 +3,20 @@ import { roomUnread, selectRoom, useStore } from "../state";
 import { compareNames, hueOf, initials } from "../ui/format";
 import { Icon } from "../ui/Icon";
 import { useDialog } from "../ui/dialog-context";
+import { c } from "./classes";
 
 /// The chatrooms, down the left.
 export function Rail({ rooms, current, hidden }: { rooms: Record<string, Room>; current: string | null; hidden?: boolean }) {
   const openDialog = useDialog();
   const list = Object.values(rooms).sort((a, b) => compareNames(a.name, b.name));
   return (
-    <nav className="rail" aria-label="Chatrooms" inert={hidden}>
+    <nav className={c("rail")} aria-label="Chatrooms" inert={hidden}>
       {list.map((r) => (
         <RailButton key={r.id} room={r} active={r.id === current} />
       ))}
       <button
         type="button"
-        className="rail-btn add"
+        className={c("rail-btn add")}
         onClick={() => openDialog({ kind: "add" })}
         data-tip="Add a chatroom"
         aria-label="Add a chatroom"
@@ -33,7 +34,7 @@ function RailButton({ room, active }: { room: Room; active: boolean }) {
   return (
     <button
       type="button"
-      className={`rail-btn${active ? " active" : ""}${waiting ? " waiting" : ""}`}
+      className={c(`rail-btn${active ? " active" : ""}${waiting ? " waiting" : ""}`)}
       style={{ "--hue": hueOf(room.id) } as React.CSSProperties}
       onClick={() => selectRoom(room.id)}
       data-tip={room.name}
@@ -42,11 +43,11 @@ function RailButton({ room, active }: { room: Room; active: boolean }) {
     >
       {waiting ? <Icon name="clock" size={20} /> : initials(room.name)}
       {requests > 0 ? (
-        <span className="badge" aria-label={`${requests} join requests`}>
+        <span className={c("badge")} aria-label={`${requests} join requests`}>
           {requests}
         </span>
       ) : (
-        unread && !active && <span className="dot" aria-label="Unread messages" />
+        unread && !active && <span className={c("dot")} aria-label="Unread messages" />
       )}
     </button>
   );

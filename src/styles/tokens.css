@@ -1,6 +1,6 @@
 /* Every colour the interface uses, as a variable. Nothing else in these stylesheets or in
    the components names a colour, with two exceptions that are computed from an ID rather
-   than chosen: a chatroom's tint on the rail (`hsl(var(--hue) …)` in app.css) and a
+   than chosen: a chatroom's tint on the rail (`hsl(var(--hue) …)` in app.module.css) and a
    person's avatar (`Avatar.tsx`). The key picture's colours are part of its frozen
    drawing and are not themed either. */
 

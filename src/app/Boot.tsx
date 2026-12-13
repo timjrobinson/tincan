@@ -3,6 +3,7 @@ import { errorText, invoke } from "../api/core";
 import { start } from "../state";
 import { App } from "./App";
 import { Lock } from "./Lock";
+import { c } from "./classes";
 
 type Phase = { at: "asking" } | { at: "locked" } | { at: "open" } | { at: "failed"; why: string };
 
@@ -43,13 +44,13 @@ export function Boot() {
   switch (phase.at) {
     case "asking":
       return (
-        <div className="splash">
-          <div className="pulse" />
+        <div className={c("splash")}>
+          <div className={c("pulse")} />
         </div>
       );
     case "failed":
       return (
-        <div className="splash">
+        <div className={c("splash")}>
           <h1>Tincan is not answering</h1>
           <p>{phase.why}</p>
           <button

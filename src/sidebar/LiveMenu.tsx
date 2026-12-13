@@ -5,6 +5,7 @@ import { stopShowing, stopWatching, useStore, watchStream } from "../state";
 import { useMenu } from "../ui/hooks";
 import { Icon } from "../ui/Icon";
 import { Volume } from "../ui/Volume";
+import { c } from "./classes";
 
 /// Someone in a voice channel who is showing their screen: their name opens what can be
 /// done about it.
@@ -25,20 +26,20 @@ export function LiveMenu({
   const mine = useStore((s) => s.me.device === person.id);
   const watching = useStore((s) => s.watching?.device === person.id);
   return (
-    <div className="live-menu" ref={menu.root}>
+    <div className={c("live-menu")} ref={menu.root}>
       <button
         type="button"
-        className="live-name"
+        className={c("live-name")}
         aria-haspopup="menu"
         aria-label={`${name} is showing their screen`}
         {...menu.trigger}
       >
         {children}
-        <span className="live-badge">Live</span>
+        <span className={c("live-badge")}>Live</span>
       </button>
       {menu.open && (
-        <div className="menu" role="menu" {...menu.list}>
-          {person.stream && <p className="menu-note">{person.stream}</p>}
+        <div className={c("menu")} role="menu" {...menu.list}>
+          {person.stream && <p className={c("menu-note")}>{person.stream}</p>}
           {mine ? (
             <button type="button" role="menuitem" onClick={menu.pick(() => void stopShowing())}>
               Stop showing your screen
@@ -52,7 +53,7 @@ export function LiveMenu({
               Watch stream
             </button>
           ) : (
-            <p className="menu-note">
+            <p className={c("menu-note")}>
               {inTauri ? "Join this voice channel to watch." : "Streams only play in the Tincan app."}
             </p>
           )}
@@ -67,10 +68,10 @@ export function VoiceVolume({ person, name }: { person: string; name: string }) 
   const menu = useMenu();
   const changed = useStore((s) => (s.settings.volumes[person] ?? 100) !== 100);
   return (
-    <div className="voice-volume" ref={menu.root}>
+    <div className={c("voice-volume")} ref={menu.root}>
       <button
         type="button"
-        className={`ghost icon-btn small${changed ? " on" : ""}`}
+        className={c(`ghost icon-btn small${changed ? " on" : ""}`)}
         aria-label={`Volume of ${name}`}
         data-tip="Volume"
         {...menu.trigger}
@@ -78,7 +79,7 @@ export function VoiceVolume({ person, name }: { person: string; name: string }) 
         <Icon name="sliders" size={14} />
       </button>
       {menu.open && (
-        <div className="menu" {...menu.list}>
+        <div className={c("menu")} {...menu.list}>
           <Volume person={person} />
         </div>
       )}

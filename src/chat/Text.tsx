@@ -2,6 +2,7 @@ import { openExternal } from "../api/shell";
 import { errorText } from "../api/core";
 import { toast } from "../state";
 import { isLong, linkify, shorten, tidy } from "./linkify";
+import { c } from "./classes";
 
 function follow(e: React.MouseEvent, url: string) {
   // The window must never go anywhere itself, whichever button was pressed.
@@ -17,7 +18,7 @@ export function Text({ text, expanded, onToggle }: { text: string; expanded: boo
   const whole = linkify(clean);
   const parts = long && !expanded ? shorten(whole) : whole;
   return (
-    <div className="text">
+    <div className={c("text")}>
       {parts.map((p, i) =>
         p.url ? (
           <a key={i} href={p.url} onClick={(e) => follow(e, p.url!)} onAuxClick={(e) => follow(e, p.url!)}>
@@ -28,7 +29,7 @@ export function Text({ text, expanded, onToggle }: { text: string; expanded: boo
         ),
       )}
       {long && (
-        <button type="button" className="ghost small show-more" onClick={onToggle}>
+        <button type="button" className={c("ghost small show-more")} onClick={onToggle}>
           {expanded ? "Show less" : "Show more"}
         </button>
       )}

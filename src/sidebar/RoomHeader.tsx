@@ -3,6 +3,7 @@ import type { Room } from "../api/types";
 import { setRoomMuted, useStore } from "../state";
 import { useMenu } from "../ui/hooks";
 import { Icon } from "../ui/Icon";
+import { c } from "./classes";
 
 /// The chatroom's name, which opens what can be done with the chatroom.
 export function RoomHeader({ room }: { room: Room }) {
@@ -10,14 +11,14 @@ export function RoomHeader({ room }: { room: Room }) {
   const openDialog = useDialog();
   const muted = useStore((s) => s.settings.muted_rooms.includes(room.id));
   return (
-    <div className="room-menu" ref={menu.root}>
-      <button type="button" className="room-header" aria-haspopup="menu" {...menu.trigger}>
+    <div className={c("room-menu")} ref={menu.root}>
+      <button type="button" className={c("room-header")} aria-haspopup="menu" {...menu.trigger}>
         <span>{room.name}</span>
         {muted && <Icon name="bell-off" size={15} />}
         <Icon name="chevron" size={16} />
       </button>
       {menu.open && (
-        <div className="menu" role="menu" {...menu.list}>
+        <div className={c("menu")} role="menu" {...menu.list}>
           {room.status === "joined" && (
             <button
               type="button"
@@ -51,7 +52,7 @@ export function RoomHeader({ room }: { room: Room }) {
             </>
           )}
           {room.mine && !room.is_owner ? (
-            <p className="menu-note">
+            <p className={c("menu-note")}>
               You made this chatroom on another of your devices. Its invite code is managed there,
               and deleting it is done there.
             </p>
@@ -59,7 +60,7 @@ export function RoomHeader({ room }: { room: Room }) {
             <button
               type="button"
               role="menuitem"
-              className="danger"
+              className={c("danger")}
               onClick={menu.pick(() => openDialog({ kind: "leave", room: room.id }))}
             >
               {room.is_owner ? "Delete chatroom" : "Leave chatroom"}

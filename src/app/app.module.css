@@ -103,7 +103,8 @@
 
 /* Centered states */
 
-.center,
+/* `center` is also what the conversation shows while it has nothing to show yet. */
+:global(.center),
 .splash {
   display: flex;
   flex-direction: column;
@@ -119,19 +120,19 @@
   background: var(--bg-side);
 }
 
-.center h1,
+:global(.center) h1,
 .splash h1 {
   margin-top: 6px;
   font-size: 22px;
 }
 
-.center p,
+:global(.center) p,
 .splash p {
   max-width: 44ch;
   color: var(--muted);
 }
 
-.center button {
+:global(.center) button {
   margin-top: 8px;
 }
 
@@ -148,7 +149,7 @@
   text-align: left;
 }
 
-.welcome > button.ghost {
+.welcome > button:global(.ghost) {
   font-weight: 500;
 }
 
@@ -180,16 +181,18 @@
 }
 
 /* Narrow windows and phones: the side panels slide in over the conversation. The
-   member list does so at 860px (members.css), the rail and sidebar at 700px. */
+   member list does so at 860px (members.module.css), the rail and sidebar at 700px. */
 
-.only-narrow,
-.only-mid,
+/* Named as they are in the page, not as this folder's own: the conversation's header
+   (another folder) has buttons that are only there on a narrower screen. */
+:global(.only-narrow),
+:global(.only-mid),
 .pane-scrim {
   display: none;
 }
 
 @media (max-width: 860px) {
-  .only-mid {
+  :global(.only-mid) {
     display: inline-flex;
   }
 
@@ -217,11 +220,11 @@
       env(safe-area-inset-left);
   }
 
-  .only-narrow {
+  :global(.only-narrow) {
     display: inline-flex;
   }
 
-  .only-narrow.floating {
+  :global(.only-narrow).floating {
     position: fixed;
     z-index: 3;
     top: calc(8px + env(safe-area-inset-top));
@@ -229,7 +232,7 @@
   }
 
   .rail,
-  .sidebar {
+  :global(.sidebar) {
     position: fixed;
     z-index: 8;
     top: 0;
@@ -246,13 +249,13 @@
     padding-top: calc(12px + env(safe-area-inset-top));
   }
 
-  .sidebar {
+  :global(.sidebar) {
     left: 68px;
     width: min(272px, calc(100vw - 108px));
   }
 
   .show-nav .rail,
-  .show-nav .sidebar {
+  .show-nav :global(.sidebar) {
     transform: none;
   }
 
@@ -263,7 +266,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .rail,
-  .sidebar {
+  :global(.sidebar) {
     transition: none;
   }
 }

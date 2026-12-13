@@ -3,6 +3,7 @@ import { errorCode, invoke } from "../api/core";
 import { useAction } from "../ui/hooks";
 import { Icon } from "../ui/Icon";
 import { FormError } from "../ui/Modal";
+import { c } from "./classes";
 
 /// Shown instead of the app while a password is set and has not been given. Nothing of the
 /// core runs until it has: there is no state to show and no events to listen for.
@@ -10,9 +11,9 @@ export function Lock() {
   const [password, setPassword] = useState("");
   const { busy, error, go } = useAction();
   return (
-    <div className="splash">
-      <div className="welcome">
-        <div className="mark">
+    <div className={c("splash")}>
+      <div className={c("welcome")}>
+        <div className={c("mark")}>
           <Icon name="lock" size={26} />
         </div>
         <h1>Tincan is locked</h1>
@@ -42,7 +43,7 @@ export function Lock() {
             autoComplete="current-password"
             autoFocus
           />
-          <button className="primary" disabled={busy || !password}>
+          <button className={c("primary")} disabled={busy || !password}>
             {busy ? "Unlocking…" : "Unlock"}
           </button>
         </form>

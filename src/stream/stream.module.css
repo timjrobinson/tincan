@@ -54,7 +54,7 @@
   opacity: 1;
 }
 
-.stage-bar button.icon-btn {
+.stage-bar button:global(.icon-btn) {
   color: var(--stage-text);
 }
 

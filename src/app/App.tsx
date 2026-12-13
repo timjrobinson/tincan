@@ -5,6 +5,7 @@ import { Tips } from "../ui/Tips";
 import { DialogContext, type Dialog } from "../ui/dialog-context";
 import { Shell } from "./Shell";
 import { Welcome } from "./Welcome";
+import { c } from "./classes";
 
 export function App() {
   const ready = useStore((s) => s.ready);
@@ -16,7 +17,7 @@ export function App() {
   let body;
   if (failed) {
     body = (
-      <div className="splash">
+      <div className={c("splash")}>
         <h1>Tincan could not start</h1>
         <p>{failed}</p>
         <button type="button" onClick={() => location.reload()}>
@@ -26,8 +27,8 @@ export function App() {
     );
   } else if (!ready) {
     body = (
-      <div className="splash">
-        <div className="pulse" />
+      <div className={c("splash")}>
+        <div className={c("pulse")} />
         <p>Connecting to the network…</p>
       </div>
     );
@@ -43,9 +44,9 @@ export function App() {
       {body}
       {ready && name && <Dialogs dialog={dialog} />}
       <Tips />
-      <div className="toasts" role="status">
+      <div className={c("toasts")} role="status">
         {toasts.map((t) => (
-          <div key={t.id} className={`toast ${t.kind}`}>
+          <div key={t.id} className={c(`toast ${t.kind}`)}>
             {t.text}
           </div>
         ))}

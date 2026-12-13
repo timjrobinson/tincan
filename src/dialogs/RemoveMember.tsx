@@ -2,6 +2,7 @@ import { useState } from "react";
 import { invoke } from "../api/core";
 import { useAction } from "../ui/hooks";
 import { FormError, Modal } from "../ui/Modal";
+import { c } from "./classes";
 
 export function RemoveMember({
   room,
@@ -22,7 +23,7 @@ export function RemoveMember({
         They will be disconnected, on every device they use, and stop receiving new messages. What
         they already have stays with them. They can ask to join again.
       </p>
-      <label className="check">
+      <label className={c("check")}>
         <input type="checkbox" checked={purge} onChange={(e) => setPurge(e.target.checked)} />
         <span>
           Also delete everything they wrote here
@@ -30,13 +31,13 @@ export function RemoveMember({
         </span>
       </label>
       <FormError error={error} />
-      <div className="actions">
+      <div className={c("actions")}>
         <button type="button" onClick={onClose}>
           Cancel
         </button>
         <button
           type="button"
-          className="danger-fill"
+          className={c("danger-fill")}
           disabled={busy}
           onClick={async () => {
             if (await go(() => invoke("remove_member", { room, member, purge }))) onClose();

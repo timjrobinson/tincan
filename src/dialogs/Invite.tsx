@@ -4,6 +4,7 @@ import { useStore } from "../state";
 import { CopyCode } from "../ui/CopyButton";
 import { useAction } from "../ui/hooks";
 import { FormError, Modal } from "../ui/Modal";
+import { c } from "./classes";
 
 /// The code to hand out, and for the device the chatroom was made on, who may use it.
 export function Invite({ room: id, fresh, onClose }: { room: string; fresh?: boolean; onClose: () => void }) {
@@ -21,14 +22,14 @@ export function Invite({ room: id, fresh, onClose }: { room: string; fresh?: boo
       <CopyCode text={room.invite} />
       {room.is_owner ? (
         <>
-          <p className="note">
+          <p className={c("note")}>
             People can ask to join while Tincan is running on this device, where the chatroom's
             address lives, or on another of your devices standing in for it.
           </p>
           {/* A chatroom made a moment ago has nothing to pause or replace yet. */}
           {!fresh && (
             <>
-              <label className="check">
+              <label className={c("check")}>
                 <input
                   type="checkbox"
                   checked={room.accepting}
@@ -46,20 +47,20 @@ export function Invite({ room: id, fresh, onClose }: { room: string; fresh?: boo
                   </small>
                 </span>
               </label>
-              <div className="row">
+              <div className={c("row")}>
                 <span>
                   {resetting
                     ? "The code above stops working, for everyone who has it."
                     : "If the code has got to people it should not have, replace it."}
                 </span>
                 {resetting ? (
-                  <span className="pair">
-                    <button type="button" className="small" onClick={() => setResetting(false)}>
+                  <span className={c("pair")}>
+                    <button type="button" className={c("small")} onClick={() => setResetting(false)}>
                       Keep it
                     </button>
                     <button
                       type="button"
-                      className="small danger-fill"
+                      className={c("small danger-fill")}
                       disabled={busy}
                       onClick={async () => {
                         if (await go(() => invoke("reset_invite", { room: id }))) setResetting(false);
@@ -69,13 +70,13 @@ export function Invite({ room: id, fresh, onClose }: { room: string; fresh?: boo
                     </button>
                   </span>
                 ) : (
-                  <button type="button" className="small" onClick={() => setResetting(true)}>
+                  <button type="button" className={c("small")} onClick={() => setResetting(true)}>
                     New code
                   </button>
                 )}
               </div>
               {room.declined > 0 && (
-                <div className="row">
+                <div className={c("row")}>
                   <span>
                     {room.declined === 1
                       ? "One declined device or person is turned away without asking you."
@@ -83,7 +84,7 @@ export function Invite({ room: id, fresh, onClose }: { room: string; fresh?: boo
                   </span>
                   <button
                     type="button"
-                    className="small"
+                    className={c("small")}
                     disabled={busy}
                     onClick={() => void go(() => invoke("forget_declined", { room: id }))}
                   >
@@ -96,13 +97,13 @@ export function Invite({ room: id, fresh, onClose }: { room: string; fresh?: boo
           )}
         </>
       ) : (
-        <p className="note">
+        <p className={c("note")}>
           {room.mine
             ? "This chatroom was made on another of your devices. Its code is replaced, and requests paused, there."
             : "If this code has stopped working, ask the owner for the current one."}
         </p>
       )}
-      <div className="actions">
+      <div className={c("actions")}>
         <button type="button" onClick={onClose}>
           Done
         </button>
