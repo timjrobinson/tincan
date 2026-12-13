@@ -1,8 +1,7 @@
 // Getting a picture ready to send.
 
 import { MAX_IMAGE_BYTES, MAX_THUMB_BYTES, SCALE_ABOVE_PIXELS, SCALED_EDGE, THUMB_EDGE } from "../limits";
-
-const SENDABLE = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+import { sniff, stripMetadata } from "./strip";
 
 export type Outgoing = {
   data: string;
@@ -24,6 +23,17 @@ function draw(img: HTMLImageElement, width: number, height: number, quality: num
   ctx.fillRect(0, 0, width, height);
   ctx.drawImage(img, 0, 0, width, height);
   return new Promise<Blob | null>((done) => canvas.toBlob(done, "image/jpeg", quality));
+}
+
+/// The picture drawn again as a PNG: nothing but its pixels, transparency included.
+function drawPng(img: HTMLImageElement, width: number, height: number) {
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return Promise.resolve<Blob | null>(null);
+  ctx.drawImage(img, 0, 0, width, height);
+  return new Promise<Blob | null>((done) => canvas.toBlob(done, "image/png"));
 }
 
 /// What the others see where the picture will be, before (or instead of) fetching it.
@@ -57,12 +67,16 @@ async function toBase64(blob: Blob): Promise<string> {
 
 /// Reads a picked, pasted or dropped file.
 ///
-/// What goes out is the file as it is, except:
-/// - a JPEG is always redrawn, at its own size. Photos carry where and with what they were
-///   taken, and a redrawn one carries nothing but the picture (turned the right way up);
+/// What goes out is the picture and nothing written about it (where and with what it was
+/// taken, comments, editing history). What kind of file it is is read from the file
+/// itself, not from its name:
+/// - a JPEG is always redrawn, at its own size (turned the right way up);
+/// - a PNG, a WebP or a GIF has its notes cut out of the file (`strip.ts`): the picture
+///   is not touched, so transparency and animation stay as they were. A PNG or WebP that
+///   cannot be followed to its end is redrawn as a PNG instead, which loses any animation;
+///   a GIF like that goes as it is, since redrawing it would leave one frame;
 /// - one the other end could not show, or that is too big, is redrawn as a JPEG no larger
 ///   than 2560 pixels a side.
-/// PNG, WebP and GIF files within the limits go untouched, with whatever is written in them.
 export async function prepareImage(file: Blob): Promise<Outgoing> {
   const preview = URL.createObjectURL(file);
   try {
@@ -71,12 +85,21 @@ export async function prepareImage(file: Blob): Promise<Outgoing> {
     if (!width || !height) throw new Error("That file could not be read as an image");
     let blob = file;
     const thumb = await makeThumb(img, width, height);
-    const tooMuch =
-      !SENDABLE.includes(file.type) || file.size > MAX_IMAGE_BYTES || width * height > SCALE_ABOVE_PIXELS;
-    if (tooMuch && file.type === "image/gif") throw new Error("That GIF is too large (8 MB at most)");
+    const kind = sniff(new Uint8Array(await file.slice(0, 16).arrayBuffer()));
+    const tooMuch = !kind || file.size > MAX_IMAGE_BYTES || width * height > SCALE_ABOVE_PIXELS;
+    if (tooMuch && kind === "gif") throw new Error("That GIF is too large (8 MB at most)");
     let redrawn: Blob | null = null;
-    if (!tooMuch && file.type === "image/jpeg") {
+    if (!tooMuch && kind === "jpeg") {
       redrawn = await draw(img, width, height, 0.92);
+      if (!redrawn) throw new Error("That image could not be prepared");
+    } else if (!tooMuch) {
+      const clean = stripMetadata(new Uint8Array(await file.arrayBuffer()), kind);
+      if (clean) {
+        blob = new Blob([clean as Uint8Array<ArrayBuffer>], { type: `image/${kind}` });
+      } else if (kind !== "gif") {
+        redrawn = await drawPng(img, width, height);
+        if (!redrawn) throw new Error("That image could not be prepared");
+      }
     }
     if (tooMuch || (redrawn && redrawn.size > MAX_IMAGE_BYTES)) {
       const scale = Math.min(1, SCALED_EDGE / Math.max(width, height));
@@ -85,7 +108,6 @@ export async function prepareImage(file: Blob): Promise<Outgoing> {
       redrawn = await draw(img, width, height, 0.85);
       if (!redrawn || redrawn.size > MAX_IMAGE_BYTES) throw new Error("That image is too large");
     }
-    if (file.type === "image/jpeg" && !redrawn) throw new Error("That image could not be prepared");
     if (redrawn) blob = redrawn;
     return { data: await toBase64(blob), width, height, preview, thumb };
   } catch (err) {
