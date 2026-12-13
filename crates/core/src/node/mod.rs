@@ -19,18 +19,23 @@ use iroh::{
     protocol::{AcceptError, ProtocolHandler, Router},
     Endpoint, EndpointAddr, PublicKey, RelayMode, SecretKey,
 };
-use serde::{de::DeserializeOwned, Serialize};
 use tokio::{
     sync::{broadcast, mpsc, oneshot, watch, Notify, Semaphore},
-    task::{AbortHandle, JoinHandle},
+    task::AbortHandle,
     time::timeout,
 };
 use tracing::{debug, warn};
 
 use crate::{
-    state::{Check, Effect, RoomState, Status},
-    store::{JoinRequestRow, RoomRow, Store},
-    types::*,
+    error::Code,
+    event::*,
+    ids::*,
+    image::*,
+    settings::*,
+    state::{Check, Effect, Message, RoomState, Status},
+    store::{keys, open_vault, wrap_vault, NewBlob, RoomRow, SecretBytes, Store},
+    view::*,
+    wire::*,
 };
 
 mod blobs;
@@ -49,52 +54,25 @@ mod settings;
 mod standby;
 mod voice;
 
+pub use link::LinkOffer;
+pub use post::Picture;
+
+use limits::{loses_tie, Backoff, Bucket, Budget, Handshakes};
+use voice::PRESENCE_TTL;
+use screen::{Showing, Viewer};
+
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const DIAL_TICK: Duration = Duration::from_secs(5);
-const JOIN_RETRY: Duration = Duration::from_secs(8);
-const MAX_JOIN_REQUESTS: usize = 20;
-const EVENT_BATCH: usize = 100;
-const BLOB_RETRY: Duration = Duration::from_secs(60);
-const BLOB_TIMEOUT: Duration = Duration::from_secs(300);
-const LINK_CODE_TTL: Duration = Duration::from_secs(600);
-const MAX_SIBLINGS: usize = 16;
-const MAX_SIBLING_HINTS: usize = 32;
-/// How long another of our devices gets to do what it was asked and say so.
-const RELAY_TIMEOUT: Duration = Duration::from_secs(15);
-/// How long the device a chatroom was made on has to be out of reach before another of the
-/// owner's devices takes its join requests, and how often that is looked at.
-const STANDBY_GRACE: Duration = Duration::from_secs(20);
-const STANDBY_TICK: Duration = Duration::from_secs(5);
-/// How many conflicting room events are looked into per room and run, and how often a
-/// device sends its room log to another of the owner's that disagrees with it.
-const MAX_CONFLICTS: usize = 256;
-const ROOM_LOG_EVERY: Duration = Duration::from_secs(30);
-/// A join request nobody answered is dropped after a week.
-const JOIN_REQUEST_TTL: u64 = 7 * 24 * 60 * 60 * 1000;
-/// Join requests kept open, waiting for the owner, per room and per requester.
-const MAX_JOIN_WAITERS: usize = 64;
-const MAX_JOIN_WAITERS_EACH: usize = 2;
-/// Connections that have not yet shown who they are: in all, and from one endpoint.
-const MAX_HANDSHAKES: usize = 64;
-const MAX_HANDSHAKES_EACH: usize = 4;
-/// The most event bytes put in one frame. Well under `MAX_FRAME`, whatever the events are.
-const BATCH_BYTES: usize = 256 * 1024;
-/// New events waiting to be written to one peer. One that falls this far behind is
-/// disconnected, and catches up from the log when it is back.
-const PEER_QUEUE: usize = 512;
-/// How long a passed-on voice note counts for. They are repeated every `DIAL_TICK`.
-const PRESENCE_TTL: Duration = Duration::from_secs(20);
-const PRESENCE_MIN_GAP: Duration = Duration::from_millis(900);
+/// A connection this new is not dropped to make room for another.
+const PEER_MIN_AGE: Duration = Duration::from_secs(10);
 /// With data saver on, a chatroom that is not being looked at stays connected this long
 /// after it was, and otherwise checks in briefly every so often.
 const DOZE_LINGER: Duration = Duration::from_secs(300);
 const DOZE_WAKE_EVERY: Duration = Duration::from_secs(900);
 const DOZE_WAKE_FOR: Duration = Duration::from_secs(45);
-/// The largest Opus frame there is.
-const MAX_VOICE_FRAME: usize = 1275;
-/// A connection this new is not dropped to make room for another.
-const PEER_MIN_AGE: Duration = Duration::from_secs(10);
+/// The most event bytes put in one frame. Well under `MAX_FRAME`, whatever the events are.
+const BATCH_BYTES: usize = 256 * 1024;
 
 pub struct Config {
     pub data_dir: PathBuf,
@@ -109,78 +87,28 @@ pub struct Config {
 /// Whether the data in `data_dir` has a password, which `Config.password` then has to give.
 pub fn locked(data_dir: &std::path::Path) -> Result<bool> {
     std::fs::create_dir_all(data_dir)?;
-    Store::open(&data_dir.join("tincan.db"))?.has_password()
+    Store::open(&data_dir.join(DB_FILE))?.has_password()
 }
 
-/// A budget that refills at a steady rate, up to a ceiling.
-struct Bucket {
-    tokens: f64,
-    cap: f64,
-    rate: f64,
-    last: Instant,
-}
+const DB_FILE: &str = "tincan.db";
 
-impl Bucket {
-    fn new(cap: f64, per_second: f64) -> Self {
-        Self {
-            tokens: cap,
-            cap,
-            rate: per_second,
-            last: Instant::now(),
+/// Held for as long as a node runs on a data directory, so that a second one cannot: two
+/// would sign with the same key and take the same numbers.
+fn claim_data_dir(data_dir: &std::path::Path) -> Result<std::fs::File> {
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(data_dir.join("tincan.lock"))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            Err(Code::InUse.error("Tincan is already running on this data"))
         }
-    }
-
-    fn refill(&mut self) {
-        let now = Instant::now();
-        let gained = now.duration_since(self.last).as_secs_f64() * self.rate;
-        self.tokens = (self.tokens + gained).min(self.cap);
-        self.last = now;
-    }
-
-    /// Takes `n` if there is that much.
-    fn try_take(&mut self, n: f64) -> bool {
-        self.refill();
-        if self.tokens < n {
-            return false;
-        }
-        self.tokens -= n;
-        true
-    }
-
-    /// Takes `n` whether it is there or not, and says how long to hold off for the budget
-    /// to be back in credit.
-    fn take(&mut self, n: f64) -> Duration {
-        self.refill();
-        self.tokens -= n;
-        if self.tokens >= 0.0 {
-            Duration::ZERO
-        } else {
-            Duration::from_secs_f64((-self.tokens / self.rate).min(3600.0))
-        }
-    }
-}
-
-/// Connections being accepted that have not got as far as saying who they are.
-#[derive(Default)]
-struct Handshakes {
-    total: usize,
-    each: HashMap<PublicKey, usize>,
-}
-
-struct HandshakeGuard {
-    all: Arc<Mutex<Handshakes>>,
-    peer: PublicKey,
-}
-
-impl Drop for HandshakeGuard {
-    fn drop(&mut self) {
-        let mut all = lock(&self.all);
-        all.total = all.total.saturating_sub(1);
-        if let Some(n) = all.each.get_mut(&self.peer) {
-            *n -= 1;
-            if *n == 0 {
-                all.each.remove(&self.peer);
-            }
+        // A file system without locks (some network shares): nothing to hold on to.
+        Err(std::fs::TryLockError::Error(err)) => {
+            warn!("could not lock the data directory: {err}");
+            Ok(file)
         }
     }
 }
@@ -214,52 +142,6 @@ pub struct StreamDemand {
     pub key: u64,
 }
 
-/// Someone watching our screen.
-struct Viewer {
-    conn_id: u64,
-    queue: Arc<ViewerQueue>,
-    /// Nothing is of use to them before the next key frame.
-    need_key: bool,
-}
-
-/// Frames on their way to one viewer. Emptied from the sending side when they fall behind,
-/// which a channel could not do.
-#[derive(Default)]
-struct ViewerQueue {
-    frames: Mutex<VecDeque<VideoFrame>>,
-    wake: Notify,
-    closed: AtomicBool,
-}
-
-impl ViewerQueue {
-    /// The next frame, or `None` once we have stopped sending to them.
-    async fn next(&self) -> Option<VideoFrame> {
-        loop {
-            let waiting = self.wake.notified();
-            if let Some(frame) = lock(&self.frames).pop_front() {
-                return Some(frame);
-            }
-            if self.closed.load(Ordering::Relaxed) {
-                return None;
-            }
-            waiting.await;
-        }
-    }
-}
-
-impl Drop for Viewer {
-    fn drop(&mut self) {
-        self.queue.closed.store(true, Ordering::Relaxed);
-        self.queue.wake.notify_one();
-    }
-}
-
-/// Frames waiting to be written to one viewer: about a second. One who falls further
-/// behind than that skips ahead to the next key frame.
-const VIEWER_QUEUE: usize = 60;
-/// How long one frame may take to reach a viewer before they are given up on.
-const VIDEO_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
-
 /// An opus frame from someone in our voice channel.
 #[derive(Debug, Clone)]
 pub struct VoicePacket {
@@ -289,10 +171,12 @@ struct Inner {
     sibling_hints: Mutex<HashSet<PublicKey>>,
     siblings: Mutex<HashMap<PublicKey, Sibling>>,
     sibling_dialing: Mutex<HashSet<PublicKey>>,
-    sibling_backoff: Mutex<HashMap<PublicKey, (u32, Instant)>>,
+    sibling_backoff: Mutex<Backoff>,
     profile_poke: Notify,
-    /// The code currently on offer to a new device, and when it lapses.
-    link_token: Mutex<Option<([u8; 16], Instant)>>,
+    /// The code currently on offer to a new device.
+    link_offer: Mutex<Option<link::Offer>>,
+    /// Woken when the name changes: a device that has just been linked waits for it.
+    name_changed: Notify,
     /// Owner actions handed to another of our devices and not answered yet.
     relays: Mutex<HashMap<u64, oneshot::Sender<Option<String>>>>,
     tasks: Mutex<Vec<AbortHandle>>,
@@ -306,11 +190,12 @@ struct Inner {
     voice: Mutex<MyVoice>,
     voice_tx: mpsc::Sender<VoicePacket>,
     voice_rx: Mutex<Option<mpsc::Receiver<VoicePacket>>>,
-    /// Who is watching our screen, by device.
-    viewers: Mutex<HashMap<PublicKey, Viewer>>,
     demand: watch::Sender<StreamDemand>,
     conn_ids: AtomicU64,
     settings: Mutex<Settings>,
+    /// Held while the settings are changed, so that two changes cannot each start from
+    /// the same old copy.
+    settings_write: Mutex<()>,
     /// From the settings, in the form the hot paths want: who is ignored, and how loud
     /// everyone else is where that is not the usual.
     ignored: Mutex<HashSet<PublicKey>>,
@@ -323,6 +208,10 @@ struct Inner {
     /// Image bytes fetched unasked for each person, against their daily allowance.
     image_budget: Mutex<HashMap<PublicKey, Bucket>>,
     handshakes: Arc<Mutex<Handshakes>>,
+    /// Set once the node is shutting down: nothing new is started.
+    closing: AtomicBool,
+    /// Keeps other copies of the app off this data. Let go when the node is dropped.
+    _data_lock: std::fs::File,
 }
 
 /// A person is a profile key. Their first device uses its own key for that; a device linked
@@ -348,7 +237,12 @@ impl Identity {
 struct Sibling {
     conn_id: u64,
     conn: Connection,
-    tx: mpsc::UnboundedSender<LinkMsg>,
+    /// Requests, answers and room logs on their way to it. Bounded: a device that does
+    /// not read is not buffered for without end.
+    tx: mpsc::Sender<LinkMsg>,
+    /// Asks the writer to send how things stand here (`ProfileState`), built when it is
+    /// sent: any number of changes in between cost one message.
+    stale: Arc<Notify>,
     we_dialed: bool,
     /// Whether it has shown that it knows `LinkMsg::Do`, and the chatrooms it holds the
     /// key of. Both from its last `State`.
@@ -364,13 +258,30 @@ enum Route {
     Via(PublicKey),
 }
 
+/// Everything about our own voice, behind one lock so that where we are, what we are
+/// showing and who is watching cannot disagree.
 #[derive(Default)]
 struct MyVoice {
     at: Option<(RoomId, ChannelId)>,
     muted: bool,
+    /// Counts up for as long as the app runs, across channels: a listener tells a frame
+    /// from the past by it.
     seq: u32,
-    /// What we are showing of our screen to the channel: its title.
-    stream: Option<String>,
+    /// What we are showing of our screen to the channel.
+    showing: Option<Showing>,
+    sessions: u64,
+    /// Who is watching it, by device.
+    viewers: HashMap<PublicKey, Viewer>,
+}
+
+impl MyVoice {
+    fn title(&self) -> Option<String> {
+        self.showing.as_ref().map(|s| s.title.clone())
+    }
+
+    fn channel_in(&self, room: &RoomId) -> Option<ChannelId> {
+        self.at.filter(|(r, _)| r == room).map(|(_, channel)| channel)
+    }
 }
 
 struct Room {
@@ -390,8 +301,9 @@ struct Room {
     /// Pairs of such events whose contents still have to be said again (`OwnerCmd::Heal`).
     /// Kept on disk too (`heal:<room>`), until an owner's device has done it.
     heals: Mutex<Vec<(SignedEvent, SignedEvent)>>,
-    /// Serialises the saying again, so that it is not done twice.
-    healing: Mutex<()>,
+    /// Held while an owner's action is checked and signed, so that two cannot both pass
+    /// a check that only one of them should (the last free place, say).
+    owner_lock: Mutex<()>,
     /// How many room-key events there are and a digest of them, while that is known.
     digest: Mutex<Option<(u64, [u8; 32])>>,
     /// When the room log was last sent to each of the owner's other devices.
@@ -399,10 +311,26 @@ struct Room {
     state: Mutex<RoomState>,
     peers: Mutex<HashMap<PublicKey, Peer>>,
     dialing: Mutex<HashSet<PublicKey>>,
-    dial_backoff: Mutex<HashMap<PublicKey, (u32, Instant)>>,
+    dial_backoff: Mutex<Backoff>,
+    /// What each device may send us and have from us here (`limits::Budget`).
+    budgets: Mutex<HashMap<PublicKey, Arc<Budget>>>,
+    /// Authors whose next event this version cannot read. Nobody is asked for more of
+    /// theirs until the app is restarted, which is what an update does.
+    stalled: Mutex<HashSet<PublicKey>>,
+    /// The most a member has said it holds of what this device wrote, and when. While
+    /// that is more than we hold, we have lost some of our own log (a restored backup)
+    /// and must have it back before writing, or we would use its numbers twice.
+    own_claim: Mutex<Option<(u64, Instant)>>,
+    /// Joined afresh and not yet heard from any member what it holds: the same danger.
+    fresh: AtomicBool,
+    /// Devices told of their removal lately, so that it is not said at every knock.
+    told_removed: Mutex<HashMap<PublicKey, Instant>>,
     /// Open join requests still connected and waiting for the owner's decision.
     waiters: Mutex<HashMap<PublicKey, Vec<mpsc::UnboundedSender<JoinReply>>>>,
     tasks: Mutex<Vec<AbortHandle>>,
+    /// The room has been left or the node is stopping: nothing may be written to it or
+    /// connected for it any more, whatever task is still on its way out.
+    closed: AtomicBool,
     /// The room's own endpoint, which takes join requests: on the device the room was made
     /// on, or on another of the owner's while that one cannot be reached.
     router: Mutex<Option<Router>>,
@@ -433,7 +361,7 @@ impl Room {
     /// Everyone waiting to be let in: who asked this device, then who asked the owner's
     /// others.
     fn waiting(&self, st: &RoomState) -> Vec<JoinAsk> {
-        let mut all: Vec<JoinAsk> = st.join_requests.iter().map(ask).collect();
+        let mut all: Vec<JoinAsk> = st.join_requests.clone();
         let remote = lock(&self.remote_requests);
         let mut devices: Vec<_> = remote.keys().collect();
         devices.sort();
@@ -471,8 +399,12 @@ struct Peer {
     muted: bool,
     /// What it says it is showing of its screen.
     stream: Option<String>,
-    /// Voice frames taken from this peer: a little over the 50 a second there should be.
-    voice_rate: Bucket,
+    budget: Arc<Budget>,
+    /// What it is known to hold, from what it told us and what it sent us: events it
+    /// has are not passed on to it.
+    known: HashMap<PublicKey, u64>,
+    /// It has been removed and is about to be hung up on: it gets nothing more.
+    revoked: bool,
     since: Instant,
 }
 
@@ -486,12 +418,6 @@ impl Peer {
     }
 }
 
-enum Applied {
-    New,
-    Dup,
-    Gap,
-}
-
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -503,28 +429,6 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-async fn write_frame<T: Serialize>(send: &mut SendStream, msg: &T) -> Result<()> {
-    let bytes = postcard::to_stdvec(msg)?;
-    ensure!(bytes.len() <= MAX_FRAME, "frame too large");
-    send.write_all(&(bytes.len() as u32).to_le_bytes()).await?;
-    send.write_all(&bytes).await?;
-    Ok(())
-}
-
-async fn read_frame_bytes(recv: &mut RecvStream) -> Result<Vec<u8>> {
-    let mut len = [0u8; 4];
-    recv.read_exact(&mut len).await?;
-    let len = u32::from_le_bytes(len) as usize;
-    ensure!(len <= MAX_FRAME, "frame too large");
-    let mut buf = vec![0u8; len];
-    recv.read_exact(&mut buf).await?;
-    Ok(buf)
-}
-
-async fn read_frame<T: DeserializeOwned>(recv: &mut RecvStream) -> Result<T> {
-    Ok(postcard::from_bytes(&read_frame_bytes(recv).await?)?)
-}
-
 /// The ignored people and the changed volumes of the settings, as keys.
 fn settings_index(settings: &Settings) -> (HashSet<PublicKey>, HashMap<PublicKey, f32>) {
     let ignored = settings.ignored.iter().filter_map(|id| id.parse().ok()).collect();
@@ -534,15 +438,6 @@ fn settings_index(settings: &Settings) -> (HashSet<PublicKey>, HashMap<PublicKey
         .filter_map(|(id, v)| Some((id.parse().ok()?, *v as f32 / 100.0)))
         .collect();
     (ignored, volumes)
-}
-
-fn ask(row: &JoinRequestRow) -> JoinAsk {
-    JoinAsk {
-        requester: row.requester,
-        person: row.person,
-        name: row.name.clone(),
-        ts: row.ts,
-    }
 }
 
 async fn bind_endpoint(net: &NetMode, secret: SecretKey) -> Result<Endpoint> {
@@ -573,30 +468,35 @@ async fn bind_endpoint(net: &NetMode, secret: SecretKey) -> Result<Endpoint> {
 impl Node {
     pub async fn spawn(config: Config) -> Result<Node> {
         std::fs::create_dir_all(&config.data_dir)?;
-        let mut store = Store::open(&config.data_dir.join("tincan.db"))?;
-        if store.has_password()? {
-            let password = config.password.as_deref().context("the password is needed")?;
-            store.unlock(password)?;
+        let data_lock = claim_data_dir(&config.data_dir)?;
+        let mut store = Store::open(&config.data_dir.join(DB_FILE))?;
+        if let Some(row) = store.vault_row()? {
+            let password = config
+                .password
+                .clone()
+                .ok_or_else(|| Code::Locked.error("the password is needed"))?;
+            // Slow on purpose, so not on a thread that other tasks are waiting for.
+            let key = tokio::task::spawn_blocking(move || open_vault(&row, &password)).await??;
+            store.adopt_vault(key);
         }
-        let secret = match store.secret_get("secret")? {
-            Some(bytes) => SecretKey::from_bytes(&bytes),
+        let secret = match store.secret_get(keys::SECRET)? {
+            Some(bytes) => SecretKey::from_bytes(&bytes.0),
             None => {
                 let key = SecretKey::generate();
-                store.secret_set("secret", &key.to_bytes())?;
+                store.secret_set(keys::SECRET, &key.to_bytes())?;
                 key
             }
         };
         let name = store
-            .kv_get("name")?
+            .kv_get(keys::NAME)?
             .and_then(|b| String::from_utf8(b).ok());
-        let name_ts = store
-            .kv_get("name_ts")?
-            .and_then(|b| b.try_into().ok())
-            .map(u64::from_le_bytes)
+        let name_ts = match store.kv_get(keys::NAME_TS)? {
+            Some(_) => store.kv_u64(keys::NAME_TS)?,
             // A name from before names carried a time still beats having none.
-            .unwrap_or(name.is_some() as u64);
-        let profile = match store.secret_get("profile")? {
-            Some(bytes) => SecretKey::from_bytes(&bytes),
+            None => name.is_some() as u64,
+        };
+        let profile = match store.secret_get(keys::PROFILE)? {
+            Some(bytes) => SecretKey::from_bytes(&bytes.0),
             None => secret.clone(),
         };
         let rows = store.rooms()?;
@@ -608,14 +508,14 @@ impl Node {
         let known_siblings: HashSet<PublicKey> = store.siblings()?.into_iter().collect();
         let blob_dir = config.data_dir.join("images");
         std::fs::create_dir_all(&blob_dir)?;
-        let mut settings: Settings = match store.kv_get("settings")? {
-            Some(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
-            None => Settings {
-                data_saver: config.data_saver,
-                ..Settings::default()
-            },
+        let fallback = Settings {
+            data_saver: config.data_saver,
+            ..Settings::default()
         };
-        settings.tidy();
+        let settings = match store.kv_get(keys::SETTINGS)? {
+            Some(bytes) => Settings::from_stored(&bytes, fallback),
+            None => fallback,
+        };
         let (ignored, volumes) = settings_index(&settings);
 
         let endpoint = bind_endpoint(&config.net, secret.clone()).await?;
@@ -630,9 +530,10 @@ impl Node {
             sibling_hints: Mutex::new(HashSet::new()),
             siblings: Mutex::new(HashMap::new()),
             sibling_dialing: Mutex::new(HashSet::new()),
-            sibling_backoff: Mutex::new(HashMap::new()),
+            sibling_backoff: Mutex::default(),
             profile_poke: Notify::new(),
-            link_token: Mutex::new(None),
+            link_offer: Mutex::new(None),
+            name_changed: Notify::new(),
             relays: Mutex::new(HashMap::new()),
             tasks: Mutex::new(Vec::new()),
             secret,
@@ -646,10 +547,10 @@ impl Node {
             voice: Mutex::new(MyVoice::default()),
             voice_tx,
             voice_rx: Mutex::new(Some(voice_rx)),
-            viewers: Mutex::new(HashMap::new()),
             demand: watch::channel(StreamDemand::default()).0,
             conn_ids: AtomicU64::new(1),
             settings: Mutex::new(settings),
+            settings_write: Mutex::new(()),
             ignored: Mutex::new(ignored),
             volumes: Mutex::new(volumes),
             focus: Mutex::new(None),
@@ -657,6 +558,8 @@ impl Node {
             rename_limit: Mutex::new(Bucket::new(3.0, 1.0 / 20.0)),
             image_budget: Mutex::new(HashMap::new()),
             handshakes: Arc::default(),
+            closing: AtomicBool::new(false),
+            _data_lock: data_lock,
         });
         let router = Router::builder(endpoint)
             .accept(ALPN_PEER, PeerProto(Arc::downgrade(&inner)))
@@ -664,20 +567,21 @@ impl Node {
             .spawn();
         let _ = inner.router.set(router);
 
+        inner.reconcile_blobs();
         for row in rows {
             let id = row.id;
             if let Err(err) = inner.load_room(row).await {
                 warn!(room = %id.fmt_short(), "failed to load room: {err:#}");
             }
         }
-        let task = tokio::spawn(inner.clone().profile_loop());
-        lock(&inner.tasks).push(task.abort_handle());
-        let task = tokio::spawn(inner.clone().standby_loop());
-        lock(&inner.tasks).push(task.abort_handle());
+        inner.spawn_task(inner.clone().profile_loop());
+        inner.spawn_task(inner.clone().standby_loop());
         Ok(Node(inner))
     }
 
+    /// Stops everything. The node is of no use afterwards.
     pub async fn shutdown(&self) {
+        self.0.closing.store(true, Ordering::Relaxed);
         for task in lock(&self.0.tasks).drain(..) {
             task.abort();
         }
@@ -691,6 +595,8 @@ impl Node {
         if let Some(router) = self.0.router.get() {
             let _ = router.shutdown().await;
         }
+        // Those waiting on the interface's events hear that there will be no more.
+        let _ = self.0.ui.send(UiEvent::Closed);
     }
 
     /// This device's key.
@@ -728,6 +634,34 @@ impl Node {
 impl Inner {
     pub(super) fn policy(&self) -> Policy {
         lock(&self.settings).policy()
+    }
+
+    /// Starts a task that is stopped when the node shuts down.
+    fn spawn_task(&self, task: impl std::future::Future<Output = ()> + Send + 'static) {
+        let mut tasks = lock(&self.tasks);
+        tasks.retain(|t| !t.is_finished());
+        tasks.push(tokio::spawn(task).abort_handle());
+    }
+
+    /// Tells the interface something. Nobody listening is not an error.
+    fn emit(&self, event: UiEvent) {
+        let _ = self.ui.send(event);
+    }
+}
+
+impl Room {
+    /// Starts a task that is stopped when the room is left or the node shuts down.
+    fn spawn(&self, task: impl std::future::Future<Output = ()> + Send + 'static) {
+        if self.closed.load(Ordering::Relaxed) {
+            return;
+        }
+        let mut tasks = lock(&self.tasks);
+        tasks.retain(|t| !t.is_finished());
+        tasks.push(tokio::spawn(task).abort_handle());
+    }
+
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Relaxed)
     }
 }
 

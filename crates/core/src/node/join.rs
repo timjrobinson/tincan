@@ -2,6 +2,15 @@
 
 use super::*;
 
+const JOIN_RETRY: Duration = Duration::from_secs(8);
+/// How many requests a room keeps for its owner to answer.
+pub(super) const MAX_JOIN_REQUESTS: usize = 20;
+/// A join request nobody answered is dropped after a week.
+pub(super) const JOIN_REQUEST_TTL: u64 = 7 * 24 * 60 * 60 * 1000;
+/// Join requests kept open, waiting for the owner, per room and per requester.
+const MAX_JOIN_WAITERS: usize = 64;
+const MAX_JOIN_WAITERS_EACH: usize = 2;
+
 impl Inner {
     /// Starts asking to get into a room we know only by its id.
     pub(super) async fn start_join(self: &Arc<Self>, id: RoomId) -> Result<Arc<Room>> {
@@ -9,11 +18,20 @@ impl Inner {
             id,
             secret: None,
             name: "Joining…".into(),
-            status: Status::Pending.as_str().into(),
+            status: Status::Pending,
             owner: None,
             my_admit: None,
         };
-        lock(&self.store).put_room(&row, now_ms())?;
+        {
+            let store = lock(&self.store);
+            store.atomic(|| {
+                store.put_room(&row, now_ms())?;
+                // This device may have been in the room before, under the same key.
+                store.kv_set(&keys::fresh(&id), &[1])?;
+                // Nothing to go over: there is no log yet.
+                store.kv_set_u64(&keys::projection(&id), u64::MAX)
+            })?;
+        }
         let room = self.load_room(row).await?;
         self.emit_room(&room);
         Ok(room)
@@ -31,6 +49,7 @@ impl Inner {
         .await
         .context("handshake timed out")??;
         drop(starting);
+        ensure!(!room.is_closed(), "this chatroom has been left");
         let name = req.name.trim().to_string();
         check_name(&name)?;
         let person = match &req.cert {
@@ -44,15 +63,25 @@ impl Inner {
 
         let (tx, mut rx) = mpsc::unbounded_channel();
         // Another device of someone who is already here needs no decision from the owner.
+        // Nor does the device whose key is the person's, when a linked device of theirs
+        // is in: only the holder of that key could have signed the other's certificate.
         let known = {
             let st = lock(&room.state);
-            person != requester
-                && !st.is_active(&requester)
+            let proven = st.devices_of(&person).iter().any(|d| st.person_of(d) == person);
+            !st.is_active(&requester)
                 && st.person_active(&person)
+                && (person != requester || proven)
                 && st.devices_of(&person).len() < MAX_DEVICES
         };
         if known {
-            self.admit(room, requester, person, name.clone())?;
+            let _owner = lock(&room.owner_lock);
+            let still = {
+                let st = lock(&room.state);
+                !st.is_active(&requester) && st.devices_of(&person).len() < MAX_DEVICES
+            };
+            if still {
+                self.admit(room, requester, person, name.clone())?;
+            }
             // It will want to connect to us next.
             *lock(&room.awake_until) = Instant::now() + DOZE_LINGER;
             room.poke.notify_one();
@@ -75,8 +104,11 @@ impl Inner {
             } else {
                 let asked = st.join_requests.iter().any(|r| r.requester == requester);
                 // Another device of someone already waiting goes with their request.
-                let vouched =
-                    req.cert.is_some() && st.join_requests.iter().any(|r| r.person == person);
+                let vouched = req.cert.is_some()
+                    && st
+                        .join_requests
+                        .iter()
+                        .any(|r| r.person == person && r.requester != requester);
                 let declined = {
                     let declined = lock(&room.declined);
                     declined.contains(&requester) || declined.contains(&person)
@@ -91,20 +123,34 @@ impl Inner {
                     // without the code. It gets no answer and keeps trying; it is let in
                     // once the person is.
                     bail!("a linked device without the invite code");
-                } else if !asked
-                    && (!(vouched || has_code && open)
-                        || st.join_requests.len() >= MAX_JOIN_REQUESTS)
-                {
-                    // No current code, a room that is not taking requests, or a full list.
+                } else if !(asked || vouched || has_code && open) {
+                    // No current code, or a room that is not taking requests.
                     JoinReply::Denied
                 } else {
-                    let row = JoinRequestRow {
+                    let row = JoinAsk {
                         requester,
                         person,
                         name,
                         ts: now_ms(),
                     };
-                    lock(&self.store).put_join_request(&room.id, &row)?;
+                    // A full list gives up its oldest request: whoever is still asking
+                    // asks again within seconds, and whoever is not makes way.
+                    let evicted = (!asked && st.join_requests.len() >= MAX_JOIN_REQUESTS)
+                        .then(|| st.join_requests.iter().min_by_key(|r| r.ts).map(|r| r.requester))
+                        .flatten();
+                    {
+                        let store = lock(&self.store);
+                        store.atomic(|| {
+                            if let Some(old) = &evicted {
+                                store.delete_join_request(&room.id, old)?;
+                            }
+                            store.put_join_request(&room.id, &row)
+                        })?;
+                    }
+                    if let Some(old) = evicted {
+                        st.join_requests.retain(|r| r.requester != old);
+                        lock(&room.waiters).remove(&old);
+                    }
                     match st.join_requests.iter_mut().find(|r| r.requester == requester) {
                         Some(r) => {
                             r.name = row.name;
@@ -190,10 +236,10 @@ impl Inner {
 
     /// Settles a join request: forgets it and answers anyone still waiting on it.
     pub(super) fn close_request(&self, room: &Room, requester: &PublicKey, reply: JoinReply) -> Result<()> {
+        lock(&self.store).delete_join_request(&room.id, requester)?;
         lock(&room.state)
             .join_requests
             .retain(|r| r.requester != *requester);
-        lock(&self.store).delete_join_request(&room.id, requester)?;
         for waiter in lock(&room.waiters).remove(requester).unwrap_or_default() {
             let _ = waiter.send(reply.clone());
         }
@@ -215,6 +261,7 @@ impl Inner {
 
     pub(super) async fn try_join(self: &Arc<Self>, room: &Arc<Room>) -> Result<()> {
         let name = self.require_name()?;
+        ensure!(!room.is_closed(), "this chatroom has been left");
         let conn = timeout(CONNECT_TIMEOUT, self.endpoint.connect(room.id, ALPN_JOIN))
             .await
             .context("timed out")??;
@@ -247,6 +294,8 @@ impl Inner {
                         }
                         st.admits.insert(self.me, admit);
                     }
+                    // Stored before anything is started on the strength of it.
+                    self.persist_room(room)?;
                     self.start_dialing(room);
                     true
                 }

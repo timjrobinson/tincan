@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// How many conflicting room events are looked into per room and run.
+const MAX_CONFLICTS: usize = 256;
+
 impl Inner {
     /// A room event has arrived under a number we hold another event for. If it really is a
     /// different event signed with the room key, two of the owner's devices each signed
@@ -44,13 +47,13 @@ impl Inner {
                 self.save_heals(room, &heals);
             }
             self.broadcast_profile();
-            let (inner, room) = (self.clone(), room.clone());
-            tokio::spawn(async move { inner.run_heals(&room).await });
+            let (inner, r) = (self.clone(), room.clone());
+            room.spawn(async move { inner.run_heals(&r).await });
         }
     }
 
     pub(super) fn save_heals(&self, room: &Room, heals: &[(SignedEvent, SignedEvent)]) {
-        let key = format!("heal:{}", room.id);
+        let key = keys::heal(&room.id);
         let store = lock(&self.store);
         let saved = match heals.is_empty() {
             true => store.kv_delete(&key),
@@ -70,6 +73,7 @@ impl Inner {
             let Some((a, b)) = lock(&room.heals).first().cloned() else {
                 return;
             };
+            let b_sig = b.sig;
             let cmd = OwnerCmd::Heal { a: a.clone(), b };
             let done = match self.owner_route(room) {
                 Ok(Route::Here) => self.owner_local(room, cmd),
@@ -81,7 +85,8 @@ impl Inner {
                 return;
             }
             let mut heals = lock(&room.heals);
-            heals.retain(|(first, _)| first.sig != a.sig);
+            // By both: two pairs can share one event.
+            heals.retain(|(first, second)| !(first.sig == a.sig && second.sig == b_sig));
             self.save_heals(room, &heals);
         }
     }
@@ -97,20 +102,29 @@ impl Inner {
         );
         let mut pair = [(a.verify(&room.id)?, a), (b.verify(&room.id)?, b)];
         pair.sort_by_key(|(_, ev)| ev.sig.to_bytes());
-        let _guard = lock(&room.healing);
-        let mut since: Vec<EventBody> = lock(&self.store)
-            .events_from(&room.id, &room.id, pair[0].1.seq + 1, 100_000)?
-            .iter()
-            .filter_map(|ev| postcard::from_bytes::<Event>(&ev.payload).ok())
-            .map(|event| event.body)
-            .collect();
+        // The caller (`owner_local`) holds the room's owner lock: not done twice at once.
+        let mut since: Vec<EventBody> = Vec::new();
+        lock(&self.store).each_room_event(
+            &room.id,
+            pair[0].1.seq.saturating_add(1),
+            u64::MAX,
+            |ev| {
+                if let Ok(event) = postcard::from_bytes::<Event>(&ev.payload) {
+                    since.push(event.body);
+                }
+            },
+        )?;
+        let mut again = Vec::new();
         for (event, _) in pair {
             if !since.contains(&event.body) {
-                self.append_room(room, event.body.clone())?;
-                since.push(event.body);
+                since.push(event.body.clone());
+                again.push(event.body);
             }
         }
-        Ok(())
+        if again.is_empty() {
+            return Ok(());
+        }
+        self.append_room_many(room, again)
     }
 
     /// How many room-key events we hold up to `upto`, and a digest of their signatures.
@@ -119,14 +133,14 @@ impl Inner {
         if let Some(known) = lock(&room.digest).filter(|(n, _)| *n == upto && upto == head) {
             return known;
         }
-        let events = lock(&self.store)
-            .events_from(&room.id, &room.id, 0, 100_000)
-            .unwrap_or_default();
         let mut hasher = blake3::Hasher::new();
         let mut count = 0;
-        for ev in events.iter().filter(|ev| ev.seq < upto) {
+        let read = lock(&self.store).each_room_event(&room.id, 0, upto, |ev| {
             hasher.update(&ev.sig.to_bytes());
             count += 1;
+        });
+        if let Err(err) = read {
+            warn!("failed to read a room log: {err:#}");
         }
         let digest = (count, *hasher.finalize().as_bytes());
         if upto == head {

@@ -1,19 +1,27 @@
 //! A room's state, derived by folding its event log.
+//!
+//! Pure: no clock, no storage, no JSON. `check` decides whether an event may be added
+//! right now; `reduce` folds it in and says what followed from it (`Effect`). The same
+//! fold rebuilds the state from disk (`replay`), so what comes out of it must not depend
+//! on the order events arrived in, only on each author's own order and on the room's
+//! events coming before the members' they make acceptable.
 
 use std::collections::HashMap;
 
 use anyhow::{bail, ensure, Result};
 use iroh::PublicKey;
+use serde::Serialize;
 
 use crate::{
-    store::JoinRequestRow,
-    types::{
-        thumb_url, to_hex, ChannelKind, ChannelView, Event, EventBody, ImageView, MessageView, RoomId,
-        SignedEvent,
-    },
+    event::{ChannelKind, Event, EventBody, SignedEvent},
+    ids::{BlobHash, ChannelId, RoomId},
+    wire::JoinAsk,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Where this device stands with a room. Not derived from the log: it is what the join
+/// protocol and the log's effects on us have come to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Status {
     /// Asked to join; waiting for the owner.
     Pending,
@@ -33,15 +41,102 @@ impl Status {
         }
     }
 
-    pub fn parse(s: &str) -> Self {
-        match s {
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "pending" => Status::Pending,
             "joined" => Status::Joined,
             "denied" => Status::Denied,
             "removed" => Status::Removed,
-            _ => Status::Pending,
+            _ => return None,
+        })
+    }
+}
+
+impl PartialEq<&str> for Status {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl PartialEq<&str> for MessageKind {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl std::fmt::Display for Status {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Channel {
+    pub id: ChannelId,
+    pub kind: ChannelKind,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MessageKind {
+    /// Something a member wrote.
+    Text,
+    /// A notice derived from a room event: `text` is `joined` or `removed`, about `person`.
+    System,
+}
+
+impl MessageKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            MessageKind::Text => "text",
+            MessageKind::System => "system",
         }
     }
 }
+
+impl std::fmt::Display for MessageKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// A line in a conversation, as an event gave rise to it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Message {
+    /// The event it came from: these two are its identity.
+    pub author: PublicKey,
+    pub seq: u64,
+    pub channel: ChannelId,
+    /// Whose it is: the person the writing device has proved it belongs to, or for a
+    /// notice the person it is about.
+    pub person: PublicKey,
+    /// When to show it: the author's clock, but never later than `now` was when the event
+    /// was folded in, nor earlier than the author's message before it.
+    pub ts: u64,
+    pub kind: MessageKind,
+    pub text: String,
+    pub image: Option<Image>,
+}
+
+impl Message {
+    pub fn id(&self) -> String {
+        format!("{}:{}", self.author, self.seq)
+    }
+}
+
+/// A picture a message shows. Sizes are clamped; `thumb` is empty if there is no preview.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Image {
+    pub hash: BlobHash,
+    pub width: u32,
+    pub height: u32,
+    pub size: u32,
+    pub thumb: Vec<u8>,
+}
+
+/// The largest width or height a picture is given room for.
+pub const MAX_IMAGE_EDGE: u32 = 16384;
 
 /// One admitted device. Sequence numbers, removal and connections are all per device; names
 /// and what the interface shows are per person.
@@ -67,14 +162,18 @@ pub struct RoomState {
     pub owner: Option<PublicKey>,
     /// Next expected sequence number per author.
     pub heads: HashMap<PublicKey, u64>,
-    pub channels: Vec<ChannelView>,
+    pub channels: Vec<Channel>,
     /// Devices, in order of admission.
     pub members: Vec<(PublicKey, Member)>,
     /// Display name per person.
     pub names: HashMap<PublicKey, PersonName>,
     /// Each member's most recent admission event.
     pub admits: HashMap<PublicKey, SignedEvent>,
-    pub join_requests: Vec<JoinRequestRow>,
+    /// Who is waiting for the owner to let them in. Not from the log: kept here because
+    /// it is decided together with membership, under the same lock.
+    pub join_requests: Vec<JoinAsk>,
+    /// When each author's last message was shown, so that their next is not shown before it.
+    last_ts: HashMap<PublicKey, u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -97,8 +196,9 @@ pub enum Check {
     Gap,
 }
 
+#[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
-    Message(MessageView),
+    Message(Message),
     /// Forget what `member` wrote from `from` onwards.
     Trim { member: PublicKey, from: u64 },
     Admitted(PublicKey),
@@ -119,6 +219,38 @@ impl RoomState {
             names: HashMap::new(),
             admits: HashMap::new(),
             join_requests: Vec::new(),
+            last_ts: HashMap::new(),
+        }
+    }
+
+    /// Folds in an event read back from the store, where it was checked on the way in.
+    /// One that no longer decodes is skipped.
+    pub fn fold(&mut self, ev: &SignedEvent, now: u64) -> Vec<Effect> {
+        match postcard::from_bytes::<Event>(&ev.payload) {
+            Ok(event) => self.reduce(ev, &event, now),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    pub fn is_text_channel(&self, id: ChannelId) -> bool {
+        self.channels
+            .iter()
+            .any(|c| c.id == id && c.kind == ChannelKind::Text)
+    }
+
+    pub fn is_voice_channel(&self, id: ChannelId) -> bool {
+        self.channels
+            .iter()
+            .any(|c| c.id == id && c.kind == ChannelKind::Voice)
+    }
+
+    /// The first sequence number of `author` that we could still take: the head, or for
+    /// someone removed with nothing left to come, none at all.
+    pub fn wanted_from(&self, author: &PublicKey) -> Option<u64> {
+        let head = self.head(author);
+        match self.member(author).and_then(|m| m.cutoff) {
+            Some(cutoff) if head >= cutoff => None,
+            _ => Some(head),
         }
     }
 
@@ -226,6 +358,8 @@ impl RoomState {
         if ev.seq < next {
             return Ok(Check::Dup);
         }
+        // The head is one past the last event, so that number can never be held.
+        ensure!(ev.seq < u64::MAX, "sequence number out of range");
         let from_room = ev.author == *room;
         if !from_room {
             let Some(member) = self.member(&ev.author) else {
@@ -254,9 +388,20 @@ impl RoomState {
     /// Folds an accepted event into the state. Also used, ignoring the effects, to rebuild
     /// the state from the stored log.
     pub fn reduce(&mut self, ev: &SignedEvent, event: &Event, now: u64) -> Vec<Effect> {
-        self.heads.insert(ev.author, ev.seq + 1);
+        self.heads.insert(ev.author, ev.seq.saturating_add(1));
         let ts = event.ts.min(now);
-        let id = format!("{}:{}", ev.author, ev.seq);
+        let notice = |channel: ChannelId, person: PublicKey, text: &str| {
+            Effect::Message(Message {
+                author: ev.author,
+                seq: ev.seq,
+                channel,
+                person,
+                ts,
+                kind: MessageKind::System,
+                text: text.into(),
+                image: None,
+            })
+        };
         let mut out = Vec::new();
         match &event.body {
             EventBody::RoomMeta { name, owner } => {
@@ -267,7 +412,7 @@ impl RoomState {
             EventBody::Channel { id, kind, name } => {
                 match self.channels.iter_mut().find(|c| c.id == *id) {
                     Some(c) => c.name = name.clone(),
-                    None => self.channels.push(ChannelView {
+                    None => self.channels.push(Channel {
                         id: *id,
                         kind: *kind,
                         name: name.clone(),
@@ -293,15 +438,7 @@ impl RoomState {
                 let arrived = !self.person_active(person);
                 self.admit(device, person, name);
                 if let Some(channel) = self.notice_channel().filter(|_| arrived) {
-                    out.push(Effect::Message(MessageView {
-                        id,
-                        channel,
-                        author: person.to_string(),
-                        ts,
-                        kind: "system".into(),
-                        text: "joined".into(),
-                        image: None,
-                    }));
+                    out.push(notice(channel, *person, "joined"));
                 }
                 out.push(Effect::Admitted(*device));
             }
@@ -310,42 +447,43 @@ impl RoomState {
                 // everywhere, so every peer ends up with the same log for them.
                 let head = self.head(member);
                 let upto = *upto;
-                if self.member(member).is_some_and(|m| m.active) {
-                    if let Some(m) = self.member_mut(member) {
+                let (was_active, lowered) = match self.member_mut(member) {
+                    Some(m) if m.active => {
                         m.active = false;
                         m.cutoff = Some(upto);
-                        if head > upto {
-                            self.heads.insert(*member, upto);
-                            out.push(Effect::Trim {
-                                member: *member,
-                                from: upto,
-                            });
-                        }
-                        // Said once, when the last of the person's devices goes.
-                        let person = self.claimed_of(member);
-                        let gone = !self.person_active(&person);
-                        if let Some(channel) = self.notice_channel().filter(|_| gone) {
-                            out.push(Effect::Message(MessageView {
-                                id,
-                                channel,
-                                author: person.to_string(),
-                                ts,
-                                kind: "system".into(),
-                                text: "removed".into(),
-                                image: None,
-                            }));
-                        }
-                        out.push(Effect::Removed(*member));
+                        (true, true)
                     }
+                    // Removed already, and now more of what they wrote is to go ("remove and
+                    // delete" after a plain removal). A cut-off only ever moves down.
+                    Some(m) if m.cutoff.is_some_and(|c| upto < c) => {
+                        m.cutoff = Some(upto);
+                        (false, true)
+                    }
+                    _ => (false, false),
+                };
+                if lowered && head > upto {
+                    self.heads.insert(*member, upto);
+                    self.last_ts.remove(member);
+                    out.push(Effect::Trim {
+                        member: *member,
+                        from: upto,
+                    });
+                }
+                if was_active {
+                    // Said once, when the last of the person's devices goes.
+                    let person = self.claimed_of(member);
+                    let gone = !self.person_active(&person);
+                    if let Some(channel) = self.notice_channel().filter(|_| gone) {
+                        out.push(notice(channel, person, "removed"));
+                    }
+                    out.push(Effect::Removed(*member));
+                } else if lowered {
+                    out.push(Effect::Changed);
                 }
             }
             EventBody::Message { channel, .. }
             | EventBody::Image { channel, .. }
             | EventBody::ImageV2 { channel, .. } => {
-                let is_text = self
-                    .channels
-                    .iter()
-                    .any(|c| c.id == *channel && c.kind == ChannelKind::Text);
                 let (text, image) = match &event.body {
                     EventBody::Image {
                         hash,
@@ -354,18 +492,7 @@ impl RoomState {
                         height,
                         text,
                         ..
-                    } => (
-                        text,
-                        Some(ImageView {
-                            hash: to_hex(hash),
-                            width: *width,
-                            height: *height,
-                            size: *size,
-                            available: false,
-                            held: false,
-                            thumb: None,
-                        }),
-                    ),
+                    } => (text, Some((hash, size, width, height, &[][..]))),
                     EventBody::ImageV2 {
                         hash,
                         size,
@@ -374,32 +501,32 @@ impl RoomState {
                         text,
                         thumb,
                         ..
-                    } => (
-                        text,
-                        Some(ImageView {
-                            hash: to_hex(hash),
-                            width: (*width).clamp(1, 16384),
-                            height: (*height).clamp(1, 16384),
-                            size: *size,
-                            available: false,
-                            held: false,
-                            thumb: thumb_url(thumb),
-                        }),
-                    ),
+                    } => (text, Some((hash, size, width, height, &thumb[..]))),
                     EventBody::Message { text, .. } => (text, None),
                     _ => unreachable!(),
                 };
-                if is_text {
-                    out.push(Effect::Message(MessageView {
-                        id,
-                        channel: *channel,
-                        author: self.person_of(&ev.author).to_string(),
-                        ts,
-                        kind: "text".into(),
-                        text: text.clone(),
-                        image,
-                    }));
-                }
+                // Not before the author's last one, whatever their clock says now; and
+                // still never in the future.
+                let ts = ts.max(self.last_ts.get(&ev.author).copied().unwrap_or(0).min(now));
+                self.last_ts.insert(ev.author, ts);
+                // Whether or not the channel is known yet: the event that makes it may
+                // simply not have arrived, and nothing comes back to this one when it does.
+                out.push(Effect::Message(Message {
+                    author: ev.author,
+                    seq: ev.seq,
+                    channel: *channel,
+                    person: self.person_of(&ev.author),
+                    ts,
+                    kind: MessageKind::Text,
+                    text: text.clone(),
+                    image: image.map(|(hash, size, width, height, thumb)| Image {
+                        hash: *hash,
+                        width: (*width).clamp(1, MAX_IMAGE_EDGE),
+                        height: (*height).clamp(1, MAX_IMAGE_EDGE),
+                        size: *size,
+                        thumb: thumb.to_vec(),
+                    }),
+                }));
             }
             EventBody::Cert { cert } => {
                 if let Some(m) = self.member_mut(&ev.author) {
@@ -443,7 +570,7 @@ mod tests {
     use iroh::SecretKey;
 
     use super::*;
-    use crate::types::DeviceCert;
+    use crate::event::DeviceCert;
 
     /// Folds events in as a peer would, and returns the authors of the messages they made.
     fn feed(st: &mut RoomState, room: &SecretKey, events: &[(&SecretKey, EventBody)]) -> Vec<String> {
@@ -461,8 +588,8 @@ mod tests {
             };
             for effect in st.reduce(&ev, &event, u64::MAX) {
                 if let Effect::Message(m) = effect {
-                    if m.kind == "text" {
-                        authors.push(m.author);
+                    if m.kind == MessageKind::Text {
+                        authors.push(m.person.to_string());
                     }
                 }
             }

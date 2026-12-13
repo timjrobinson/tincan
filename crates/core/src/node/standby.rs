@@ -2,10 +2,16 @@
 
 use super::*;
 
+/// How long the device a chatroom was made on has to be out of reach before another of the
+/// owner's devices takes its join requests, and how often that is looked at.
+const STANDBY_GRACE: Duration = Duration::from_secs(20);
+const STANDBY_TICK: Duration = Duration::from_secs(5);
+
 impl Inner {
     /// Opens the room's own endpoint, where people ask to join.
     pub(super) async fn host_joins(self: &Arc<Self>, room: &Arc<Room>) -> Result<()> {
         let key = room.signing_key().context("not the owner")?;
+        ensure!(!room.is_closed(), "this chatroom has been left");
         let endpoint = bind_endpoint(&self.net, key.clone()).await?;
         let router = Router::builder(endpoint)
             .accept(
@@ -19,6 +25,13 @@ impl Inner {
         let old = lock(&room.router).replace(router);
         if let Some(old) = old {
             let _ = old.shutdown().await;
+        }
+        if room.is_closed() {
+            // Left while this was being opened.
+            let router = lock(&room.router).take();
+            if let Some(router) = router {
+                let _ = router.shutdown().await;
+            }
         }
         Ok(())
     }

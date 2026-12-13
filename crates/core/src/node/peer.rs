@@ -10,7 +10,7 @@ impl Inner {
             return true;
         }
         *lock(&self.focus) == Some(room.id)
-            || lock(&self.voice).at.is_some_and(|(r, _)| r == room.id)
+            || lock(&self.voice).channel_in(&room.id).is_some()
             || Instant::now() < *lock(&room.awake_until)
     }
 
@@ -23,7 +23,8 @@ impl Inner {
         let max = self.policy().peers_max;
         let mine = lock(&self.known_siblings).clone();
         let mates = self.voice_mates(room);
-        // Never counted or dropped: our own other devices, and anyone in our voice channel.
+        // Never dropped, and always let in: our own other devices, and anyone in our
+        // voice channel.
         let keep = |id: &PublicKey| mine.contains(id) || mates.contains(id);
         let mut peers = lock(&room.peers);
         if peers.len() < max || peers.contains_key(peer) || keep(peer) {
@@ -43,14 +44,13 @@ impl Inner {
         }
     }
 
+    /// Puts a room we are a member of on the network.
     pub(super) fn start_dialing(self: &Arc<Self>, room: &Arc<Room>) {
         // For a device admitted before certificates were posted.
         self.publish_cert(room);
         let (inner, r) = (self.clone(), room.clone());
-        let task = tokio::spawn(async move { inner.dial_loop(r).await });
-        lock(&room.tasks).push(task.abort_handle());
-        let task = tokio::spawn(self.clone().blob_loop(room.clone()));
-        lock(&room.tasks).push(task.abort_handle());
+        room.spawn(async move { inner.dial_loop(r).await });
+        room.spawn(self.clone().blob_loop(room.clone()));
     }
 
     pub(super) async fn dial_loop(self: Arc<Self>, room: Arc<Room>) {
@@ -126,9 +126,7 @@ impl Inner {
                 if slots == 0 && !must {
                     continue;
                 }
-                let ready = lock(&room.dial_backoff)
-                    .get(&target)
-                    .is_none_or(|(_, at)| *at <= now);
+                let ready = lock(&room.dial_backoff).ready(&target, now);
                 if !ready || !lock(&room.dialing).insert(target) {
                     continue;
                 }
@@ -136,37 +134,32 @@ impl Inner {
                     slots = slots.saturating_sub(1);
                 }
                 let (inner, r) = (self.clone(), room.clone());
-                tokio::spawn(async move {
+                room.spawn(async move {
                     let started = Instant::now();
                     let res = inner.dial_peer(&r, target).await;
+                    // Here only if it never became a connection: `run_peer` takes it out
+                    // of the list itself once it has.
                     lock(&r.dialing).remove(&target);
                     let connected = lock(&r.peers).contains_key(&target);
                     let mut backoff = lock(&r.dial_backoff);
                     if connected || started.elapsed() > Duration::from_secs(60) {
-                        backoff.remove(&target);
+                        backoff.clear(&target);
                     } else {
                         if let Err(err) = res {
                             debug!(me = %inner.me.fmt_short(), peer = %target.fmt_short(), "dial failed: {err:#}");
                         }
-                        let entry = backoff.entry(target).or_insert((0, Instant::now()));
-                        entry.0 = (entry.0 + 1).min(4);
-                        entry.1 = Instant::now() + Duration::from_secs(4 << entry.0);
+                        backoff.failed(target);
                     }
                 });
             }
             // Occasionally compare notes with everyone, in case a forwarded event got lost.
             tick += 1;
             if tick.is_multiple_of(policy.have_ticks) {
-                let heads = self.have_heads(&room);
-                for peer in lock(&room.peers).values() {
-                    peer.send(PeerMsg::Have {
-                        heads: heads.clone(),
-                    });
-                }
+                self.send_have(&room);
             }
             // Voice presence that reaches people through others has to be kept fresh, and
             // forgotten when it is not.
-            if large && lock(&self.voice).at.is_some_and(|(r, _)| r == room.id) {
+            if large && lock(&self.voice).channel_in(&room.id).is_some() {
                 self.send_presence(&room);
             }
             let lapsed = {
@@ -204,16 +197,16 @@ impl Inner {
             bail!("expected hello");
         };
         ensure!(*id == room.id, "hello for a different room");
+        ensure!(!room.is_closed(), "this room has been left");
         ensure!(self.awake(room), "this room is resting to save data");
         admit.verify_admit(&room.id, peer)?;
         let st = lock(&room.state);
         ensure!(st.status == Status::Joined, "not in this room ourselves");
         // An admission older than what we have seen of the room's log only counts if the
         // member has not been removed since. A newer one we simply have not synced yet.
-        ensure!(
-            admit.seq >= st.head(&room.id) || st.is_active(peer),
-            "peer is no longer a member"
-        );
+        if admit.seq < st.head(&room.id) && !st.is_active(peer) {
+            return Err(anyhow::Error::new(Revoked));
+        }
         Ok(())
     }
 
@@ -232,11 +225,12 @@ impl Inner {
                 },
             )
             .await?;
-            let hello: PeerMsg = read_frame(&mut recv).await?;
+            let hello = PeerMsg::decode(&read_frame_bytes(&mut recv).await?)?;
             anyhow::Ok((send, recv, hello))
         })
         .await
-        .context("handshake timed out")?;
+        .context("handshake timed out")
+        .and_then(|done| done);
         let (send, recv, hello) = match hello {
             Ok(v) => v,
             Err(err) => {
@@ -257,19 +251,24 @@ impl Inner {
         let starting = self.begin_handshake(peer)?;
         let (mut send, recv, hello) = timeout(HANDSHAKE_TIMEOUT, async {
             let (send, mut recv) = conn.accept_bi().await?;
-            let hello: PeerMsg = read_frame(&mut recv).await?;
+            let hello = PeerMsg::decode(&read_frame_bytes(&mut recv).await?)?;
             anyhow::Ok((send, recv, hello))
         })
         .await
         .context("handshake timed out")??;
-        let PeerMsg::Hello { room: id, .. } = &hello else {
+        let PeerMsg::Hello { room: id, admit: theirs } = &hello else {
             bail!("expected hello");
         };
         let room = lock(&self.rooms)
             .get(id)
             .cloned()
             .context("unknown room")?;
-        self.check_hello(&room, &peer, &hello)?;
+        if let Err(err) = self.check_hello(&room, &peer, &hello) {
+            if err.is::<Revoked>() {
+                self.tell_removed(&room, peer, theirs.seq, &mut send).await;
+            }
+            return Err(err);
+        }
         ensure!(self.make_room_for(&room, &peer), "enough connections already");
         let admit = self.my_admit(&room)?;
         write_frame(
@@ -285,6 +284,54 @@ impl Inner {
         Ok(())
     }
 
+    /// Someone who has been removed is knocking, with an admission from before. They may
+    /// not know: they were offline when it happened, and nobody connects to them now.
+    /// They are sent the room's own events since their admission, which include the
+    /// removal, and then hung up on. Not at every knock: once in a while per device.
+    async fn tell_removed(
+        &self,
+        room: &Room,
+        peer: PublicKey,
+        admitted_at: u64,
+        send: &mut SendStream,
+    ) {
+        {
+            let mut told = lock(&room.told_removed);
+            told.retain(|_, at| at.elapsed() < TELL_REMOVED_EVERY);
+            if told.len() >= 64 || told.contains_key(&peer) {
+                return;
+            }
+            told.insert(peer, Instant::now());
+        }
+        let Ok(admit) = self.my_admit(room) else { return };
+        let events = {
+            let store = lock(&self.store);
+            store.events_from(&room.id, &room.id, admitted_at, TELL_REMOVED_EVENTS)
+        };
+        let Ok(events) = events else { return };
+        let _ = timeout(HANDSHAKE_TIMEOUT, async {
+            write_frame(send, &PeerMsg::Hello { room: room.id, admit }).await?;
+            let mut batch = Vec::new();
+            let mut bytes = 0;
+            for ev in events {
+                bytes += ev.payload.len() + 128;
+                batch.push(ev);
+                if bytes >= BATCH_BYTES {
+                    write_frame(send, &PeerMsg::Events(std::mem::take(&mut batch))).await?;
+                    bytes = 0;
+                }
+            }
+            if !batch.is_empty() {
+                write_frame(send, &PeerMsg::Events(batch)).await?;
+            }
+            send.finish()?;
+            // Until they have read it: closing first would cut it short.
+            let _ = send.stopped().await;
+            anyhow::Ok(())
+        })
+        .await;
+    }
+
     /// Runs an authenticated member connection until it ends.
     pub(super) async fn run_peer(
         self: &Arc<Self>,
@@ -297,6 +344,7 @@ impl Inner {
     ) {
         let conn_id = self.conn_ids.fetch_add(1, Ordering::Relaxed);
         let policy = self.policy();
+        let budget = room.budget(&peer, &policy);
         let (tx, mut rx) = mpsc::channel::<PeerMsg>(PEER_QUEUE);
         // Catching the peer up has a queue of its own: it fills only as fast as the
         // connection empties it, and new events do not wait behind it.
@@ -305,9 +353,12 @@ impl Inner {
             // Both sides may have dialled at once. Each keeps the connection opened by
             // whichever of the two has the smaller id, so they agree on the survivor.
             let mut peers = lock(&room.peers);
+            if room.is_closed() {
+                conn.close(0u32.into(), b"leaving");
+                return;
+            }
             if let Some(old) = peers.get(&peer) {
-                let dialer = |we: bool| if we { self.me } else { peer };
-                if dialer(we_dialed) > dialer(old.we_dialed) {
+                if loses_tie(&self.me, &peer, we_dialed, old.we_dialed) {
                     conn.close(0u32.into(), b"duplicate");
                     return;
                 }
@@ -323,12 +374,17 @@ impl Inner {
                     voice: None,
                     muted: false,
                     stream: None,
-                    voice_rate: Bucket::new(100.0, 75.0),
+                    budget: budget.clone(),
+                    known: HashMap::new(),
+                    revoked: false,
                     since: Instant::now(),
                 },
             );
         }
-        lock(&room.dial_backoff).remove(&peer);
+        // A connection now, not an attempt: it no longer takes one of the places kept
+        // for attempts.
+        lock(&room.dialing).remove(&peer);
+        lock(&room.dial_backoff).clear(&peer);
         debug!(me = %self.me.fmt_short(), peer = %peer.fmt_short(), we_dialed, "peer connected");
         let _ = tx.try_send(PeerMsg::Have {
             heads: self.have_heads(room),
@@ -361,62 +417,25 @@ impl Inner {
                 }
             })
         };
+        let streams = tokio::spawn(self.clone().serve_streams(
+            room.clone(),
+            conn.clone(),
+            peer,
+            conn_id,
+            budget.clone(),
+            policy.serve_parallel,
+        ));
+        // One task catches the peer up for as long as the connection lasts, starting
+        // again from whatever it last said it holds.
+        let (theirs_tx, theirs_rx) = watch::channel(Vec::new());
+        let sync = tokio::spawn(self.clone().sync_loop(
+            room.clone(),
+            peer,
+            theirs_rx,
+            sync_tx,
+            budget.clone(),
+        ));
 
-        // Further streams on the connection are requests for images. Only so many are
-        // answered at once, and only so many bytes: the rest wait unopened, or are told to
-        // look elsewhere.
-        let streams = {
-            let (inner, r, conn) = (self.clone(), room.clone(), conn.clone());
-            let slots = Arc::new(Semaphore::new(policy.serve_parallel));
-            let upload = Arc::new(Mutex::new(Bucket::new(
-                policy.serve_burst as f64,
-                policy.serve_rate as f64,
-            )));
-            tokio::spawn(async move {
-                loop {
-                    let Ok(slot) = slots.clone().acquire_owned().await else {
-                        break;
-                    };
-                    let Ok((send, recv)) = conn.accept_bi().await else {
-                        break;
-                    };
-                    let (inner, r, upload) = (inner.clone(), r.clone(), upload.clone());
-                    tokio::spawn(async move {
-                        let mut recv = recv;
-                        let Ok(Ok(request)) =
-                            timeout(HANDSHAKE_TIMEOUT, read_frame_bytes(&mut recv)).await
-                        else {
-                            return;
-                        };
-                        if request == WATCH_REQUEST {
-                            // Lasts as long as they watch: not one of the image slots.
-                            drop(slot);
-                            if let Err(err) = inner.serve_watch(&r, peer, conn_id, send, recv).await {
-                                debug!("stopped sending video: {err:#}");
-                            }
-                            return;
-                        }
-                        if let Err(err) = inner.serve_blob(&r, &request, send, &upload).await {
-                            debug!("image request failed: {err:#}");
-                        }
-                        drop(slot);
-                    });
-                }
-            })
-        };
-
-        // What one peer may send us and ask of us. Each allows a burst big enough for any
-        // real catching up, then a steady rate. Past it we simply read more slowly, so the
-        // excess waits at their end instead of filling our disk and everyone's screen.
-        let mut events_in = Bucket::new(20_000.0, 20.0);
-        let mut bytes_in = Bucket::new(32.0 * 1024.0 * 1024.0, 128.0 * 1024.0);
-        let mut haves = Bucket::new(4.0, 0.2);
-        let mut voice_changes = Bucket::new(6.0, 1.0);
-        let sync_budget = Arc::new(Mutex::new(Bucket::new(
-            32.0 * 1024.0 * 1024.0,
-            256.0 * 1024.0,
-        )));
-        let mut sync: Option<JoinHandle<()>> = None;
         let mut last_gap_request: Option<Instant> = None;
         loop {
             let Ok(msg) = read_frame_bytes(&mut recv).await.and_then(|b| PeerMsg::decode(&b)) else {
@@ -425,66 +444,65 @@ impl Inner {
             match msg {
                 PeerMsg::Hello { .. } => break,
                 PeerMsg::Have { heads } => {
-                    if heads.len() > 4096 {
+                    if heads.len() > MAX_HEADS {
                         break;
                     }
-                    // One catch-up at a time: one that is running already sends everything
-                    // this would, and whatever arrives while it does.
-                    if sync.as_ref().is_none_or(|task| task.is_finished()) {
-                        let wait = haves.take(1.0);
-                        if !wait.is_zero() {
-                            tokio::time::sleep(wait).await;
+                    if let Some(p) = lock(&room.peers).get_mut(&peer).filter(|p| p.conn_id == conn_id) {
+                        for (author, head) in &heads {
+                            let known = p.known.entry(*author).or_insert(0);
+                            *known = (*known).max(*head);
                         }
-                        sync = Some(tokio::spawn(self.clone().send_missing(
-                            room.clone(),
-                            heads,
-                            sync_tx.clone(),
-                            sync_budget.clone(),
-                        )));
                     }
+                    self.note_own_claim(room, &heads);
+                    let _ = theirs_tx.send(heads);
                 }
                 PeerMsg::Events(events) => {
-                    let mut gap = false;
                     let count = events.len();
-                    let mut bytes = 0;
-                    for ev in events {
-                        bytes += ev.payload.len();
-                        match self.apply(room, ev, Some(peer)) {
-                            Ok(Applied::Gap) => gap = true,
-                            Ok(_) => {}
-                            Err(err) => debug!("rejected event: {err:#}"),
+                    let bytes: usize = events.iter().map(|ev| ev.payload.len()).sum();
+                    if let Some(p) = lock(&room.peers).get_mut(&peer).filter(|p| p.conn_id == conn_id) {
+                        for ev in &events {
+                            let known = p.known.entry(ev.author).or_insert(0);
+                            *known = (*known).max(ev.seq.saturating_add(1));
                         }
                     }
+                    let gap = match self.apply_batch(room, events, Some(peer)) {
+                        Ok(outcome) => outcome.gap,
+                        Err(err) => {
+                            warn!("could not take in events: {err:#}");
+                            break;
+                        }
+                    };
                     if gap && last_gap_request.is_none_or(|at| at.elapsed() > Duration::from_secs(2)) {
                         last_gap_request = Some(Instant::now());
                         let _ = tx.try_send(PeerMsg::Have {
                             heads: self.have_heads(room),
                         });
                     }
-                    let wait = events_in
+                    let wait = lock(&budget.events_in)
                         .take(count as f64)
-                        .max(bytes_in.take(bytes as f64));
+                        .max(lock(&budget.bytes_in).take(bytes as f64));
                     if !wait.is_zero() {
                         tokio::time::sleep(wait.min(Duration::from_secs(30))).await;
                     }
                 }
                 PeerMsg::Voice { channel, muted, stream } => {
-                    let wait = voice_changes.take(1.0);
+                    let wait = lock(&budget.voice_changes).take(1.0);
                     if !wait.is_zero() {
                         tokio::time::sleep(wait).await;
                     }
+                    // Only a voice channel of this room: anything else is nowhere.
+                    let channel = channel.filter(|c| lock(&room.state).is_voice_channel(*c));
                     if let Some(p) = lock(&room.peers).get_mut(&peer) {
                         if p.conn_id == conn_id {
                             p.voice = channel;
                             p.muted = muted;
                             p.stream = stream
                                 .filter(|_| channel.is_some())
-                                .map(|title| title.chars().take(MAX_STREAM_TITLE).collect());
+                                .map(|title| clean_label(&title, MAX_STREAM_TITLE));
                         }
                     }
                     // Our screen is for those in the channel with us.
-                    let ours = lock(&self.voice).at.filter(|(r, _)| *r == room.id);
-                    if ours.map(|(_, c)| c) != channel {
+                    if lock(&self.voice).channel_in(&room.id) != channel || channel.is_none() {
                         self.drop_viewer(peer, conn_id);
                     }
                     self.emit_room(room);
@@ -492,10 +510,8 @@ impl Inner {
             }
         }
 
-        if let Some(task) = sync {
-            task.abort();
-        }
         debug!(me = %self.me.fmt_short(), peer = %peer.fmt_short(), "peer disconnected");
+        sync.abort();
         writer.abort();
         datagrams.abort();
         streams.abort();
@@ -512,6 +528,85 @@ impl Inner {
         if removed {
             self.drop_viewer(peer, conn_id);
             self.emit_room(room);
+            // A place has come free.
+            room.poke.notify_one();
+        }
+    }
+
+    /// Further streams on a member connection are requests: for an image, or to watch
+    /// our screen. Only so many images are sent at once, and only so many bytes: the
+    /// rest wait unopened, or are told to look elsewhere.
+    async fn serve_streams(
+        self: Arc<Self>,
+        room: Arc<Room>,
+        conn: Connection,
+        peer: PublicKey,
+        conn_id: u64,
+        budget: Arc<Budget>,
+        parallel: usize,
+    ) {
+        let slots = Arc::new(Semaphore::new(parallel));
+        // Requests being read, whatever they turn out to be for.
+        let reading = Arc::new(Semaphore::new(parallel + 2));
+        loop {
+            let Ok(pending) = reading.clone().acquire_owned().await else {
+                break;
+            };
+            let Ok((send, mut recv)) = conn.accept_bi().await else {
+                break;
+            };
+            let (inner, room, budget, slots) =
+                (self.clone(), room.clone(), budget.clone(), slots.clone());
+            tokio::spawn(async move {
+                let Ok(Ok(request)) = timeout(HANDSHAKE_TIMEOUT, read_frame_bytes(&mut recv)).await
+                else {
+                    return;
+                };
+                let trusted = lock(&room.peers)
+                    .get(&peer)
+                    .is_some_and(|p| p.conn_id == conn_id && !p.revoked);
+                if !trusted {
+                    return;
+                }
+                if request == WATCH_REQUEST {
+                    // Lasts as long as they watch: it holds no place that an image needs.
+                    drop(pending);
+                    if !lock(&budget.watches).try_take(1.0) {
+                        return;
+                    }
+                    if let Err(err) = inner.serve_watch(&room, peer, conn_id, send, recv).await {
+                        debug!("stopped sending video: {err:#}");
+                    }
+                    return;
+                }
+                let Ok(_slot) = slots.acquire_owned().await else {
+                    return;
+                };
+                if let Err(err) = inner.serve_blob(&room, &request, send, &budget).await {
+                    debug!("image request failed: {err:#}");
+                }
+                drop(pending);
+            });
         }
     }
 }
+
+/// The other end's admission is from before a removal that we know of.
+#[derive(Debug)]
+pub(super) struct Revoked;
+
+impl std::fmt::Display for Revoked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("peer is no longer a member")
+    }
+}
+
+impl std::error::Error for Revoked {}
+
+/// New events waiting to be written to one peer. One that falls this far behind is
+/// disconnected, and catches up from the log when it is back.
+const PEER_QUEUE: usize = 512;
+/// The most authors a peer may list in one `Have`.
+const MAX_HEADS: usize = 4096;
+const TELL_REMOVED_EVERY: Duration = Duration::from_secs(600);
+const TELL_REMOVED_EVENTS: usize = 512;

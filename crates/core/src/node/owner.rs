@@ -2,29 +2,35 @@
 
 use super::*;
 
+/// How long another of our devices gets to do what it was asked and say so.
+const RELAY_TIMEOUT: Duration = Duration::from_secs(15);
+
 impl Node {
-    pub async fn approve_join(&self, room: &str, requester: &str) -> Result<()> {
-        let requester: PublicKey = requester.parse().map_err(|_| anyhow!("bad id"))?;
-        self.0.owner_do(room, OwnerCmd::Approve { requester }).await
+    pub async fn approve_join(&self, room: &RoomId, requester: &DeviceId) -> Result<()> {
+        let cmd = OwnerCmd::Approve {
+            requester: *requester,
+        };
+        self.0.owner_do(room, cmd).await
     }
 
-    pub async fn deny_join(&self, room: &str, requester: &str) -> Result<()> {
-        let requester: PublicKey = requester.parse().map_err(|_| anyhow!("bad id"))?;
-        self.0.owner_do(room, OwnerCmd::Deny { requester }).await
+    pub async fn deny_join(&self, room: &RoomId, requester: &DeviceId) -> Result<()> {
+        let cmd = OwnerCmd::Deny {
+            requester: *requester,
+        };
+        self.0.owner_do(room, cmd).await
     }
 
     /// Lets everyone who was declined ask again.
-    pub fn forget_declined(&self, room: &str) -> Result<()> {
+    pub fn forget_declined(&self, room: &RoomId) -> Result<()> {
         let room = self.0.room(room)?;
         ensure!(room.secret.is_some(), "only the owner can do that");
         {
             let store = lock(&self.0.store);
-            store.clear_declined(&room.id)?;
-            // For the person's other devices, which keep the list too.
-            store.kv_set(
-                &format!("declined_cleared:{}", room.id),
-                &now_ms().to_le_bytes(),
-            )?;
+            store.atomic(|| {
+                store.clear_declined(&room.id)?;
+                // For the person's other devices, which keep the list too.
+                store.kv_set_u64(&keys::declined_cleared(&room.id), now_ms())
+            })?;
         }
         lock(&room.declined).clear();
         self.0.emit_room(&room);
@@ -34,18 +40,10 @@ impl Node {
 
     /// Whether people who are not members yet may ask to join. Other devices of members
     /// are let in either way.
-    pub fn set_accepting(&self, room: &str, accepting: bool) -> Result<()> {
+    pub fn set_accepting(&self, room: &RoomId, accepting: bool) -> Result<()> {
         let room = self.0.room(room)?;
         ensure!(room.secret.is_some(), "only the owner can do that");
-        {
-            let store = lock(&self.0.store);
-            let key = format!("closed:{}", room.id);
-            match accepting {
-                true => store.kv_delete(&key)?,
-                false => store.kv_set(&key, &[1])?,
-            }
-        }
-        room.accepting.store(accepting, Ordering::Relaxed);
+        self.0.store_accepting(&room, accepting)?;
         self.0.emit_room(&room);
         self.0.broadcast_profile();
         Ok(())
@@ -53,7 +51,7 @@ impl Node {
 
     /// Replaces the invite code. The old one, and the bare room ID, stop letting anyone ask
     /// to join; requests already waiting stay.
-    pub fn reset_invite(&self, room: &str) -> Result<RoomView> {
+    pub fn reset_invite(&self, room: &RoomId) -> Result<RoomView> {
         let room = self.0.room(room)?;
         ensure!(room.secret.is_some(), "only the owner can change the invite code");
         self.0.set_invite(&room, Some(rand::random()))?;
@@ -64,23 +62,37 @@ impl Node {
 
     /// Removes a person, which means every device of theirs. With `purge`, everything they
     /// wrote in the room is deleted too, for everyone.
-    pub async fn remove_member(&self, room: &str, member: &str, purge: bool) -> Result<()> {
-        let member: PublicKey = member.parse().map_err(|_| anyhow!("bad id"))?;
-        self.0
-            .owner_do(room, OwnerCmd::Remove { member, purge })
-            .await
+    pub async fn remove_member(&self, room: &RoomId, member: &PersonId, purge: bool) -> Result<()> {
+        let cmd = OwnerCmd::Remove {
+            member: *member,
+            purge,
+        };
+        self.0.owner_do(room, cmd).await
     }
 
-    pub async fn create_channel(&self, room: &str, kind: ChannelKind, name: &str) -> Result<()> {
-        let name = name.trim().to_string();
-        check_name(&name)?;
+    pub async fn create_channel(&self, room: &RoomId, kind: ChannelKind, name: &str) -> Result<()> {
+        let name = clean_name(name)?;
         self.0.owner_do(room, OwnerCmd::Channel { kind, name }).await
     }
 }
 
 impl Inner {
+    /// Records whether a room takes join requests.
+    pub(super) fn store_accepting(&self, room: &Room, accepting: bool) -> Result<()> {
+        {
+            let store = lock(&self.store);
+            let key = keys::closed(&room.id);
+            match accepting {
+                true => store.kv_delete(&key)?,
+                false => store.kv_set(&key, &[1])?,
+            }
+        }
+        room.accepting.store(accepting, Ordering::Relaxed);
+        Ok(())
+    }
+
     pub(super) fn set_invite(&self, room: &Room, token: Option<InviteToken>) -> Result<()> {
-        let key = format!("invite:{}", room.id);
+        let key = keys::invite(&room.id);
         match token {
             Some(token) => lock(&self.store).kv_set(&key, &token)?,
             None => lock(&self.store).kv_delete(&key)?,
@@ -97,19 +109,7 @@ impl Inner {
         person: PublicKey,
         name: String,
     ) -> Result<SignedEvent> {
-        let body = if person == device {
-            EventBody::Admit {
-                member: device,
-                name,
-            }
-        } else {
-            EventBody::AdmitDevice {
-                device,
-                person,
-                name,
-            }
-        };
-        self.append_room(room, body)?;
+        self.append_room(room, admit_body(device, person, name))?;
         lock(&room.state)
             .admits
             .get(&device)
@@ -118,7 +118,7 @@ impl Inner {
     }
 
     /// Carries out an owner's action: here, or by asking another of this person's devices.
-    pub(super) async fn owner_do(self: &Arc<Self>, room: &str, cmd: OwnerCmd) -> Result<()> {
+    pub(super) async fn owner_do(self: &Arc<Self>, room: &RoomId, cmd: OwnerCmd) -> Result<()> {
         let room = self.room(room)?;
         match self.owner_route(&room)? {
             Route::Here => self.owner_local(&room, cmd),
@@ -168,7 +168,7 @@ impl Inner {
         lock(&self.relays).insert(id, tx);
         let sent = lock(&self.siblings)
             .get(&to)
-            .is_some_and(|s| s.tx.send(LinkMsg::Do { id, room, cmd }).is_ok());
+            .is_some_and(|s| s.tx.try_send(LinkMsg::Do { id, room, cmd }).is_ok());
         let answer = match sent {
             true => timeout(RELAY_TIMEOUT, rx).await.ok().and_then(|r| r.ok()),
             false => None,
@@ -185,6 +185,8 @@ impl Inner {
     /// Carries out an owner's action on this device, which has to hold the room key.
     pub(super) fn owner_local(self: &Arc<Self>, room: &Arc<Room>, cmd: OwnerCmd) -> Result<()> {
         ensure!(room.signing_key().is_some(), "only the owner can do that");
+        // One at a time: each checks how things stand and then signs on the strength of it.
+        let _one_at_a_time = lock(&room.owner_lock);
         match cmd {
             OwnerCmd::Approve { requester } => self.approve_local(room, requester),
             OwnerCmd::Deny { requester } => self.deny_local(room, requester),
@@ -202,24 +204,26 @@ impl Inner {
                 .iter()
                 .find(|r| r.requester == requester)
                 .context("no such join request")?;
-            if st.person_active(&req.person) {
-                ensure!(
-                    st.devices_of(&req.person).len() < MAX_DEVICES,
-                    "they already have {MAX_DEVICES} devices in this chatroom"
-                );
-            } else {
-                ensure!(
-                    st.active_people() < MAX_MEMBERS,
-                    "this chatroom is full ({MAX_MEMBERS} members)"
-                );
-            }
-            // Saying yes to a person covers any other device of theirs that is waiting.
+            ensure!(!st.is_active(&requester), "they are already in this chatroom");
+            let have = st.devices_of(&req.person).len();
+            ensure!(
+                have < MAX_DEVICES,
+                "they already have {MAX_DEVICES} devices in this chatroom"
+            );
+            ensure!(
+                st.person_active(&req.person) || st.active_people() < MAX_MEMBERS,
+                "this chatroom is full ({MAX_MEMBERS} members)"
+            );
+            // Saying yes to a person covers any other device of theirs that is waiting,
+            // as far as there is room for their devices.
             let mut requests = vec![req.clone()];
             requests.extend(
                 waiting
                     .iter()
-                    .filter(|r| r.person == req.person && r.requester != requester)
-                    .take(MAX_DEVICES - 1)
+                    .filter(|r| {
+                        r.person == req.person && r.requester != requester && !st.is_active(&r.requester)
+                    })
+                    .take(MAX_DEVICES - have - 1)
                     .cloned(),
             );
             requests
@@ -227,12 +231,13 @@ impl Inner {
         // They will want to connect to us next.
         *lock(&room.awake_until) = Instant::now() + DOZE_LINGER;
         room.poke.notify_one();
-        for req in requests {
-            // The request is settled, and whoever is waiting on it told, when the admission
-            // takes effect (`settle_admitted`): on this device or on another.
-            self.admit(room, req.requester, req.person, req.name)?;
-        }
-        Ok(())
+        // The requests are settled, and whoever is waiting on them told, when the
+        // admissions take effect (`settle_admitted`): on this device or on another.
+        let bodies = requests
+            .into_iter()
+            .map(|req| admit_body(req.requester, req.person, req.name))
+            .collect();
+        self.append_room_many(room, bodies)
     }
 
     /// An admission has taken effect, signed here or by another device of the owner: the
@@ -275,20 +280,36 @@ impl Inner {
     pub(super) fn deny_local(&self, room: &Room, requester: PublicKey) -> Result<()> {
         // Remembered, so that asking again and again does not reach the owner again and
         // again; and by all the owner's devices, whichever of them is asked.
-        let person = {
+        let (person, theirs) = {
             let st = lock(&room.state);
             let waiting = room.waiting(&st);
-            waiting
+            let person = waiting
                 .iter()
                 .find(|r| r.requester == requester)
-                .map(|r| r.person)
+                .map(|r| r.person);
+            // No to a person is no to every device of theirs that is waiting.
+            let theirs: Vec<PublicKey> = waiting
+                .iter()
+                .filter(|r| r.requester == requester || Some(r.person) == person)
+                .map(|r| r.requester)
+                .collect();
+            (person, theirs)
         };
-        for who in [Some(requester), person].into_iter().flatten() {
-            lock(&self.store).add_declined(&room.id, &who, now_ms())?;
-            lock(&room.declined).insert(who);
+        {
+            let store = lock(&self.store);
+            store.atomic(|| {
+                for who in [Some(requester), person].into_iter().flatten() {
+                    store.add_declined(&room.id, &who, now_ms())?;
+                }
+                Ok(())
+            })?;
         }
-        self.drop_remote_request(room, &requester);
-        self.close_request(room, &requester, JoinReply::Denied)
+        lock(&room.declined).extend([Some(requester), person].into_iter().flatten());
+        for device in theirs.iter().chain([&requester]) {
+            self.drop_remote_request(room, device);
+            self.close_request(room, device, JoinReply::Denied)?;
+        }
+        Ok(())
     }
 
     pub(super) fn remove_local(
@@ -298,17 +319,30 @@ impl Inner {
         purge: bool,
     ) -> Result<()> {
         ensure!(person != self.person(), "you cannot remove yourself");
-        let devices = lock(&room.state).devices_of(&person);
-        ensure!(!devices.is_empty(), "not a member");
-        for member in devices {
-            // `upto` is where their log is cut: at what we have seen of it, or at the start.
-            let upto = match purge {
-                true => 0,
-                false => lock(&room.state).head(&member),
-            };
-            self.append_room(room, EventBody::Remove { member, upto })?;
-        }
-        Ok(())
+        let bodies: Vec<EventBody> = {
+            let st = lock(&room.state);
+            ensure!(
+                st.owner.is_none_or(|owner| st.claimed_of(&owner) != person),
+                "the chatroom's owner cannot be removed"
+            );
+            st.members
+                .iter()
+                .filter(|(_, m)| m.person == person)
+                // Someone already removed can still have what they wrote deleted.
+                .filter(|(device, m)| m.active || purge && st.head(device) > 0)
+                .map(|(device, _)| EventBody::Remove {
+                    member: *device,
+                    // Where their log is cut: at what we have seen of it, or at the start.
+                    upto: match purge {
+                        true => 0,
+                        false => st.head(device),
+                    },
+                })
+                .collect()
+        };
+        ensure!(!bodies.is_empty(), "not a member");
+        // Every device of theirs or none: half a person is never left in the room.
+        self.append_room_many(room, bodies)
     }
 
     pub(super) fn channel_local(
@@ -326,5 +360,19 @@ impl Inner {
             }
         };
         self.append_room(room, EventBody::Channel { id, kind, name })
+    }
+}
+
+fn admit_body(device: PublicKey, person: PublicKey, name: String) -> EventBody {
+    match person == device {
+        true => EventBody::Admit {
+            member: device,
+            name,
+        },
+        false => EventBody::AdmitDevice {
+            device,
+            person,
+            name,
+        },
     }
 }

@@ -1,16 +1,66 @@
-//! The event log: appending, applying what arrives, and catching a peer up.
+//! The event log: appending, taking in what arrives, and catching a peer up.
+//!
+//! Everything that changes a room goes through [`Inner::apply_batch`]: the events are
+//! checked, stored, folded into the room's state and their consequences written, all in
+//! one database transaction. Only once that is committed is anyone told (the interface,
+//! other members). If it fails, nothing is kept and the state is rebuilt from the store.
 
 use super::*;
+
+/// What became of a batch of events.
+#[derive(Default)]
+pub(super) struct Outcome {
+    /// How many were new and are now in the log.
+    pub(super) new: usize,
+    /// One came before its predecessor: there is something to ask for.
+    pub(super) gap: bool,
+}
+
+/// What a committed batch leaves to be done once the locks are let go.
+struct After {
+    new: Vec<SignedEvent>,
+    effects: Vec<(u64, Effect)>,
+    messages: Vec<MessageView>,
+    /// Room events that came in under a number we hold another event for.
+    doubles: Vec<SignedEvent>,
+    /// Image files nothing refers to any more.
+    orphans: Vec<BlobHash>,
+    fetch: bool,
+    trimmed: bool,
+    /// Our standing in the room before the batch and after it.
+    status: (Status, Status),
+}
 
 impl Inner {
     /// Appends an event signed with the room key. Only a device of the owner has it.
     pub(super) fn append_room(self: &Arc<Self>, room: &Arc<Room>, body: EventBody) -> Result<()> {
+        self.append_room_many(room, vec![body])
+    }
+
+    /// Appends several room events, all or none: nobody ever sees half of an action that
+    /// takes more than one (a new room, a person with two devices being removed).
+    pub(super) fn append_room_many(
+        self: &Arc<Self>,
+        room: &Arc<Room>,
+        bodies: Vec<EventBody>,
+    ) -> Result<()> {
         let secret = room.signing_key().context("not the owner")?;
         let _guard = lock(&room.append);
-        let seq = lock(&room.state).head(&room.id);
-        let event = Event { ts: now_ms(), body };
-        let ev = SignedEvent::create(&room.id, secret, seq, &event)?;
-        self.apply(room, ev, None)?;
+        let first = lock(&room.state).head(&room.id);
+        let ts = now_ms();
+        let count = bodies.len();
+        let events = bodies
+            .into_iter()
+            .enumerate()
+            .map(|(i, body)| {
+                let seq = first
+                    .checked_add(i as u64)
+                    .context("the chatroom's log is full")?;
+                SignedEvent::create(&room.id, secret, seq, &Event { ts, body })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let outcome = self.apply_batch(room, events, None)?;
+        ensure!(outcome.new == count, "the chatroom changed meanwhile. Try again");
         Ok(())
     }
 
@@ -19,198 +69,371 @@ impl Inner {
         self.append_own_at(room, body, now_ms())
     }
 
-    pub(super) fn append_own_at(self: &Arc<Self>, room: &Arc<Room>, body: EventBody, ts: u64) -> Result<()> {
-        let _guard = lock(&room.append);
-        // Whose device this is comes before anything it says.
-        if !matches!(body, EventBody::Cert { .. }) {
-            if let Some(cert) = self.owed_cert(room) {
-                self.append_own_locked(room, EventBody::Cert { cert }, now_ms())?;
-            }
-        }
-        self.append_own_locked(room, body, ts)
-    }
-
-    /// The caller holds `room.append`.
-    pub(super) fn append_own_locked(
+    pub(super) fn append_own_at(
         self: &Arc<Self>,
         room: &Arc<Room>,
         body: EventBody,
         ts: u64,
     ) -> Result<()> {
-        let seq = {
-            let st = lock(&room.state);
-            ensure!(st.status == Status::Joined, "not a member of this chatroom");
-            let me = st
-                .member(&self.me)
-                .filter(|m| m.active)
-                .context("still syncing with the chatroom, try again in a moment")?;
-            let seq = st.head(&self.me);
-            ensure!(
-                seq >= me.min_seq,
-                "still syncing with the chatroom, try again in a moment"
-            );
-            seq
-        };
-        let event = Event { ts, body };
-        let ev = SignedEvent::create(&room.id, &self.secret, seq, &event)?;
-        self.apply(room, ev, None)?;
+        let _guard = lock(&room.append);
+        let mut events = Vec::new();
+        let mut seq = self.own_seq(room)?;
+        // Whose device this is comes before anything it says.
+        if !matches!(body, EventBody::Cert { .. }) {
+            if let Some(cert) = self.owed_cert(room) {
+                let event = Event {
+                    ts: now_ms(),
+                    body: EventBody::Cert { cert },
+                };
+                events.push(SignedEvent::create(&room.id, &self.secret, seq, &event)?);
+                seq = seq.checked_add(1).context("this device's log is full")?;
+            }
+        }
+        events.push(SignedEvent::create(&room.id, &self.secret, seq, &Event { ts, body })?);
+        let count = events.len();
+        let outcome = self.apply_batch(room, events, None)?;
+        ensure!(outcome.new == count, "could not be written. Try again");
         Ok(())
     }
 
-    /// Validates an event, stores it, updates the room, tells the UI and passes it on to
-    /// every connected member except the one it came from.
-    pub(super) fn apply(
+    /// The number our next event takes, if we may write one now. The caller holds
+    /// `room.append`.
+    fn own_seq(&self, room: &Room) -> Result<u64> {
+        const SYNCING: &str = "still syncing with the chatroom, try again in a moment";
+        let st = lock(&room.state);
+        ensure!(st.status == Status::Joined, "not a member of this chatroom");
+        let me = st.member(&self.me).filter(|m| m.active).context(SYNCING)?;
+        let seq = st.head(&self.me);
+        // After being let back in: our earlier events have to be here again first.
+        ensure!(seq >= me.min_seq, SYNCING);
+        // A device that has only just joined may have been here before (a reinstall, a
+        // restored backup). Until a member has said what it holds of ours, and we hold as
+        // much, a number we pick could be one already used.
+        ensure!(!room.fresh.load(Ordering::Relaxed), SYNCING);
+        let claimed = lock(&room.own_claim)
+            .filter(|(_, at)| at.elapsed() < OWN_CLAIM_TTL)
+            .map_or(0, |(head, _)| head);
+        let cutoff = me.cutoff.unwrap_or(u64::MAX);
+        ensure!(seq >= claimed.min(cutoff), SYNCING);
+        Ok(seq)
+    }
+
+    /// A member said how much it holds of what this device wrote.
+    pub(super) fn note_own_claim(self: &Arc<Self>, room: &Arc<Room>, theirs: &[(PublicKey, u64)]) {
+        let claimed = theirs
+            .iter()
+            .find(|(author, _)| *author == self.me)
+            // "Everything" is what a device says of someone it ignores: no claim at all.
+            .filter(|(_, head)| *head != u64::MAX)
+            .map_or(0, |(_, head)| *head);
+        if claimed > lock(&room.state).head(&self.me) {
+            let mut claim = lock(&room.own_claim);
+            let known = claim.filter(|(_, at)| at.elapsed() < OWN_CLAIM_TTL).map_or(0, |c| c.0);
+            *claim = Some((claimed.max(known), Instant::now()));
+        }
+        if room.fresh.swap(false, Ordering::Relaxed) {
+            if let Err(err) = lock(&self.store).kv_delete(&keys::fresh(&room.id)) {
+                warn!("failed to record that a room has been heard from: {err:#}");
+            }
+            // What was waiting for this: saying who we are.
+            let (inner, room) = (self.clone(), room.clone());
+            room.clone().spawn(async move {
+                // Our own earlier events, if any, are on their way: let them land first.
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                inner.publish_cert(&room);
+                inner.publish_name(&room);
+            });
+        }
+    }
+
+    /// Validates events, stores them, updates the room, tells the interface and passes
+    /// them on to every connected member except the one they came from.
+    ///
+    /// An event that cannot be taken (badly signed, not allowed, out of order) is left
+    /// out and the rest go on. An error means the database failed: nothing was kept.
+    pub(super) fn apply_batch(
         self: &Arc<Self>,
         room: &Arc<Room>,
-        ev: SignedEvent,
+        events: Vec<SignedEvent>,
         source: Option<PublicKey>,
-    ) -> Result<Applied> {
-        if source.is_some() && ev.author != room.id {
-            // Nothing is taken in from someone the person has chosen to ignore. Their log
-            // is picked up where it was left if that changes.
-            // By what the device proved or what it is said to be: not proving it is no way
-            // round being ignored.
-            let (person, claimed) = {
-                let st = lock(&room.state);
-                (st.person_of(&ev.author), st.claimed_of(&ev.author))
-            };
-            let ignored = lock(&self.ignored);
-            if ignored.contains(&person) || ignored.contains(&claimed) {
-                return Ok(Applied::Dup);
-            }
-        }
-        let from_room = ev.author == room.id;
-        let effects = {
+    ) -> Result<Outcome> {
+        ensure!(!room.is_closed(), "this chatroom has been left");
+        let ignored = lock(&self.ignored).clone();
+        let mut outcome = Outcome::default();
+        let mut after;
+        {
             let mut st = lock(&room.state);
-            let event = match st.check(&room.id, &ev)? {
-                Check::New(event) => event,
-                Check::Dup => {
-                    drop(st);
-                    if ev.author == room.id {
-                        self.room_dup(room, ev, source);
-                    }
-                    return Ok(Applied::Dup);
-                }
-                Check::Gap => return Ok(Applied::Gap),
-            };
             let store = lock(&self.store);
-            store.insert_event(&room.id, &ev)?;
-            let mut effects = st.reduce(&ev, &event, now_ms());
-            for effect in &mut effects {
-                match effect {
-                    Effect::Message(msg) => {
-                        if let Some(image) = &mut msg.image {
-                            if let Some(hash) = from_hex::<32>(&image.hash) {
-                                image.available = self.blob_path(&hash).exists();
-                                image.held = !image.available
-                                    && self.hold_image(&st, &ev.author, image.size, msg.ts);
-                                store.put_blob_ref(
-                                    &room.id,
-                                    &hash,
-                                    image.size,
-                                    image.available,
-                                    image.held,
-                                    now_ms(),
-                                )?;
-                                if !image.available && !image.held {
-                                    room.blob_poke.notify_one();
-                                }
+            after = After {
+                new: Vec::new(),
+                effects: Vec::new(),
+                messages: Vec::new(),
+                doubles: Vec::new(),
+                orphans: Vec::new(),
+                fetch: false,
+                trimmed: false,
+                status: (st.status, st.status),
+            };
+            let done = store.atomic(|| {
+                for ev in events {
+                    if source.is_some() && ev.author != room.id && !ignored.is_empty() {
+                        // Nothing is taken in from someone the person has chosen to ignore.
+                        // Their log is picked up where it was left if that changes. By what
+                        // the device proved or what it is said to be: not proving it is no
+                        // way round being ignored.
+                        if ignored.contains(&st.person_of(&ev.author))
+                            || ignored.contains(&st.claimed_of(&ev.author))
+                        {
+                            continue;
+                        }
+                    }
+                    let event = match st.check(&room.id, &ev) {
+                        Ok(Check::New(event)) => event,
+                        Ok(Check::Dup) => {
+                            if ev.author == room.id {
+                                after.doubles.push(ev);
                             }
+                            continue;
                         }
-                        store.insert_message(&room.id, &ev.author, ev.seq, msg)?
-                    }
-                    Effect::Trim { member, from } => {
-                        store.trim_author(&room.id, member, *from)?;
-                        // And the pictures that only the deleted messages showed.
-                        for hash in store.sweep_blobs(&room.id)? {
-                            let _ = std::fs::remove_file(self.blob_path(&hash));
+                        Ok(Check::Gap) => {
+                            outcome.gap = true;
+                            continue;
                         }
+                        Err(err) => {
+                            if err.chain().any(|cause| cause.is::<Unreadable>()) {
+                                // Written by a newer version. Asking for it again and
+                                // again would get the same event again and again.
+                                if lock(&room.stalled).insert(ev.author) {
+                                    warn!(
+                                        room = %room.id.fmt_short(), author = %ev.author.fmt_short(),
+                                        "an event from a newer version of Tincan: update to follow this device"
+                                    );
+                                }
+                            } else {
+                                debug!("rejected event: {err:#}");
+                            }
+                            continue;
+                        }
+                    };
+                    store.insert_event(&room.id, &ev)?;
+                    for effect in st.reduce(&ev, &event, now_ms()) {
+                        match &effect {
+                            Effect::Message(msg) => {
+                                let posted = source.is_none() && ev.author == self.me;
+                                after.messages.push(self.record_message(
+                                    &store, &st, room, msg, posted, &mut after.fetch,
+                                )?);
+                            }
+                            Effect::Trim { member, from } => {
+                                store.trim_author(&room.id, member, *from)?;
+                                // And the pictures that only the deleted messages showed.
+                                after.orphans.extend(store.sweep_blobs(&room.id)?);
+                                after.trimmed = true;
+                            }
+                            _ => {}
+                        }
+                        after.effects.push((ev.seq, effect));
                     }
-                    _ => {}
+                    after.new.push(ev);
                 }
+                // Part of the same write: our status and admission follow from these.
+                self.settle_status(&mut st, &after.effects);
+                after.status.1 = st.status;
+                if !after.effects.is_empty() {
+                    store.put_room(&self.room_row(room, &st), now_ms())?;
+                }
+                Ok(())
+            });
+            if let Err(err) = done {
+                // The state has run ahead of what is stored. Back to what is.
+                match self.replay(&store, room.id, st.status, st.name.clone(), st.owner, false) {
+                    Ok(mut rebuilt) => {
+                        rebuilt.join_requests = std::mem::take(&mut st.join_requests);
+                        if let Some(admit) = st.admits.get(&self.me) {
+                            rebuilt.admits.entry(self.me).or_insert_with(|| admit.clone());
+                        }
+                        *st = rebuilt;
+                    }
+                    Err(again) => warn!("could not rebuild a room after a failed write: {again:#}"),
+                }
+                return Err(err.context("could not save to the database"));
             }
-            effects
-        };
-
-        for (id, peer) in lock(&room.peers).iter() {
-            if Some(*id) != source {
-                peer.send(PeerMsg::Events(vec![ev.clone()]));
+            if after.trimmed {
+                // What was deleted may have left its mark on the state (a name, a
+                // certificate): the state is what the log that is left says.
+                match self.replay(&store, room.id, st.status, st.name.clone(), st.owner, false) {
+                    Ok(mut rebuilt) => {
+                        rebuilt.join_requests = std::mem::take(&mut st.join_requests);
+                        for (device, admit) in &st.admits {
+                            rebuilt.admits.entry(*device).or_insert_with(|| admit.clone());
+                        }
+                        *st = rebuilt;
+                    }
+                    Err(err) => warn!("could not rebuild a room after deleting from it: {err:#}"),
+                }
             }
         }
+        outcome.new = after.new.len();
+        self.after_commit(room, after, source);
+        Ok(outcome)
+    }
 
-        let mut changed = false;
-        let mut trimmed = false;
-        for effect in effects {
+    /// Stores what a message shows, and returns it as the interface takes it.
+    fn record_message(
+        &self,
+        store: &Store,
+        st: &RoomState,
+        room: &Room,
+        msg: &Message,
+        posted: bool,
+        fetch: &mut bool,
+    ) -> Result<MessageView> {
+        let blob = match &msg.image {
+            Some(image) => {
+                let have = self.blob_path(&image.hash).exists();
+                let held = !have && self.hold_image(st, &msg.author, image.size, msg.ts);
+                let blob = store.put_blob_ref(
+                    &room.id,
+                    NewBlob {
+                        hash: image.hash,
+                        size: image.size,
+                        have,
+                        held,
+                        posted,
+                        now: now_ms(),
+                    },
+                )?;
+                *fetch |= !blob.have && !blob.held;
+                Some(blob)
+            }
+            None => None,
+        };
+        store.insert_message(&room.id, msg)?;
+        Ok(MessageView::new(msg, blob))
+    }
+
+    /// Our own standing in the room, as a batch's effects leave it.
+    fn settle_status(&self, st: &mut RoomState, effects: &[(u64, Effect)]) {
+        for (seq, effect) in effects {
             match effect {
-                Effect::Message(message) => {
-                    let _ = self.ui.send(UiEvent::Message {
-                        room_id: room.id.to_string(),
-                        message,
-                    });
+                Effect::Removed(member) if *member == self.me => {
+                    // Someone who was removed and let back in sees their old removal again
+                    // while catching up. Only one newer than our admission counts.
+                    let stale = st.admits.get(&self.me).is_some_and(|a| a.seq > *seq);
+                    if !stale {
+                        st.status = Status::Removed;
+                    }
                 }
-                Effect::Trim { .. } => trimmed = true,
+                // Let back in, and heard of it through the log rather than by asking.
+                Effect::Admitted(member) if *member == self.me && st.status == Status::Removed => {
+                    st.status = Status::Joined;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Everything a committed batch calls for that needs no lock held across it.
+    fn after_commit(self: &Arc<Self>, room: &Arc<Room>, after: After, source: Option<PublicKey>) {
+        for hash in &after.orphans {
+            let _ = std::fs::remove_file(self.blob_path(hash));
+        }
+        if after.fetch {
+            room.blob_poke.notify_one();
+        }
+        for ev in after.doubles {
+            self.room_dup(room, ev, source);
+        }
+        if after.new.is_empty() {
+            return;
+        }
+        self.forward(room, &after.new, source);
+        for message in after.messages {
+            self.emit(UiEvent::Message {
+                room_id: room.id.to_string(),
+                message,
+            });
+        }
+        let from_room = after.new.iter().any(|ev| ev.author == room.id);
+        let mut changed = false;
+        for (_, effect) in after.effects {
+            match effect {
+                Effect::Message(_) | Effect::Trim { .. } => {}
                 Effect::Changed => changed = true,
                 Effect::Admitted(member) => {
                     changed = true;
-                    lock(&room.dial_backoff).remove(&member);
+                    lock(&room.dial_backoff).clear(&member);
                     room.poke.notify_one();
                     if member == self.me {
                         // The room may know us by an older name. Not from in here: the
                         // caller can be in the middle of a write of its own.
                         let (inner, r) = (self.clone(), room.clone());
-                        tokio::spawn(async move {
+                        room.spawn(async move {
                             inner.publish_cert(&r);
-                            inner.publish_name(&r)
+                            inner.publish_name(&r);
                         });
-                    } else if lock(&room.state).person_of(&member) == self.person() {
+                    } else if lock(&room.state).claimed_of(&member) == self.person() {
                         self.hint_sibling(member);
                     }
                     self.settle_admitted(room, &member);
                 }
                 Effect::Removed(member) => {
                     changed = true;
-                    // Someone who was removed and let back in sees their old removal again
-                    // while catching up. Only one newer than our admission counts.
-                    let stale = member == self.me
-                        && lock(&room.state)
-                            .admits
-                            .get(&self.me)
-                            .is_some_and(|a| a.seq > ev.seq);
-                    if stale {
-                    } else if member == self.me {
-                        lock(&room.state).status = Status::Removed;
-                        // Leave a moment for the event to reach the others through us.
-                        let (inner, r) = (self.clone(), room.clone());
-                        tokio::spawn(async move {
-                            tokio::time::sleep(Duration::from_millis(500)).await;
-                            inner.stop_network(&r);
-                            inner.emit_room(&r);
-                        });
-                    } else {
-                        // Let them hear about it, then hang up.
-                        let r = room.clone();
-                        let inner = self.clone();
-                        tokio::spawn(async move {
-                            tokio::time::sleep(Duration::from_secs(1)).await;
-                            let peer = lock(&r.peers).remove(&member);
-                            if let Some(peer) = peer {
-                                peer.conn.close(0u32.into(), b"removed");
-                                inner.emit_room(&r);
-                            }
-                        });
+                    if member == self.me {
+                        continue;
                     }
+                    // It gets nothing more from us from this moment; the connection is
+                    // kept a little longer so that it hears of its removal through it.
+                    let conn_id = {
+                        let mut peers = lock(&room.peers);
+                        peers.get_mut(&member).map(|peer| {
+                            peer.revoked = true;
+                            peer.conn_id
+                        })
+                    };
+                    let Some(conn_id) = conn_id else { continue };
+                    self.drop_viewer(member, conn_id);
+                    let (inner, r) = (self.clone(), room.clone());
+                    room.spawn(async move {
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        let peer = {
+                            let mut peers = lock(&r.peers);
+                            match peers.get(&member).is_some_and(|p| p.conn_id == conn_id && p.revoked) {
+                                true => peers.remove(&member),
+                                false => None,
+                            }
+                        };
+                        if let Some(peer) = peer {
+                            peer.conn.close(0u32.into(), b"removed");
+                            inner.emit_room(&r);
+                        }
+                    });
                 }
             }
         }
-        if changed {
-            if let Err(err) = self.persist_room(room) {
-                warn!("failed to save room: {err:#}");
+        match after.status {
+            (was, Status::Removed) if was != Status::Removed => {
+                // Leave a moment for the event to reach the others through us.
+                let (inner, r) = (self.clone(), room.clone());
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    // Unless we were let back in meanwhile.
+                    if lock(&r.state).status == Status::Removed {
+                        inner.stop_network(&r);
+                        inner.emit_room(&r);
+                    }
+                });
             }
+            // Back in after a removal: the room goes on the network again.
+            (Status::Removed, Status::Joined) => self.start_dialing(room),
+            _ => {}
+        }
+        if changed {
             self.emit_room(room);
         }
-        if trimmed {
+        if after.trimmed {
             // Messages the interface may be showing are gone.
-            let _ = self.ui.send(UiEvent::Resync);
+            self.emit(UiEvent::Resync);
         }
         if from_room {
             *lock(&room.digest) = None;
@@ -219,7 +442,93 @@ impl Inner {
                 self.broadcast_profile();
             }
         }
-        Ok(Applied::New)
+    }
+
+    /// Passes new events on to every connected member that is not known to have them.
+    fn forward(&self, room: &Room, events: &[SignedEvent], source: Option<PublicKey>) {
+        let ignored = lock(&self.ignored).clone();
+        let events: Vec<&SignedEvent> = if ignored.is_empty() {
+            events.iter().collect()
+        } else {
+            // What the person does not want to see is not handed round by them either.
+            let st = lock(&room.state);
+            events
+                .iter()
+                .filter(|ev| {
+                    ev.author == room.id
+                        || !(ignored.contains(&st.person_of(&ev.author))
+                            || ignored.contains(&st.claimed_of(&ev.author)))
+                })
+                .collect()
+        };
+        for (id, peer) in lock(&room.peers).iter_mut() {
+            if Some(*id) == source || peer.revoked {
+                continue;
+            }
+            let mut batch = Vec::new();
+            let mut bytes = 0;
+            for ev in &events {
+                let known = peer.known.entry(ev.author).or_insert(0);
+                if ev.seq < *known {
+                    continue;
+                }
+                *known = ev.seq.saturating_add(1);
+                bytes += ev.payload.len() + 128;
+                batch.push((*ev).clone());
+                if bytes >= BATCH_BYTES {
+                    peer.send(PeerMsg::Events(std::mem::take(&mut batch)));
+                    bytes = 0;
+                }
+            }
+            if !batch.is_empty() {
+                peer.send(PeerMsg::Events(batch));
+            }
+        }
+    }
+
+    /// The state a room's stored log comes to. With `repair`, whatever the log shows
+    /// that the tables derived from it lack is put back (messages, pictures).
+    pub(super) fn replay(
+        &self,
+        store: &Store,
+        room: RoomId,
+        status: Status,
+        name: String,
+        owner: Option<PublicKey>,
+        repair: bool,
+    ) -> Result<RoomState> {
+        let mut st = RoomState::new(status, name, owner);
+        let mut failed = None;
+        let now = if repair { now_ms() } else { u64::MAX };
+        store.each_event(&room, |ev| {
+            for effect in st.fold(&ev, now) {
+                let Effect::Message(msg) = effect else { continue };
+                if !repair || failed.is_some() {
+                    continue;
+                }
+                let done = (|| {
+                    if let Some(image) = &msg.image {
+                        // Not fetched unasked: it may be from long ago.
+                        let have = self.blob_path(&image.hash).exists();
+                        let blob = NewBlob {
+                            hash: image.hash,
+                            size: image.size,
+                            have,
+                            held: true,
+                            posted: false,
+                            now: now_ms(),
+                        };
+                        store.put_blob_ref(&room, blob)?;
+                    }
+                    store.insert_message(&room, &msg)
+                })();
+                failed = done.err();
+            }
+        })?;
+        match failed {
+            Some(err) => Err(err),
+            None => Ok(st),
+        }
     }
 
     pub(super) fn heads(&self, room: &Room) -> Vec<(PublicKey, u64)> {
@@ -230,80 +539,138 @@ impl Inner {
             .collect()
     }
 
-    /// The heads to tell a peer about. For the devices of someone being ignored it claims
-    /// to have everything, so that nothing of theirs is sent.
+    /// The heads to tell a peer about. Where nothing more is wanted of an author it
+    /// claims to have everything, so that nothing is sent: the devices of someone being
+    /// ignored, a removed member whose log is complete up to where it was cut, and an
+    /// author whose next event this version cannot read.
     pub(super) fn have_heads(&self, room: &Room) -> Vec<(PublicKey, u64)> {
         let ignored = lock(&self.ignored).clone();
+        let stalled = lock(&room.stalled).clone();
         let st = lock(&room.state);
         let mut heads = st.heads.clone();
-        if !ignored.is_empty() {
-            for (device, member) in &st.members {
-                if ignored.contains(&member.person) {
-                    heads.insert(*device, u64::MAX);
-                }
+        for (device, member) in &st.members {
+            if ignored.contains(&member.person)
+                || ignored.contains(&st.person_of(device))
+                || st.wanted_from(device).is_none()
+            {
+                heads.insert(*device, u64::MAX);
             }
+        }
+        for author in stalled {
+            heads.insert(author, u64::MAX);
         }
         heads.into_iter().collect()
     }
 
-    /// Sends a peer everything we have that it reported not having, a frame at a time as
-    /// the connection takes them. The room's own events go first: they are what makes the
-    /// rest acceptable. Runs until there is nothing left, including what arrived meanwhile.
-    pub(super) async fn send_missing(
+    /// Tells every connected member what we hold, so that they send what we lack.
+    pub(super) fn send_have(&self, room: &Room) {
+        let heads = self.have_heads(room);
+        for peer in lock(&room.peers).values() {
+            peer.send(PeerMsg::Have {
+                heads: heads.clone(),
+            });
+        }
+    }
+
+    /// Catches one peer up, for as long as the connection lasts: each time it says what
+    /// it holds (`theirs`), sends everything we have beyond that, a frame at a time as
+    /// the connection takes them. The room's own events go first: they are what makes
+    /// the rest acceptable.
+    pub(super) async fn sync_loop(
         self: Arc<Self>,
         room: Arc<Room>,
-        theirs: Vec<(PublicKey, u64)>,
+        peer: PublicKey,
+        mut theirs: watch::Receiver<Vec<(PublicKey, u64)>>,
         tx: mpsc::Sender<PeerMsg>,
-        budget: Arc<Mutex<Bucket>>,
+        budget: Arc<Budget>,
     ) {
-        let mut sent: HashMap<PublicKey, u64> = theirs.into_iter().collect();
-        loop {
-            let mut mine = self.heads(&room);
-            mine.sort_by_key(|(author, _)| (*author != room.id, *author));
-            let mut any = false;
-            for (author, head) in mine {
-                loop {
+        // Where we last began sending each author from. A peer that reports the same
+        // head again did not take what we sent (an older version that cannot read it,
+        // most likely): sending it again every minute would cost both ends for nothing.
+        let mut tried: HashMap<PublicKey, (u64, Instant)> = HashMap::new();
+        while theirs.changed().await.is_ok() {
+            let wait = lock(&budget.haves).take(1.0);
+            if !wait.is_zero() {
+                tokio::time::sleep(wait).await;
+            }
+            let reported: HashMap<PublicKey, u64> =
+                theirs.borrow_and_update().iter().copied().collect();
+            let mut sent = reported.clone();
+            loop {
+                let mut mine = self.heads(&room);
+                mine.sort_by_key(|(author, _)| (*author != room.id, *author));
+                let mut any = false;
+                for (author, head) in mine {
                     let from = sent.get(&author).copied().unwrap_or(0);
                     if from >= head {
-                        break;
+                        continue;
                     }
-                    let batch = {
-                        let store = lock(&self.store);
-                        store.events_from(&room.id, &author, from, EVENT_BATCH)
-                    };
-                    let mut batch = match batch {
-                        Ok(batch) => batch,
-                        Err(err) => {
-                            warn!("failed to read events: {err:#}");
+                    if reported.get(&author).copied().unwrap_or(0) == from {
+                        match tried.get(&author) {
+                            Some((at, when)) if *at == from && when.elapsed() < STUCK_RETRY => {
+                                sent.insert(author, head);
+                                continue;
+                            }
+                            _ => {
+                                tried.insert(author, (from, Instant::now()));
+                            }
+                        }
+                    }
+                    loop {
+                        let from = sent.get(&author).copied().unwrap_or(0);
+                        if from >= head {
+                            break;
+                        }
+                        let batch = {
+                            let store = lock(&self.store);
+                            store.events_from(&room.id, &author, from, EVENT_BATCH)
+                        };
+                        let mut batch = match batch {
+                            Ok(batch) => batch,
+                            Err(err) => {
+                                warn!("failed to read events: {err:#}");
+                                return;
+                            }
+                        };
+                        // Never more than fits in a frame, however long the messages are.
+                        let mut bytes = 0;
+                        let fits = batch
+                            .iter()
+                            .take_while(|ev| {
+                                bytes += ev.payload.len() + 128;
+                                bytes <= BATCH_BYTES
+                            })
+                            .count();
+                        batch.truncate(fits.max(1));
+                        let Some(last) = batch.last() else { break };
+                        let next = last.seq.saturating_add(1);
+                        sent.insert(author, next);
+                        any = true;
+                        let bytes: usize = batch.iter().map(|ev| ev.payload.len()).sum();
+                        let wait = lock(&budget.sync_out).take(bytes as f64);
+                        if !wait.is_zero() {
+                            tokio::time::sleep(wait).await;
+                        }
+                        if let Some(p) = lock(&room.peers).get_mut(&peer) {
+                            let known = p.known.entry(author).or_insert(0);
+                            *known = (*known).max(next);
+                        }
+                        if tx.send(PeerMsg::Events(batch)).await.is_err() {
                             return;
                         }
-                    };
-                    // Never more than fits in a frame, however long the messages are.
-                    let mut bytes = 0;
-                    let fits = batch
-                        .iter()
-                        .take_while(|ev| {
-                            bytes += ev.payload.len() + 128;
-                            bytes <= BATCH_BYTES
-                        })
-                        .count();
-                    batch.truncate(fits.max(1));
-                    let Some(last) = batch.last() else { break };
-                    sent.insert(author, last.seq + 1);
-                    any = true;
-                    let bytes: usize = batch.iter().map(|ev| ev.payload.len()).sum();
-                    let wait = lock(&budget).take(bytes as f64);
-                    if !wait.is_zero() {
-                        tokio::time::sleep(wait).await;
-                    }
-                    if tx.send(PeerMsg::Events(batch)).await.is_err() {
-                        return;
                     }
                 }
-            }
-            if !any {
-                return;
+                if !any {
+                    break;
+                }
             }
         }
     }
 }
+
+/// How many events are read from the store and put in one frame at most.
+const EVENT_BATCH: usize = 100;
+/// How long an author a peer did not take is left before being offered again.
+const STUCK_RETRY: Duration = Duration::from_secs(600);
+/// How long a member's word about what it holds of our own log keeps us from writing.
+const OWN_CLAIM_TTL: Duration = Duration::from_secs(30);

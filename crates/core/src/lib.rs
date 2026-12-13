@@ -6,16 +6,31 @@
 //! members keep each other's logs in sync over direct connections.
 
 mod api;
+mod error;
+mod event;
+mod ids;
+mod image;
 mod node;
+mod session;
+mod settings;
 mod state;
 mod store;
-mod types;
+mod view;
+mod wire;
 
-pub use api::dispatch;
+pub use api::{dispatch, ApiError, Command};
+pub use error::Code;
+pub use event::ChannelKind;
+pub use ids::{parse_hash, parse_key, parse_room, BlobHash, ChannelId, DeviceId, PersonId, RoomId};
 pub use iroh::address_lookup::MemoryLookup;
 pub use iroh::PublicKey;
-pub use node::{locked, Config, NetMode, Node, StreamDemand, VideoFrame, VoicePacket};
-pub use types::{
-    ChannelId, ChannelKind, ChannelView, ImageView, JoinRequestView, MemberView, MessageView, MyVoiceView,
-    Policy, ProfileView, RoomView, Settings, StateView, UiEvent, VoiceParticipant,
+pub use node::{
+    locked, Config, LinkOffer, NetMode, Node, Picture, StreamDemand, VideoFrame, VoicePacket,
+};
+pub use session::{next_event, Session};
+pub use settings::{Policy, Settings};
+pub use state::{MessageKind, Status};
+pub use view::{
+    ChannelView, ImageView, JoinRequestView, MemberView, MessageView, MyVoiceView, ProfileView,
+    RoomView, StateView, UiEvent, VoiceParticipant,
 };

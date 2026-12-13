@@ -4,8 +4,7 @@ use super::*;
 
 impl Node {
     pub fn set_name(&self, name: &str) -> Result<()> {
-        let name = name.trim().to_string();
-        check_name(&name)?;
+        let name = clean_name(name)?;
         if lock(&self.0.name).as_deref() == Some(name.as_str()) {
             return Ok(());
         }
@@ -13,24 +12,40 @@ impl Node {
             lock(&self.0.rename_limit).try_take(1.0),
             "you have changed your name several times just now. Try again in a minute"
         );
-        let ts = now_ms().max(self.0.name_ts.load(Ordering::Relaxed) + 1);
+        let ts = now_ms().max(self.0.name_ts.load(Ordering::Relaxed).saturating_add(1));
         self.0.adopt_name(name, ts)?;
         self.0.broadcast_profile();
         Ok(())
     }
 
-    pub fn has_password(&self) -> bool {
-        lock(&self.0.store).has_password().unwrap_or(false)
+    pub fn has_password(&self) -> Result<bool> {
+        lock(&self.0.store).has_password()
     }
 
     /// Sets, changes or removes the password that this device's keys are stored under and
     /// that Tincan asks for when it starts. `current` has to be right if there is one.
-    pub fn set_password(&self, current: Option<&str>, new: Option<&str>) -> Result<()> {
-        let mut store = lock(&self.0.store);
-        if store.has_password()? {
-            store.unlock(current.unwrap_or_default())?;
+    pub async fn set_password(&self, current: Option<&str>, new: Option<&str>) -> Result<()> {
+        // Turning a password into a key is slow on purpose: off the async threads, and
+        // without the database lock held, or everything else would stand still for it.
+        let row = lock(&self.0.store).vault_row()?;
+        if let Some(row) = row.clone() {
+            let current = current.unwrap_or_default().to_string();
+            tokio::task::spawn_blocking(move || open_vault(&row, &current)).await??;
         }
-        store.set_password(new.filter(|p| !p.is_empty()))
+        let wrapping = match new.filter(|p| !p.is_empty()) {
+            Some(new) => {
+                let new = new.to_string();
+                Some(tokio::task::spawn_blocking(move || wrap_vault(&new)).await??)
+            }
+            None => None,
+        };
+        let mut store = lock(&self.0.store);
+        // The password that was checked is still the one in force.
+        ensure!(
+            store.vault_row()? == row,
+            "the password was changed meanwhile. Try again"
+        );
+        store.set_vault(wrapping)
     }
 }
 
@@ -58,12 +73,15 @@ impl Inner {
     pub(super) fn adopt_name(self: &Arc<Self>, name: String, ts: u64) -> Result<()> {
         {
             let store = lock(&self.store);
-            store.kv_set("name", name.as_bytes())?;
-            store.kv_set("name_ts", &ts.to_le_bytes())?;
+            store.atomic(|| {
+                store.kv_set(keys::NAME, name.as_bytes())?;
+                store.kv_set_u64(keys::NAME_TS, ts)
+            })?;
         }
         *lock(&self.name) = Some(name);
         self.name_ts.store(ts, Ordering::Relaxed);
-        let _ = self.ui.send(UiEvent::Profile { me: self.profile() });
+        self.name_changed.notify_waiters();
+        self.emit(UiEvent::Profile { me: self.profile() });
         let rooms: Vec<_> = lock(&self.rooms).values().cloned().collect();
         for room in rooms {
             self.publish_name(&room);
@@ -104,7 +122,7 @@ impl Inner {
             match st.names.get(&person) {
                 Some(current) if current.name == name => return,
                 // Later than the rename it replaces, whatever the clocks say.
-                Some(current) => now_ms().max(current.stamp.0 + 1),
+                Some(current) => now_ms().max(current.stamp.0.saturating_add(1)),
                 None => now_ms(),
             }
         };
