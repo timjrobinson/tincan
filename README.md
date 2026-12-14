@@ -80,15 +80,17 @@ To try two people on one computer, give the second one its own identity:
   the graphics card where that is an NVIDIA one (4K at 60 frames a second then takes a
   fraction of one processor core) or an AMD one (written without such a card to try it
   on: the app checks the card's output when it first streams and falls back to software
-  if it is not right), and in software otherwise: about 6 Mbit/s for 1080p at
-  60 frames a second, 17 for 4K, to each person watching, and nothing while nobody
-  watches. Sending works on Windows (not yet tried on a real machine)
+  if it is not right), and in software otherwise; once someone is watching, the app says
+  under *Live* which of these it is, and why if the card was passed over. It takes about
+  6 Mbit/s for 1080p at 60 frames a second, 17 for 4K, to each person watching, and
+  nothing while nobody watches. Sending works on Windows (not yet tried on a real machine)
   and on Linux under X11; watching needs a webview that can decode H.264 itself (WebCodecs),
   and the app says so where it cannot. The game's sound is not sent.
 
 - **Pictures** are named in the room's log by their hash, and each member's app fetches the
   file from any other member who has it. Big ones, and more than a day's worth from one
-  person, wait until you ask for them.
+  person, wait until you ask for them. What a camera or an editor wrote into the file
+  about the picture (where it was taken, with what, when) is taken out before it is sent.
 - **Limits**: one member cannot bury the rest. Each app takes only so much from any one peer,
   you can ignore a person, and the owner can remove someone together with everything they
   wrote, decline a request for good, pause requests and replace the invite code. *Data saver*
@@ -136,8 +138,14 @@ history and pictures on disk are not encrypted.
 | `site` | The website, published to GitHub Pages when it changes on `main`. |
 
     cargo test                                   # core, audio and video, no system packages needed
+    npm test                                     # the interface
     cargo run -p tincan-dev -- --data-dir /tmp/alice --port 4711   # after `npm run build`
     cargo run -p tincan-audio --features device --example mic-check
+    cargo run --release -p tincan-video --features device --example screen-check
+
+The last two open the real microphone and speakers, and the real screen and encoder, for
+three seconds and say what they found: the thing to run when sound or showing a screen
+misbehaves on some computer.
 
 ## Not there yet
 
@@ -161,9 +169,11 @@ you find a security problem, please report it privately through the repository's
 
 ## Contributing
 
-Issues and pull requests are welcome. Before sending a change, run `cargo test`,
-`cargo clippy --all-targets`, `npm run lint`, `npm test` and `npm run build`; the *Check*
-workflow runs the same on Linux, Windows and macOS. `CLAUDE.md` describes the protocol, the
+Issues and pull requests are welcome. Before sending a change, run `cargo fmt --all`,
+`cargo test`, `cargo clippy --all-targets`, `npm run lint`, `npm test` and `npm run build`;
+the *Check* workflow runs the same on Linux, Windows and macOS. The interface's copy of
+the core's types (`src/api/core.gen.ts`) is written from the Rust code; `cargo test` says
+how to write it again when it is out of date. `CLAUDE.md` describes the protocol, the
 code layout and the conventions in more detail.
 
 ## License

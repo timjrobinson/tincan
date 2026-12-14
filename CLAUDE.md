@@ -597,7 +597,8 @@ non-message change), `room_removed`, `message`, `my_voice`, `image` (a missing i
 `settings`, `link_done` (`code`: another device used the link code we were showing),
 `resync` (messages were deleted, or this listener fell behind: fetch everything again;
 `next_event` turns a lagging receiver into it), `closed` (the core has stopped).
-The shells add `speaking`, `audio_error`, `update_ready`, and for streams `game` (what is
+A new field or event in `view.rs` needs `core.gen.ts` written again (the test says how).
+The shells add `speaking` (also once, empty, when the core has stopped), `audio_error`, `update_ready`, and for streams `game` (what is
 in full screen, or null), `stream_error` and `stream_ended` (`device`, `watch`).
 
 Streams are Tauri-only commands like the updater's, not part of `api.rs`: `stream_info`
@@ -629,7 +630,7 @@ it is loaded, the window has focus and the list is at the bottom. Muted chatroom
 `denied` or `removed`.
 
 `RoomView.invite` is what to hand out, not `id`. An `ImageView` that is `held` is not coming
-by itself. Per-person voice volume travels as `VoicePacket.gain`, which the shell hands to
+by itself. A picture that is here and could not be read shows *Try again*. Per-person voice volume travels as `VoicePacket.gain`, which the shell hands to
 the mixer; the mixer plays the 8 most recent speakers at most.
 
 ## Conventions and gotchas
@@ -649,7 +650,10 @@ the mixer; the mixer plays the 8 most recent speakers at most.
   `in_use` if another process has it. Two copies on one database would hand out the same
   sequence numbers.
 - Secrets (`SecretBytes`: device, profile and room keys, the vault key) are wiped when
-  dropped and never printed. With a password set a key found unsealed in the database is
+  dropped and never printed. Link codes, invite tokens and passwords are plain bytes and
+  strings, so what carries them does not print them either: `LinkMsg`, `ProfileState` and
+  `JoinRequest` have a `Debug` written by hand, and `Command` has none. Keep it so when
+  adding a field. With a password set a key found unsealed in the database is
   refused, not used. Deriving the key from the password runs off the async threads.
 - Text from other people that ends up on screen loses what cannot be seen and what
   turns the text around it: `clean_name` for a name as typed (and a join request's),
@@ -682,9 +686,9 @@ the mixer; the mixer plays the 8 most recent speakers at most.
   copy's window, which is also the way back on desktops that show no tray (stock GNOME); it
   is left out when `TINCAN_DATA_DIR` is set, so a second identity can still run alongside.
 - `.github/workflows/check.yml` runs on every push and pull request, on Linux, Windows and
-  macOS: `cargo test --locked`, `cargo clippy --locked --all-targets -- -D warnings`, the
+  macOS: `cargo test --locked` (which also fails if `src/api/core.gen.ts` is stale), `cargo clippy --locked --all-targets -- -D warnings`, the
   same lint for `tincan-audio` and `tincan-video` with `--features device`, the desktop app
-  (`-p tincan`), and `npm run build`; on Linux also `npm run lint` and `npm test`, and that
+  (`-p tincan`), and `npm run build`; on Linux also `cargo fmt --all -- --check`, `npm run lint` and `npm test`, and that
   `site/icon.svg` is still `src-tauri/app-icon.svg` (the website workflow checks that too);
   on Windows also the video crate with `--no-default-features --features device,card`. A
   separate job builds the Android debug APK and does not fail the run. The release workflow
@@ -910,7 +914,8 @@ the mixer; the mixer plays the 8 most recent speakers at most.
   mid-stream, software failing too, screen gone, panic, overlap, stopping promptly);
   choosing a screen by id; the game detector; the check an untried encoder must pass and
   its note on disk; the VA-API headers, including the slice header parsed back. On a
-  machine whose card has an encoder (they pass saying so otherwise): round trip, the card's
+  machine whose card has an encoder (they pass saying so otherwise, also when the card is
+  there but busy or out of memory): round trip, the card's
   colour conversion with a gradient in padded rows, and overlap on the card.
 - `npm test` drives the state layer (`createApp` with a hand-answered core,
   `state/testing.ts`) through loading, paging, resync, removal, unread and settings
