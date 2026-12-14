@@ -134,8 +134,10 @@
   const ua = navigator.userAgent || '';
   const os = /Windows/.test(ua)
     ? 'windows'
-    : /Android|iPhone|iPad/.test(ua)
-      ? 'phone'
+    : /Android/.test(ua)
+      ? 'android'
+      : /iPhone|iPad/.test(ua)
+        ? 'phone'
       : /Mac OS X|Macintosh/.test(ua)
         ? 'mac'
         : /Linux|X11/.test(ua)
@@ -157,6 +159,11 @@
       name: 'Linux',
       sub: 'AppImage for most distributions, plus .deb (Debian, Ubuntu) and .rpm (Fedora) below.',
       cta: 'Download AppImage'
+    },
+    android: {
+      name: 'Android',
+      sub: 'Android 8 or later. New and little tried. Open the file and allow your browser to install it.',
+      cta: 'Download for Android'
     },
     steam: {
       name: 'Steam Deck',
@@ -186,9 +193,9 @@
     say(sub, mine.sub);
     say(ctaText, mine.cta);
   } else if (os === 'phone') {
-    const text = 'Tincan runs on Windows, Mac and Linux for now. A phone app is on the way.';
+    const text = 'Tincan runs on Windows, Mac, Linux and Android. There is nothing for iPhone yet.';
     say(note, text);
-    say(title, 'Not on phones yet');
+    say(title, 'Not on iPhone yet');
     say(sub, text);
     say(ctaText, 'See the latest release');
   }

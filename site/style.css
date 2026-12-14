@@ -792,6 +792,11 @@ a {
   border-left: 1px solid var(--rule);
 }
 
+/* An odd number of systems: the last takes the whole row. */
+.platform-card:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
+}
+
 .platform-card {
   padding: clamp(1.35rem, 2.8vw, 2rem);
   border-right: 1px solid var(--rule);
