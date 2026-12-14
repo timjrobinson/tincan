@@ -135,7 +135,7 @@ fn to_planes(frame: &Frame, out: &mut Planes, pool: &Pool) {
 }
 
 fn luma(row: &[u8], out: &mut [u8]) {
-    for (p, o) in row.chunks_exact(4).zip(out) {
+    for (p, o) in row.as_chunks::<4>().0.iter().zip(out) {
         let (b, g, r) = (p[0] as u32, p[1] as u32, p[2] as u32);
         *o = ((47 * r + 157 * g + 16 * b + 128) >> 8) as u8 + 16;
     }
@@ -143,7 +143,11 @@ fn luma(row: &[u8], out: &mut [u8]) {
 
 /// One `u` and one `v` for every two by two pixels, from their average.
 fn chroma(top: &[u8], bottom: &[u8], u: &mut [u8], v: &mut [u8]) {
-    let pairs = top.chunks_exact(8).zip(bottom.chunks_exact(8));
+    let pairs = top
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .zip(bottom.as_chunks::<8>().0.iter());
     for ((a, c), (u, v)) in pairs.zip(u.iter_mut().zip(v)) {
         let b = (a[0] as i32 + a[4] as i32 + c[0] as i32 + c[4] as i32 + 2) >> 2;
         let g = (a[1] as i32 + a[5] as i32 + c[1] as i32 + c[5] as i32 + 2) >> 2;
@@ -164,7 +168,13 @@ fn halve(from: &[u8], width: usize, to: &mut [u8], pool: &Pool) {
             .zip(to.chunks_exact_mut(width / 2))
         {
             let (top, bottom) = pair.split_at(width);
-            for ((a, b), o) in top.chunks_exact(2).zip(bottom.chunks_exact(2)).zip(out) {
+            for ((a, b), o) in top
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .zip(bottom.as_chunks::<2>().0.iter())
+                .zip(out)
+            {
                 *o = ((a[0] as u32 + a[1] as u32 + b[0] as u32 + b[1] as u32 + 2) >> 2) as u8;
             }
         }
@@ -313,7 +323,7 @@ mod tests {
         let (w, h, stride) = (96, 54, 96 * 4 + 12);
         let mut frame = vec![0xAAu8; stride * h];
         for (y, row) in frame.chunks_mut(stride).enumerate() {
-            for (x, pixel) in row[..w * 4].chunks_exact_mut(4).enumerate() {
+            for (x, pixel) in row[..w * 4].as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 // Grey, brighter to the right and down.
                 let grey = (x * 2 + y) as u8;
                 pixel.copy_from_slice(&[grey, grey, grey, 255]);

@@ -506,16 +506,29 @@ async fn a_room_made_on_a_linked_device() {
         .unwrap();
 
     // Her first device hears of the room from the phone and is in it, as her.
-    eventually("the pc to be in the room", || async {
-        pc.state()
+    // Longer than `eventually` gives: on Windows this once took more than its 20 seconds
+    // (the pc asks at the room's address, perhaps before the phone is listening there, and
+    // asks again every eight). How long it took is printed.
+    let started = std::time::Instant::now();
+    loop {
+        let there = pc
+            .state()
             .rooms
             .iter()
             .any(|r| r.id == code && r.status == "joined")
             && texts(&pc, &code)
                 .last()
-                .is_some_and(|t| t == "text:made on the phone")
-    })
-    .await;
+                .is_some_and(|t| t == "text:made on the phone");
+        if there {
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(90),
+            "timed out waiting for the pc to be in the room"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    eprintln!("the pc was in the room after {:?}", started.elapsed());
     let seen = room(&pc, &code);
     assert!(seen.mine && !seen.is_owner);
     assert_eq!(seen.members.len(), 1);

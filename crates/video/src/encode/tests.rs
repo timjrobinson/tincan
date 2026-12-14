@@ -12,7 +12,12 @@ use crate::convert::Converter;
 fn picture(width: usize, height: usize, stride: usize, step: usize) -> Vec<u8> {
     let mut frame = vec![0xC3u8; stride * height];
     for (y, row) in frame.chunks_mut(stride).enumerate() {
-        for (x, pixel) in row[..width * 4].chunks_exact_mut(4).enumerate() {
+        for (x, pixel) in row[..width * 4]
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
             let inside = (x + width - step * 4) % width < 64 && (40..104).contains(&y);
             let colour = if inside {
                 [40, 200, 250]
