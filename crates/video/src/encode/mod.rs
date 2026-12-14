@@ -12,7 +12,7 @@
 
 #[cfg(all(feature = "card", windows, target_pointer_width = "64"))]
 mod amf;
-#[cfg(feature = "card")]
+#[cfg(all(feature = "card", any(target_os = "linux", windows)))]
 mod loader;
 #[cfg(all(
     feature = "card",

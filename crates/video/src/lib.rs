@@ -11,6 +11,13 @@
 //! - `stream`: the thread that does all of it while someone watches.
 //! - `error`: what can go wrong, by what the caller can do about it.
 
+// No graphics card's encoder is reached on other systems (macOS, phones), which leaves what
+// only those use without a caller there.
+#![cfg_attr(
+    not(any(target_os = "linux", windows)),
+    allow(dead_code, unused_variables, unused_imports)
+)]
+
 pub mod convert;
 mod error;
 mod picture;

@@ -192,7 +192,7 @@ impl Planes {
             let at = row.min(h / 2 - 1) * (w / 2);
             let (u, v) = (&self.u[at..][..w / 2], &self.v[at..][..w / 2]);
             let to = &mut chroma[row * chroma_pitch..][..columns];
-            for (i, pair) in to.chunks_exact_mut(2).enumerate() {
+            for (i, pair) in to.as_chunks_mut::<2>().0.iter_mut().enumerate() {
                 let x = i.min(w / 2 - 1);
                 pair[0] = u[x];
                 pair[1] = v[x];
