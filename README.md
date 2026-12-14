@@ -31,7 +31,14 @@ choose *Add to Steam*.
 **Other Linux**: the same AppImage works anywhere; there is also a `.deb` for Debian and
 Ubuntu and an `.rpm` for Fedora.
 
-Closing the window does not quit Tincan: it stays in the tray so messages and voice keep
+**Android** (8 or later, 64-bit ARM): download `Tincan_x.y.z_android_arm64.apk` on the phone
+and open it; Android asks once to allow your browser to install apps. The phone app is new
+and little tried. It does not update itself (install the next version over it), and it
+only stays connected while it is open. To be the same person as on your computer, use
+*Settings → Add a device* there and enter the code on the phone's first screen. It asks for
+the microphone when it first starts.
+
+On a computer, closing the window does not quit Tincan: it stays in the tray so messages and voice keep
 going. Use the tray icon to open it again or to quit. If your desktop shows no tray icons,
 start Tincan again and the window comes back.
 
@@ -149,9 +156,9 @@ misbehaves on some computer.
 
 ## Not there yet
 
-- Phone apps: the pieces they need are in (linked devices, a layout for small screens) and
-  an Android build compiles (`npx tauri android build`, see `CLAUDE.md`), but it is untested
-  on a real phone and there is no download yet. Nothing for iPhone.
+- A finished phone app. The Android download is new and little tried, does not update
+  itself, cannot stay connected in the background or notify you, and has no scanner for
+  the link code. Nothing for iPhone.
 - Removing one device from your profile (for example a lost phone).
 - Sending files other than images.
 - Notifications, message editing and deletion.

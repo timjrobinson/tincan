@@ -782,9 +782,11 @@ the mixer; the mixer plays the 8 most recent speakers at most.
   fails the run rather than counting as "not released") and otherwise insists the tag exists,
   is exactly the commit being built, and is on main; `check` runs the whole Check workflow for
   that commit; `prepare` deletes any draft left by an earlier run and makes one empty draft;
-  `build` (one job per system, `tauri-apps/tauri-action`) uploads into that draft by ID;
+  `build` (one job per system, `tauri-apps/tauri-action`) uploads into that draft by ID,
+  and `android` adds the phone app;
   `publish` then looks at the draft itself and only makes it public if every installer is
-  there once, nothing is from another version, every update signature verifies (minisign)
+  there once, nothing is from another version, the APK is signed with the Android key,
+  every update signature verifies (minisign)
   against the public key in `tauri.conf.json`, and `latest.json` names windows-x86_64,
   darwin-x86_64, darwin-aarch64 and linux-x86_64 and points only at files of this release.
   Release with `npm version patch && git push --follow-tags`. The tag has to be pushed with
@@ -804,7 +806,8 @@ the mixer; the mixer plays the 8 most recent speakers at most.
 - Node 24 everywhere: `.nvmrc`, `node-version` in the workflows, and action versions that
   themselves run on Node 24.
 - Targets: Windows NSIS installer (per-user, no admin), macOS universal `.dmg`, Linux
-  AppImage + `.deb` + `.rpm` built on Ubuntu 22.04 for older-glibc compatibility. The AppImage
+  AppImage + `.deb` + `.rpm` built on Ubuntu 22.04 for older-glibc compatibility, and an
+  Android `.apk` (see *Android*). The AppImage
   is the Steam Machine / Steam Deck download.
 - macOS: `src-tauri/Info.plist` carries the microphone usage string (without it the app is
   killed on first mic access) and `Entitlements.plist` the audio-input entitlement. Builds are
@@ -871,10 +874,23 @@ the mixer; the mixer plays the 8 most recent speakers at most.
   npx tauri android build --debug --apk --target aarch64
   ```
 
-  This has produced a debug APK on Linux (NDK 27). It has never been installed or run, so
-  whether audio, the file picker and the layout behave on a real phone is unknown. The
-  release workflow does not build it. The Check workflow builds this debug APK on every
-  push in a job that reports failure without failing the run.
+  This has produced a debug APK on Linux (NDK 27), and without `--debug` a release one. It
+  has never been installed or run, so whether audio, the file picker and the layout behave
+  on a real phone is unknown. The Check workflow builds the debug APK on every push in a
+  job that reports failure without failing the run. Gradle needs a full JDK (`JAVA_HOME`),
+  not just a Java runtime.
+- **It is released all the same**, since 0.4.0, as `Tincan_x.y.z_android_arm64.apk` (64-bit
+  ARM only) on the release and the website, labelled as little tried. The release
+  workflow's `android` job builds it and signs it with a key of its own: a keystore kept
+  outside the repository, in the `ANDROID_KEYSTORE` (base64) and
+  `ANDROID_KEYSTORE_PASSWORD` repository secrets, alias `tincan`. `app/build.gradle.kts`
+  signs a release build when `TINCAN_ANDROID_KEYSTORE` (a path) and
+  `TINCAN_ANDROID_KEYSTORE_PASSWORD` are set and leaves it unsigned otherwise. `publish`
+  checks the APK's certificate against the fingerprint written in the workflow
+  (`ANDROID_CERT`). Like the update key, never commit it and never regenerate it: Android
+  refuses an update signed with another key, and uninstalling deletes the person's keys.
+  The phone app does not update itself (`update_mobile.rs`): people install the next APK
+  over it. The version code comes from `package.json` (0.4.0 is 4000).
 
 ## Testing
 
@@ -998,9 +1014,10 @@ a decision about the protocol or cannot be tried here. Narrow, but real.
 
 ## Not built yet
 
-- A finished phone app. See *Android* under Packaging: a debug APK builds, but has never
-  been run on a device. Still missing: an in-app scanner for the link QR code (the phone's
-  own camera app can read it, then paste), a release build and signing, anything for iOS.
+- A finished phone app. See *Android* under Packaging: an APK is released, but has never
+  been run on a device by us. Still missing: an in-app scanner for the link QR code (the
+  phone's own camera app can read it, then paste), updating from inside the app, a build
+  for 32-bit ARM, a store listing, anything for iOS.
   A phone app cannot stay connected in the background, and with no server there is nothing
   to send it a push notification.
 - Unlinking a device. A lost phone keeps the profile key; the only remedy today is for room

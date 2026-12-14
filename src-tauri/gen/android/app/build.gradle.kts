@@ -25,6 +25,22 @@ android {
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
     }
+    // A release is signed when the build is told where the key is (the release workflow
+    // does this from repository secrets; the key itself is kept outside the repository).
+    // Every release must be signed with that same key: Android will not install an update
+    // signed with another, and uninstalling deletes the person's keys. Without these a
+    // release build comes out unsigned and will not install.
+    val keystorePath = System.getenv("TINCAN_ANDROID_KEYSTORE")
+    if (!keystorePath.isNullOrEmpty()) {
+        signingConfigs {
+            create("release") {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("TINCAN_ANDROID_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("TINCAN_ANDROID_KEY_ALIAS") ?: "tincan"
+                keyPassword = System.getenv("TINCAN_ANDROID_KEYSTORE_PASSWORD")
+            }
+        }
+    }
     buildTypes {
         getByName("debug") {
             manifestPlaceholders["usesCleartextTraffic"] = "true"
@@ -39,6 +55,7 @@ android {
             }
         }
         getByName("release") {
+            signingConfigs.findByName("release")?.let { signingConfig = it }
             optimization {
                enable = true
             }

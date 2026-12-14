@@ -1,4 +1,4 @@
-# Publishes a GitHub release with installers for Windows, macOS and Linux whenever the
+# Publishes a GitHub release with installers for Windows, macOS, Linux and Android whenever the
 # version in package.json changes on main. To release: `npm version patch` (or minor/major)
 # and `git push --follow-tags`. Can also be started by hand from the Actions tab.
 #
@@ -8,6 +8,7 @@
 #   check    the whole Check workflow, for this commit.
 #   prepare  throws away any draft left by an earlier run and makes an empty one.
 #   build    one job per system fills the draft with installers and update signatures.
+#   android  adds the phone app (an APK for 64-bit ARM), signed with the Android key.
 #   publish  only after all of the above: looks at what is actually in the draft (every
 #            installer once, nothing else, latest.json naming every platform, every update
 #            signature good for the key the app carries) and only then makes it public.
@@ -121,6 +122,7 @@ jobs:
             **Windows**: download the `-setup.exe` and run it.
             **Mac**: download the `.dmg`, open it and drag Tincan to Applications.
             **Steam Machine, Steam Deck and other Linux**: download the `.AppImage` and run it. On Debian or Ubuntu you can use the `.deb` instead, on Fedora the `.rpm`.
+            **Android** (8 or later, 64-bit ARM): download the `.apk` and open it; Android asks once to allow installing from your browser. The phone app is new and little tried, and does not update itself: install the next `.apk` over it.
 
             See the README for first-run notes on each platform.
         run: |
@@ -270,9 +272,84 @@ jobs:
           releaseBody: See the release page for what to download on each system.
           args: ${{ matrix.args }}
 
+  # The phone app. Signed with a key of its own (repository secrets ANDROID_KEYSTORE, the
+  # keystore in base64, and ANDROID_KEYSTORE_PASSWORD), which like the update key can
+  # never be replaced: Android refuses an update signed with another, and uninstalling
+  # the app deletes the person's keys. `publish` checks the signature against the
+  # certificate's fingerprint written there.
+  android:
+    name: Build for Android
+    needs: [version, prepare]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    env:
+      CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install Rust with the Android target
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustup target add aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: android-release
+
+      - run: sudo apt-get update && sudo apt-get install -y cmake nasm
+      - run: npm ci
+
+      - name: Build and sign
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          TINCAN_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE" ] || [ -z "$TINCAN_ANDROID_KEYSTORE_PASSWORD" ]; then
+            echo "::error::Add the ANDROID_KEYSTORE and ANDROID_KEYSTORE_PASSWORD repository secrets."
+            exit 1
+          fi
+          export TINCAN_ANDROID_KEYSTORE="$RUNNER_TEMP/android.jks"
+          printf '%s' "$KEYSTORE" | base64 -d > "$TINCAN_ANDROID_KEYSTORE"
+          # The runner image comes with the SDK, an NDK and Java 17.
+          export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          export ANDROID_NDK_ROOT="$NDK_HOME"   # CMake needs this to cross-compile Opus
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          npx tauri android build --apk --target aarch64
+          rm -f "$TINCAN_ANDROID_KEYSTORE"
+
+      - name: Add it to the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.version.outputs.version }}
+          RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+        run: |
+          built=$(find src-tauri/gen/android/app/build/outputs/apk -name '*.apk')
+          if [ "$(wc -l <<<"$built")" != 1 ] || [ -z "$built" ]; then
+            echo "::error::Expected one APK, found: $built"
+            exit 1
+          fi
+          name="Tincan_${VERSION}_android_arm64.apk"
+          cp "$built" "$name"
+          curl --fail-with-body -sS -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Content-Type: application/vnd.android.package-archive" \
+            --data-binary "@$name" \
+            "https://uploads.github.com/repos/$GH_REPO/releases/$RELEASE_ID/assets?name=$name" \
+            | jq -r .name
+
   publish:
     name: Verify and publish the release
-    needs: [version, prepare, build, check]
+    needs: [version, prepare, build, android, check]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -282,6 +359,8 @@ jobs:
       VERSION: ${{ needs.version.outputs.version }}
       TAG: ${{ needs.version.outputs.tag }}
       RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+      # SHA-256 of the certificate the phone app is signed with (not a secret).
+      ANDROID_CERT: 4de212ba5a8af0672798debc1db3a1cad1e0301435011ac0b06f2929cbeea2ee
     steps:
       # For the public half of the update key, which is in the app's configuration.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -340,8 +419,18 @@ jobs:
           expect '\.deb$'
           expect '\.rpm$'
           expect '^latest\.json$'
-          extra=$(grep -vE '(-setup\.exe|\.dmg|\.app\.tar\.gz|\.AppImage|\.deb|\.rpm)(\.sig)?$|^latest\.json$' names.txt || true)
+          expect '_android_arm64\.apk$'
+          extra=$(grep -vE '(-setup\.exe|\.dmg|\.app\.tar\.gz|\.AppImage|\.deb|\.rpm)(\.sig)?$|^latest\.json$|_android_arm64\.apk$' names.txt || true)
           [ -z "$extra" ] || fail "Files that do not belong in a release: $extra"
+
+          # The phone app is signed with the Android key and no other: a phone with Tincan
+          # on it would refuse anything else, and this is the certificate it has to show.
+          apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          signers=$("$apksigner" verify --print-certs files/*_android_arm64.apk) \
+            || fail "The APK's signature does not verify."
+          [ "$(grep -c 'certificate SHA-256 digest' <<<"$signers")" = 1 ] || fail "The APK has more than one signer."
+          grep -q "certificate SHA-256 digest: $ANDROID_CERT\$" <<<"$signers" \
+            || fail "The APK is not signed with the Android key: $signers"
 
           # Every update signature is good for the key installed copies carry.
           jq -r .plugins.updater.pubkey src-tauri/tauri.conf.json | base64 -d > update.pub
